@@ -1,0 +1,33 @@
+export const GO_EMOTION_CATEGORIES = [
+  'admiration',
+  'amusement',
+  'anger',
+  'annoyance',
+  'approval',
+  'caring',
+  'confusion',
+  'curiosity',
+  'desire',
+  'disappointment',
+  'disapproval',
+  'disgust',
+  'embarrassment',
+  'excitement',
+  'fear',
+  'gratitude',
+  'grief',
+  'joy',
+  'love',
+  'nervousness',
+  'optimism',
+  'pride',
+  'realization',
+  'relief',
+  'remorse',
+  'sadness',
+  'surprise',
+  'neutral',
+] as const
+
+export type GoEmotionCategory = (typeof GO_EMOTION_CATEGORIES)[number]
+export type GoEmotionClassifier = Partial<Record<GoEmotionCategory, number>>

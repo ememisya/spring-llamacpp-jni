@@ -1,0 +1,387 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- ✅ Spring Boot Parent -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.0.10</version>
+        <relativePath/> <!-- lookup parent from repository -->
+    </parent>
+
+    <groupId>com.ememisya</groupId>
+    <artifactId>spring-llamacpp-jni</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <properties>
+        <java.version>17</java.version>
+        <spring.ai.version>1.1.2</spring.ai.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-tomcat</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jetty</artifactId>
+        </dependency>
+        
+        <!-- zjsonpatch uses Jackson 2 trees. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-jackson2</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.vishwakarma</groupId>
+            <artifactId>zjsonpatch</artifactId>
+            <version>0.6.4</version>
+        </dependency>
+        
+        <dependency>
+            <groupId>org.jspecify</groupId>
+            <artifactId>jspecify</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+        <!-- H2 Database (file-based, MariaDB mode) -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <!-- Optional: Spring Data JPA if you want repositories/entities -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency> 
+
+        <!-- Testing -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            
+            <plugin>
+                <groupId>cz.habarta.typescript-generator</groupId>
+                <artifactId>typescript-generator-maven-plugin</artifactId>
+                <version>4.2.1</version>
+                <dependencies>
+                    <dependency>
+                        <groupId>cz.habarta.typescript-generator</groupId>
+                        <artifactId>typescript-generator-spring</artifactId>
+                        <version>4.2.1</version>
+                    </dependency>
+                </dependencies>
+                <executions>
+                    <execution>
+                        <id>generate-api-types</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>generate</goal></goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <skip>${skipFrontend}</skip>
+                    <jsonLibrary>jackson2</jsonLibrary>
+                    <outputKind>module</outputKind>
+                    <outputFileType>implementationFile</outputFileType>
+                    <generateSpringApplicationClient>true</generateSpringApplicationClient>
+                    <restNamespacing>perResource</restNamespacing>
+                    <generateInfoJson>true</generateInfoJson>
+                    <outputFile>${project.build.directory}/api-contract.ts</outputFile>
+                    <noFileComment>true</noFileComment>
+                    <noTslintDisable>true</noTslintDisable>
+                    <noEslintDisable>true</noEslintDisable>
+                    <sortTypeDeclarations>true</sortTypeDeclarations>
+                    <mapDate>asString</mapDate>
+                    <mapMap>asRecord</mapMap>
+                    <stringQuotes>singleQuotes</stringQuotes>
+                    <optionalAnnotations>
+                        <annotation>com.fasterxml.jackson.annotation.JsonInclude</annotation>
+                    </optionalAnnotations>
+                    <nullableAnnotations>
+                        <annotation>org.jspecify.annotations.Nullable</annotation>
+                    </nullableAnnotations>
+                    <scanningAcceptedPackages>
+                        <package>com.ememisya.llamacpp.domain</package>
+                        <package>com.ememisya.llamacpp.model</package>
+                        <package>com.ememisya.llamacpp.controller</package>
+                    </scanningAcceptedPackages>
+                    <classPatterns>
+                        <pattern>com.ememisya.llamacpp.domain.**</pattern>
+                        <pattern>com.ememisya.llamacpp.model.**</pattern>
+                    </classPatterns>
+                    <classesWithAnnotations>
+                        <annotation>org.springframework.web.bind.annotation.RestController</annotation>
+                    </classesWithAnnotations>
+                    <customTypeMappings>
+                        <mapping>com.fasterxml.jackson.databind.JsonNode:unknown</mapping>
+                        <mapping>java.time.LocalDateTime:string</mapping>
+                    </customTypeMappings>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+
+                <executions>
+                    <execution>
+                        <id>npm-install</id>
+                        <phase>initialize</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/node/build.xml" target="execute-npm-install">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+
+                    <execution>
+                        <id>generate-api</id>
+                        <phase>process-classes</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/node/build.xml" target="generate-api" inheritRefs="true">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals><goal>run</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>npm-unit-tests</id>
+                        <phase>verify</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/node/build.xml" target="run-vite-unit-tests">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>                            
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+                    
+                    <execution>
+                        <id>clean-front-end</id>
+                        <phase>clean</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/node/build.xml" target="clean">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>   
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+
+                    <execution>
+                        <id>clean-native-llama-build</id>
+                        <phase>clean</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/native/build.xml" target="clean">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                    <property name="project.build.outputDirectory" value="${project.build.outputDirectory}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+                    
+                    <execution>
+                        <id>compile-native-llama-cpp</id>
+                        <phase>compile</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/native/build.xml" target="compile-llama-cpp">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                    <property name="project.build.outputDirectory" value="${project.build.outputDirectory}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+                    
+                    <execution>
+                        <id>compile-native-jni</id>
+                        <phase>compile</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/native/build.xml" target="compile-jni">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                    <property name="project.build.outputDirectory" value="${project.build.outputDirectory}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+
+                    <execution>
+                        <id>native-unit-tests</id>
+                        <phase>process-test-classes</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/native/build.xml" target="run-native-unit-tests">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
+                    
+                    <execution>
+                        <phase>clean</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <!-- delete the temporary antrun folder at the very end -->
+                                <delete dir="${project.build.directory}" quiet="true"/>
+                            </target>
+                        </configuration>
+                    </execution>
+
+                </executions>
+            </plugin>
+         
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-checkstyle-plugin</artifactId>
+                <version>3.6.0</version>
+
+                <dependencies>
+                    <dependency>
+                        <groupId>com.puppycrawl.tools</groupId>
+                        <artifactId>checkstyle</artifactId>
+                        <version>10.26.1</version>
+                    </dependency>
+                </dependencies>
+
+                <configuration>
+                    <configLocation>src/main/checkstyle/checkstyle.xml</configLocation>
+                    <consoleOutput>true</consoleOutput>
+                    <failsOnError>true</failsOnError>
+                    <failOnViolation>true</failOnViolation>
+                    <includeTestSourceDirectory>true</includeTestSourceDirectory>
+                </configuration>
+
+                <executions>
+                    <execution>
+                        <id>validate-style</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>    
+            
+            <!-- JaCoCo Code Coverage -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.12</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.owasp</groupId>
+                <artifactId>dependency-check-maven</artifactId>
+                <version>13.0.0</version>
+                <executions>
+                    <execution>
+                        <id>check-dependency-vulnerabilities</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <!-- High and critical findings fail the build. -->
+                    <failBuildOnCVSS>7</failBuildOnCVSS>
+                    <failOnError>false</failOnError>
+                    <showSummary>true</showSummary>
+                    <!-- Use OWASP's public NVD feed and skip the authenticated Sonatype service. -->
+                    <nvdDatafeedUrl>https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz</nvdDatafeedUrl>
+                    <ossIndexAnalyzerEnabled>false</ossIndexAnalyzerEnabled>
+                    <scanSet>
+                        <fileSet>
+                            <directory>${project.basedir}</directory>
+                            <includes>
+                                <include>package-lock.json</include>
+                            </includes>
+                        </fileSet>
+                    </scanSet>
+                </configuration>
+            </plugin>
+
+        </plugins>
+        
+        
+    </build>    
+    
+    
+</project>

@@ -1,0 +1,45 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Node",
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "jsx": "preserve",
+    "sourceMap": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "lib": ["ESNext", "DOM"],
+
+    "types": ["vuetify", "node", "vite/client"],
+
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/main/javascript/*"]
+    }
+  },
+
+  "vueCompilerOptions": {
+    "strictTemplates": true,
+    // Vuetify forwards native attributes and listeners beyond its declared props.
+    "checkUnknownProps": false,
+    "checkUnknownEvents": false
+  },
+
+  "include": [
+    "src/main/javascript/**/*.ts",
+    "src/main/javascript/**/*.d.ts",
+    "src/main/javascript/**/*.tsx",
+    "src/main/javascript/**/*.vue",
+    "vite.config.ts",
+    "vitest.config.ts"
+  ]
+}

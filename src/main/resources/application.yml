@@ -1,0 +1,47 @@
+server:
+  address: 127.0.0.1
+  port: 8081
+  shutdown: immediate
+
+frontend:
+  api-base-url: /v1/
+  api-timeout: 3000000 # milliseconds, or 0 for no timeout
+
+llama:
+  log-level: "INFO"
+  max-speech-contexts: 0 # 0 lets the model settings and available GPU memory determine capacity
+  enabled: true
+
+chat-turn:
+  max-turns: 16
+  retention: 1h
+  cleanup-interval: 1m
+  speech-worker-count: 4
+
+spring:
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+
+  jackson2:
+    serialization:
+      write-dates-as-timestamps: false
+    date-format: "yyyy-MM-dd'T'HH:mm:ss"
+    time-zone: UTC
+    deserialization:
+      FAIL_ON_UNKNOWN_PROPERTIES: false
+
+  datasource:
+    url: "jdbc:h2:file:./data.db;MODE=MariaDB;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE"
+    driverClassName: org.h2.Driver
+    username: sa
+    password: ""
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    database-platform: org.hibernate.dialect.H2Dialect
+
+  h2:
+    console:
+      enabled: false

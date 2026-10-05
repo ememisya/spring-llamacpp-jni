@@ -1,0 +1,894 @@
+package com.ememisya.llamacpp.controller;
+
+import com.ememisya.llamacpp.model.ChatFlowRuleSettings;
+import com.ememisya.llamacpp.model.ChatFlowComparison;
+import com.ememisya.llamacpp.model.ChatFlowEmotionConditionSettings;
+import com.ememisya.llamacpp.model.ChatFlowJoin;
+import com.ememisya.llamacpp.model.TtsDescriptionRuleSettings;
+import com.ememisya.llamacpp.repository.ChatParamsRepository;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ememisya.llamacpp.model.patch.PatchOperation;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.util.JsonPathExpectationsHelper;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** Verifies the model catalog and state snapshots through HTTP and H2 together. */
+@SpringBootTest(properties = {
+    "llama.enabled=false",
+    "spring.datasource.url=jdbc:h2:mem:model-catalog-integration",
+    "spring.jpa.hibernate.ddl-auto=create-drop",
+    "spring.jpa.open-in-view=false"
+})
+@AutoConfigureMockMvc
+class ModelCatalogIntegrationTest {
+
+    /** HTTP test client. */
+    @Autowired
+    private MockMvc mvc;
+
+    /** Parses assigned database identifiers. */
+    @Autowired
+    private ObjectMapper json;
+
+    /** Reads reusable parameters to verify cleanup after deletion. */
+    @Autowired
+    private ChatParamsRepository chatParams;
+
+    /** Verifies how snapshots and rules are stored. */
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    /** @throws Exception if the unchanged resources cannot be read */
+    @Test
+    @DirtiesContext
+    void testOnlyPatchesDoNotWriteSettings() throws Exception {
+        final long id = registerModel("Parler", "test-only-parler", "TTS");
+        final String model = "/v1/model-entries/" + id;
+        mvc.perform(patch(model).contentType(PatchOperation.MEDIA_TYPE).content("""
+                [{"op":"test","path":"/label","value":"Parler"}]
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(id));
+        mvc.perform(patch(model + "/chat-params").contentType(PatchOperation.MEDIA_TYPE).content("""
+                [{"op":"test","path":"/contextSize","value":4096}]
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.id").doesNotExist());
+        mvc.perform(patch("/v1/feature-slots").contentType(PatchOperation.MEDIA_TYPE).content("[]"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ttsModelId").value(id));
+        for (final String rules : List.of(model + "/tts-description-rules", "/v1/chat-flow")) {
+            mvc.perform(patch(rules).contentType(PatchOperation.MEDIA_TYPE).content("""
+                    [{"op":"test","path":"/rules","value":[]}]
+                    """)).andExpect(status().isOk()).andExpect(content().json("{\"rules\":[]}"));
+        }
+        assertEquals(0, chatParams.count());
+        assertEquals(0, jdbc.queryForObject("select count(*) from feature_slots", Integer.class));
+    }
+
+    /** @throws Exception if saving or restoring a transcript fails */
+    @Test
+    @DirtiesContext
+    void validatesTranscriptsBeforePersistence() throws Exception {
+        for (final String body : List.of(
+                "{\"messages\":[]}", "{\"chatParams\":{},\"messages\":[null]}",
+                "{\"chatParams\":{},\"messages\":[{\"content\":\"No role\"}]}",
+                "{\"chatParams\":{},\"messages\":[{\"role\":\"assistant\"}]}")) {
+            mvc.perform(post("/v1/chat-states").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/v1/chat-states").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"modelEntryId\":999999999,\"chatParams\":{}}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/v1/chat-states/999999999/restore")).andExpect(status().isNotFound());
+        final JsonNode draft = saveState("{\"chatParams\":{}}");
+        assertEquals(0, draft.get("messages").size());
+    }
+
+    /** @throws Exception if rule updates or restoration fail */
+    @Test
+    @DirtiesContext
+    void restoresPreviousModelConditionsAndRejectsStaleEdits() throws Exception {
+        final long first = registerModel("Routing source", "routing-source", "CHAT");
+        final long second = registerModel("Routing destination", "routing-target", "CHAT");
+        final var scores = List.of(new ChatFlowEmotionConditionSettings("joy", ChatFlowComparison.GT, 50.0, ChatFlowJoin.AND));
+        final var previous = List.of(first);
+        final var saved = saveRules(List.of(new ChatFlowRuleSettings(null, previous, scores, second)))[0];
+        final JsonNode snapshot = saveState("{\"chatParams\":{}}");
+        mvc.perform(delete("/v1/model-entries/" + first)).andExpect(status().isNoContent());
+        saveRules(List.of(saved));
+        final var invalid = new ChatFlowRuleSettings(saved.id(),
+                List.of(999999999L), scores, second);
+        mvc.perform(patchSettings("/v1/chat-flow", json.writeValueAsString(List.of(invalid))))
+                .andExpect(status().isBadRequest());
+        saveRules(List.of());
+        mvc.perform(patch("/v1/chat-flow").contentType(PatchOperation.MEDIA_TYPE).content(
+                json.writeValueAsString(List.of(java.util.Map.of("op", "test", "path", "/rules", "value", List.of(saved))))))
+                .andExpect(status().isConflict());
+        final JsonNode restored = json.readTree(mvc.perform(post("/v1/chat-states/" + snapshot.get("id").asLong()
+                + "/restore")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(restored.get("modelEntryId").asLong(),
+                restored.at("/configuration/chatFlow/0/previousModels/0").asLong());
+        assertEquals(second, restored.at("/configuration/chatFlow/0/targetModelId").asLong());
+    }
+
+    /** @throws Exception if partially updating settings fails */
+    @Test
+    @DirtiesContext
+    void patchesExistingSettingsWithoutReplacingUnrelatedValues() throws Exception {
+        final long chat = registerModel("Chat", "chat-patch", "CHAT");
+        final long parler = registerModel("Parler", "parler-patch", "TTS");
+        final String model = "/v1/model-entries/" + chat;
+        final String profile = model + "/chat-params";
+        final String slots = "/v1/feature-slots";
+        final String speechRules = "/v1/model-entries/" + parler + "/tts-description-rules";
+        final String patchType = PatchOperation.MEDIA_TYPE;
+        mvc.perform(patch(model).contentType(patchType).content("""
+                [{"op":"replace","path":"/gpuLayers","value":12}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.label").value("Chat"))
+                .andExpect(jsonPath("$.gpuLayers").value(12));
+
+        mvc.perform(patch(profile).contentType(patchType).content("""
+                [{"op":"replace","path":"/systemMessage","value":"Prompt"},
+                 {"op":"replace","path":"/contextSize","value":2048}]
+                """)).andExpect(status().isOk());
+        mvc.perform(patch(profile).contentType(patchType).content("""
+                [{"op":"replace","path":"/temperature","value":0.4}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemMessage").value("Prompt"))
+                .andExpect(jsonPath("$.contextSize").value(2048));
+        mvc.perform(patch(profile).contentType(patchType).content("""
+                [{"op":"replace","path":"/systemMessage","value":"Unsaved"},
+                 {"op":"replace","path":"/id","value":10}]
+                """)).andExpect(status().isBadRequest());
+        mvc.perform(get(profile)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemMessage").value("Prompt"));
+        mvc.perform(patch(profile).contentType(patchType).content("""
+                [{"op":"replace","path":"/systemMessage","value":null},
+                 {"op":"replace","path":"/scratchPad","value":null}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemMessage").doesNotExist())
+                .andExpect(jsonPath("$.scratchPad").value(""))
+                .andExpect(jsonPath("$.contextSize").value(2048));
+
+        mvc.perform(patch(slots).contentType(patchType).content("""
+                [{"op":"replace","path":"/encoderScope","value":"PER_SENTENCE"}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ttsModelId").value(parler));
+        mvc.perform(patch(slots).contentType(patchType).content("""
+                [{"op":"replace","path":"/ttsScope","value":"PER_RESPONSE"}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.encoderScope").value("PER_SENTENCE"))
+                .andExpect(jsonPath("$.ttsScope").value("PER_RESPONSE"));
+        mvc.perform(patch(slots).contentType(patchType).content("""
+                [{"op":"replace","path":"/encoderScope","value":null},
+                 {"op":"replace","path":"/ttsScope","value":null},
+                 {"op":"replace","path":"/loadOrder","value":null}]
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.encoderScope").value("PER_RESPONSE"))
+                .andExpect(jsonPath("$.ttsScope").value("PER_SENTENCE"))
+                .andExpect(jsonPath("$.loadOrder").value("SEQUENTIAL"));
+        mvc.perform(post(model + "/load")).andExpect(status().isServiceUnavailable());
+
+        mvc.perform(patch(speechRules).contentType(patchType).content("""
+                [{"op":"test","path":"/rules","value":[]},{"op":"add","path":"/rules/-","value":
+                 {"description":"A clear voice.","emotions":[{"category":"joy","operator":"GT","threshold":30,"join":"AND"}]}}]
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.rules[0].description").value("A clear voice."));
+        mvc.perform(patch(speechRules).contentType(patchType).content("""
+                [{"op":"test","path":"/rules","value":[]},{"op":"remove","path":"/rules/0"}]
+                """)).andExpect(status().isConflict());
+        mvc.perform(get(speechRules)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].description").value("A clear voice."));
+
+        mvc.perform(patch("/v1/chat-flow").contentType(patchType).content("""
+                [{"op":"test","path":"/rules","value":[]},{"op":"add","path":"/rules/-","value":
+                 {"previousModels":[],"targetModelId":%d,
+                  "emotions":[{"category":"sadness","operator":"GT","threshold":30,"join":"AND"}]}}]
+                """.formatted(chat))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].id").isNumber()).andExpect(jsonPath("$.rules[0].targetModelId").value(chat));
+    }
+
+    /** @throws Exception if saving a larger or reduced speech limit fails */
+    @Test
+    @DirtiesContext
+    void savesSpeechConcurrencyWithoutAMachineSpecificCap() throws Exception {
+        final long parler = registerModel("Concurrent Parler", "concurrent-parler", "TTS");
+        final String profile = "/v1/model-entries/" + parler + "/chat-params";
+        mvc.perform(patchSettings(profile, """
+                {"concurrentContexts":24,"contextSize":2048,"streamGeneration":true,
+                 "playSteps":96,"stride":8192,"ttsRepeatPenalty":1.15,"gpuMemoryBudgetMiB":7885}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(24));
+        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":12}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(12));
+        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":0}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(profile)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(2048))
+                .andExpect(jsonPath("$.concurrentContexts").value(12))
+                .andExpect(jsonPath("$.streamGeneration").value(true))
+                .andExpect(jsonPath("$.playSteps").value(96))
+                .andExpect(jsonPath("$.stride").value(8192))
+                .andExpect(jsonPath("$.gpuMemoryBudgetMiB").value(7885))
+                .andExpect(jsonPath("$.ttsRepeatPenalty").value(1.15));
+        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":2,\"gpuMemoryBudgetMiB\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(2));
+        mvc.perform(get(profile)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.concurrentContexts").value(2))
+                .andExpect(jsonPath("$.gpuMemoryBudgetMiB").doesNotExist());
+    }
+
+    /** @throws Exception if an HTTP request fails */
+    @Test
+    void growsTheSavedEncoderContextIndependentlyOfOtherParameters() throws Exception {
+        final long encoder = registerModel("Small T5", "small-t5", "T5_ENCODER");
+        final String profile = "/v1/model-entries/" + encoder + "/chat-params";
+        mvc.perform(patchSettings(profile, """
+                {"contextSize":64,"batchSize":32,"uBatchSize":16}
+                """)).andExpect(status().isOk());
+        mvc.perform(patch(profile).contentType(PatchOperation.MEDIA_TYPE).content("""
+                [{"op":"test","path":"/contextSize","value":64},
+                 {"op":"replace","path":"/contextSize","value":128}]
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.contextSize").value(128));
+        mvc.perform(patch(profile).contentType(PatchOperation.MEDIA_TYPE).content("""
+                [{"op":"test","path":"/contextSize","value":64},
+                 {"op":"replace","path":"/contextSize","value":96}]
+                """)).andExpect(status().isConflict());
+        mvc.perform(get(profile)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(128))
+                .andExpect(jsonPath("$.batchSize").value(32))
+                .andExpect(jsonPath("$.uBatchSize").value(16));
+    }
+
+    /** @throws Exception if an HTTP request fails */
+    @Test
+    @DirtiesContext
+    void restoresEveryModelAndFeatureFromTheSameSnapshot() throws Exception {
+        final long first = registerModel("First chat", "first-chat", "CHAT");
+        final long second = registerModel("Second chat", "second-chat", "CHAT");
+        final long bert = registerModel("GoEmotions", "go-emotions", "BERT_ENCODER");
+        final long t5 = registerModel("T5", "t5", "T5_ENCODER");
+        final long parler = registerModel("Parler", "parler", "TTS");
+        final String slotsUrl = "/v1/feature-slots";
+        final String modelParamsUrl = "/v1/model-entries/" + second + "/chat-params";
+        final String bertParamsUrl = "/v1/model-entries/" + bert + "/chat-params";
+        final String t5ParamsUrl = "/v1/model-entries/" + t5 + "/chat-params";
+        final String parlerParamsUrl = "/v1/model-entries/" + parler + "/chat-params";
+        final String speechRulesUrl = "/v1/model-entries/" + parler + "/tts-description-rules";
+        mvc.perform(get(bertParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(512));
+        mvc.perform(get(t5ParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(512));
+        mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(4096))
+                .andExpect(jsonPath("$.maxTokens").value(0))
+                .andExpect(jsonPath("$.concurrentContexts").value(2));
+        mvc.perform(get(speechRulesUrl)).andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
+        mvc.perform(patchSettings(bertParamsUrl, """
+                {"contextSize":512,"batchSize":256,"uBatchSize":64}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(t5ParamsUrl, """
+                {"contextSize":256,"batchSize":128,"uBatchSize":32}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(parlerParamsUrl, """
+                {"contextSize":2048,"maxTokens":0,"concurrentContexts":3,"streamGeneration":true,"playSteps":96,"stride":8192}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(modelParamsUrl, """
+                {"temperature":0.3,"systemMessage":"Second prompt 1","scratchPad":"Second notes 1",
+                "bannedPhrases":["first phrase","second phrase"]}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(slotsUrl, """
+                {"bertModelId":%d,"t5ModelId":%d,"ttsModelId":%d,"encoderScope":"PER_SENTENCE",
+                "ttsScope":"PER_RESPONSE","loadOrder":"ENCODERS_FIRST"}
+                """.formatted(bert, t5, parler))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.encoderScope").value("PER_SENTENCE"))
+                .andExpect(jsonPath("$.ttsScope").value("PER_RESPONSE"))
+                .andExpect(jsonPath("$.loadOrder").value("ENCODERS_FIRST"));
+        assertRestoredFeatureSlots(slotsUrl, bert, t5, parler);
+        final ChatFlowEmotionConditionSettings anger = new ChatFlowEmotionConditionSettings(
+                "anger", ChatFlowComparison.GT, 30.0, ChatFlowJoin.AND);
+        final TtsDescriptionRuleSettings animated = new TtsDescriptionRuleSettings(
+                "Elisabeth speaks in an angry animated tone.", List.of(anger, new ChatFlowEmotionConditionSettings(
+                        "fear", ChatFlowComparison.GTE, 40.5, ChatFlowJoin.OR)));
+        final TtsDescriptionRuleSettings calm = new TtsDescriptionRuleSettings("Thomas speaks calmly.", List.of(anger));
+        mvc.perform(patchSettings(speechRulesUrl, json.writeValueAsString(List.of(animated, calm))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules[1].description").value(calm.description()));
+        final ChatFlowRuleSettings[] rules = saveRules(List.of(
+                new ChatFlowRuleSettings(null, List.of(), List.of(anger), second),
+                new ChatFlowRuleSettings(null, List.of(), List.of(anger), first)));
+
+        final JsonNode firstState = saveState("""
+                {"modelEntryId":%d,"chatParams":{"temperature":0.2,"systemMessage":"First prompt 1",
+                "scratchPad":"First notes 1"},"messages":[{"role":"user","content":"First conversation"},
+                {"role":"assistant","content":"First reply","emotion":{"anger":42.5},
+                "audio":["data:audio/wav;base64,AAA=","data:audio/wav;base64,AQI="]}]}
+                """.formatted(first));
+        mvc.perform(patchSettings(modelParamsUrl, """
+                {"temperature":0.6,"systemMessage":"Second prompt 2","scratchPad":"Second notes 2"}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(bertParamsUrl, """
+                {"contextSize":384,"batchSize":192,"uBatchSize":96}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(t5ParamsUrl, """
+                {"contextSize":512,"batchSize":256,"uBatchSize":128}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(parlerParamsUrl, """
+                {"contextSize":1024,"maxTokens":300,"concurrentContexts":1,"streamGeneration":false}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(slotsUrl, """
+                {"bertModelId":null,"t5ModelId":null,"ttsModelId":null,
+                 "encoderScope":"PER_RESPONSE","ttsScope":"PER_SENTENCE","loadOrder":"SEQUENTIAL"}
+                """)).andExpect(status().isOk());
+        saveRules(List.of(rules[1], rules[0]));
+        final TtsDescriptionRuleSettings quieter = new TtsDescriptionRuleSettings(
+                "Elisabeth speaks quietly.", animated.emotions());
+        mvc.perform(patchSettings(speechRulesUrl, json.writeValueAsString(List.of(calm, quieter))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules[0].description").value(calm.description()));
+        final JsonNode secondState = saveState("""
+                {"modelEntryId":%d,"chatParams":{"temperature":0.8,"systemMessage":"First prompt 2",
+                "scratchPad":"First notes 2"},"messages":[]}
+                """.formatted(first));
+        mvc.perform(patchSettings(speechRulesUrl, "[]"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
+
+        final String firstPath = "/v1/chat-states/" + firstState.get("id").asLong();
+        final String secondPath = "/v1/chat-states/" + secondState.get("id").asLong();
+        final String firstProfile = "$.modelChatParams['" + first + "']";
+        final String secondProfile = "$.modelChatParams['" + second + "']";
+        new JsonPathExpectationsHelper("$.additionalChatParams").doesNotExist(firstState.toString());
+        assertSnapshotValue(firstState, firstProfile + ".systemMessage", "First prompt 1");
+        assertSnapshotValue(firstState, firstProfile + ".scratchPad", "First notes 1");
+        assertSnapshotValue(firstState, secondProfile + ".temperature", 0.3);
+        assertSnapshotValue(firstState, secondProfile + ".systemMessage", "Second prompt 1");
+        assertSnapshotValue(firstState, secondProfile + ".scratchPad", "Second notes 1");
+        assertSnapshotValue(firstState, secondProfile + ".bannedPhrases[1]", "second phrase");
+        assertSnapshotValue(firstState, "$.modelChatParams['" + parler + "'].contextSize", 2048);
+        assertSnapshotValue(firstState, "$.modelChatParams['" + parler + "'].maxTokens", 0);
+        assertSnapshotValue(firstState, "$.modelEntries[4].ttsDescriptionRules[0].description", animated.description());
+        assertSnapshotValue(firstState, "$.modelEntries[4].ttsDescriptionRules[1].description", calm.description());
+        assertSnapshotValue(firstState, "$.configuration.featureSlots.ttsModelId", parler);
+        assertSnapshotValue(firstState, "$.configuration.featureSlots.encoderScope", "PER_SENTENCE");
+        assertSnapshotValue(firstState, "$.configuration.featureSlots.ttsScope", "PER_RESPONSE");
+        assertSnapshotValue(firstState, "$.configuration.featureSlots.loadOrder", "ENCODERS_FIRST");
+        assertSnapshotValue(firstState, "$.configuration.chatFlow[0].targetModelId", second);
+        assertSnapshotValue(firstState, "$.messages[0].content", "First conversation");
+        assertSnapshotValue(firstState, "$.messages[1].emotion.anger", 42.5);
+        new JsonPathExpectationsHelper("$.messages[1].audio").doesNotExist(firstState.toString());
+        assertEquals(0, jdbc.queryForObject("""
+                select count(*) from information_schema.tables where lower(table_name) = 'chat_message_audio'
+                """, Integer.class));
+        assertSnapshotValue(secondState, firstProfile + ".systemMessage", "First prompt 2");
+        assertSnapshotValue(secondState, secondProfile + ".scratchPad", "Second notes 2");
+        new JsonPathExpectationsHelper("$.configuration.featureSlots.ttsModelId").assertValueIsEmpty(secondState.toString());
+        assertSnapshotValue(secondState, "$.configuration.featureSlots.encoderScope", "PER_RESPONSE");
+        assertSnapshotValue(secondState, "$.configuration.featureSlots.ttsScope", "PER_SENTENCE");
+        assertSnapshotValue(secondState, "$.configuration.featureSlots.loadOrder", "SEQUENTIAL");
+        assertSnapshotValue(secondState, "$.configuration.chatFlow[0].targetModelId", first);
+
+        mvc.perform(delete("/v1/model-entries/" + second)).andExpect(status().isNoContent());
+        mvc.perform(patchSettings("/v1/model-entries/" + first, """
+                {"label":"Changed chat","path":"/different.gguf","gpuLayers":12,"purpose":"CHAT"}
+                """)).andExpect(status().isOk());
+        registerModel("Later registration", "later-model", "CHAT");
+        final JsonNode restored = json.readTree(mvc.perform(post(firstPath + "/restore"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.modelEntryId").value(first))
+                .andExpect(jsonPath("$.modelEntries[0].path").value("/models/first-chat.gguf"))
+                .andExpect(jsonPath("$.modelEntries[0].gpuLayers").value(0))
+                .andExpect(jsonPath("$.modelEntries[1].label").value("Second chat"))
+                .andExpect(jsonPath("$.messages[1].emotion.anger").value(42.5))
+                .andExpect(jsonPath("$.messages[1].audio").doesNotExist())
+                .andReturn().getResponse().getContentAsString());
+        final long restoredSecond = restored.get("modelEntries").get(1).get("id").asLong();
+        mvc.perform(get("/v1/model-entries")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(5)).andExpect(jsonPath("$[1].id").value(restoredSecond));
+        mvc.perform(get("/v1/model-entries/" + restoredSecond + "/chat-params")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemMessage").value("Second prompt 1"));
+        mvc.perform(get(bertParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(512))
+                .andExpect(jsonPath("$.batchSize").value(256))
+                .andExpect(jsonPath("$.uBatchSize").value(64));
+        mvc.perform(get(t5ParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(256))
+                .andExpect(jsonPath("$.batchSize").value(128))
+                .andExpect(jsonPath("$.uBatchSize").value(32));
+        mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(2048))
+                .andExpect(jsonPath("$.maxTokens").value(0))
+                .andExpect(jsonPath("$.concurrentContexts").value(3));
+        mvc.perform(get(speechRulesUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].description").value(animated.description()))
+                .andExpect(jsonPath("$.rules[0].emotions[1].join").value("OR"))
+                .andExpect(jsonPath("$.rules[0].emotions[1].threshold").value(40.5))
+                .andExpect(jsonPath("$.rules[1].description").value(calm.description()));
+        assertRestoredFeatureSlots(slotsUrl, bert, t5, parler);
+        mvc.perform(get("/v1/chat-flow")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].targetModelId").value(restoredSecond));
+        final JsonNode fromRestored = saveState("""
+                {"modelEntryId":%d,"chatParams":{"temperature":0.4,"systemMessage":"First prompt 3"},"messages":[]}
+                """.formatted(first));
+        assertSnapshotValue(fromRestored, firstProfile + ".systemMessage", "First prompt 3");
+        assertSnapshotValue(fromRestored, "$.modelChatParams['" + restoredSecond + "'].systemMessage", "Second prompt 1");
+        assertSnapshotValue(fromRestored, "$.configuration.featureSlots.ttsModelId", parler);
+        assertSnapshotValue(fromRestored, "$.configuration.chatFlow[0].targetModelId", restoredSecond);
+
+        mvc.perform(post(secondPath + "/restore")).andExpect(status().isOk())
+                .andExpect(jsonPath(firstProfile + ".systemMessage").value("First prompt 2"))
+                .andExpect(jsonPath("$.configuration.featureSlots.ttsModelId").isEmpty())
+                .andExpect(jsonPath("$.modelEntries[1].id").value(restoredSecond));
+        mvc.perform(get(bertParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(384))
+                .andExpect(jsonPath("$.batchSize").value(192))
+                .andExpect(jsonPath("$.uBatchSize").value(96));
+        mvc.perform(get(t5ParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(512))
+                .andExpect(jsonPath("$.batchSize").value(256))
+                .andExpect(jsonPath("$.uBatchSize").value(128));
+        mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.contextSize").value(1024))
+                .andExpect(jsonPath("$.maxTokens").value(300))
+                .andExpect(jsonPath("$.concurrentContexts").value(1));
+        mvc.perform(get(speechRulesUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].description").value(calm.description()))
+                .andExpect(jsonPath("$.rules[1].description").value(quieter.description()));
+
+        verifySnapshotOwnershipAndDeletion(firstState, second, firstPath, secondState);
+    }
+
+    /** Verifies saved transcripts restore the offsets and scores for each classified sentence. */
+    @Test
+    void restoresSentenceEmotions() throws Exception {
+        final JsonNode state = saveState("""
+                {"chatParams":{},"messages":[{"role":"assistant","content":"First reply. Second reply.",
+                "sentenceEmotions":[{"start":0,"end":12,"scores":{"joy":78.3}},
+                {"start":13,"end":26,"scores":{"sadness":95}}]}]}
+                """);
+        final String path = "/v1/chat-states/" + state.get("id").asLong();
+        mvc.perform(post(path + "/restore"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[0].start").value(0))
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[0].end").value(12))
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[0].scores.joy").value(78.3))
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[1].start").value(13))
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[1].end").value(26))
+                .andExpect(jsonPath("$.messages[0].sentenceEmotions[1].scores.sadness").value(95.0));
+        mvc.perform(delete(path)).andExpect(status().isNoContent());
+    }
+
+    /**
+     * @param slotsUrl working configuration endpoint
+     * @param bert restored GoEmotions model ID
+     * @param t5 restored T5 model ID
+     * @param parler restored Parler model ID
+     * @throws Exception if requesting the feature slots fails
+     */
+    private void assertRestoredFeatureSlots(final String slotsUrl, final long bert, final long t5, final long parler)
+            throws Exception {
+        mvc.perform(get(slotsUrl)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.bertModelId").value(bert))
+                .andExpect(jsonPath("$.t5ModelId").value(t5))
+                .andExpect(jsonPath("$.ttsModelId").value(parler))
+                .andExpect(jsonPath("$.encoderScope").value("PER_SENTENCE"))
+                .andExpect(jsonPath("$.ttsScope").value("PER_RESPONSE"))
+                .andExpect(jsonPath("$.loadOrder").value("ENCODERS_FIRST"));
+    }
+
+    /**
+     * @param firstState first snapshot's HTTP representation
+     * @param second second registered model's original ID
+     * @param firstPath first snapshot's URL
+     * @param secondState second snapshot's HTTP representation
+     * @throws Exception if looking up or deleting a snapshot fails
+     */
+    private void verifySnapshotOwnershipAndDeletion(final JsonNode firstState, final long second,
+            final String firstPath, final JsonNode secondState) throws Exception {
+        final long firstStateId = firstState.get("id").asLong();
+        assertEquals(5, jdbc.queryForObject("select count(*) from model_entry where snapshot_state_id = ?",
+                Integer.class, firstStateId));
+        assertEquals(1, jdbc.queryForObject("""
+                select count(*) from chat_state state join chat_flow_rule rule on rule.flow_id = state.chat_flow_id
+                join model_entry model on model.id = rule.target_model_entry_id
+                join feature_slots slots on slots.id = state.feature_slots_id
+                where state.id = ? and state.chat_params_id is null and model.snapshot_state_id = state.id
+                    and rule.rule_order = 0 and slots.tts_model_id is not null and slots.load_order = 'ENCODERS_FIRST'
+                """, Integer.class, firstStateId));
+        final long deletedSnapshot = firstState.get("modelChatParams").get(Long.toString(second)).get("id").asLong();
+        mvc.perform(delete(firstPath)).andExpect(status().isNoContent());
+        assertFalse(chatParams.existsById(deletedSnapshot));
+        final long retainedProfile = secondState.at("/modelChatParams/" + second + "/id").asLong();
+        assertEquals("Second prompt 2", chatParams.findById(retainedProfile).orElseThrow().getSystemMessage());
+    }
+
+    /** @throws Exception if the model or its rules cannot be requested */
+    @Test
+    @DirtiesContext
+    void rejectsSpeechRulesOutsideThePercentageRange() throws Exception {
+        final long modelId = registerModel("Parler test", "parler-test", "TTS");
+        final String rulesUrl = "/v1/model-entries/" + modelId + "/tts-description-rules";
+        final TtsDescriptionRuleSettings invalid = new TtsDescriptionRuleSettings(
+                "Invalid.", List.of(new ChatFlowEmotionConditionSettings("fear", ChatFlowComparison.LT, 101.0, ChatFlowJoin.AND)));
+        mvc.perform(patchSettings(rulesUrl, json.writeValueAsString(List.of(invalid))))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(rulesUrl)).andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
+    }
+
+    /**
+     * @param url settings resource
+     * @param body field values or ordered list to apply
+     * @return JSON Patch request
+     * @throws Exception if fixture JSON is invalid
+     */
+    private MockHttpServletRequestBuilder patchSettings(final String url, final String body) throws Exception {
+        final JsonNode value = json.readTree(body);
+        final var operations = json.createArrayNode();
+        if (value.isArray()) {
+            patchRuleList(url, value, operations);
+        } else {
+            value.properties().forEach(field ->
+                    operations.addObject().put("op", "replace").put("path", "/" + field.getKey()).set("value", field.getValue()));
+        }
+        return patch(url).contentType(PatchOperation.MEDIA_TYPE).content(json.writeValueAsString(operations));
+    }
+
+    /**
+     * @param url rule resource
+     * @param desired rules in priority order
+     * @param operations patch document being built
+     * @throws Exception if reading the existing rules fails
+     */
+    private void patchRuleList(final String url, final JsonNode desired, final ArrayNode operations) throws Exception {
+        final JsonNode original = json.readTree(mvc.perform(get(url)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).get("rules");
+        final List<JsonNode> current = new ArrayList<>();
+        original.forEach(current::add);
+        operations.addObject().put("op", "test").put("path", "/rules").set("value", original);
+        for (int index = 0; index < desired.size(); index++) {
+            final ObjectNode rule = (ObjectNode) desired.get(index);
+            final String path = "/rules/" + index;
+            final JsonNode id = rule.remove("id");
+            if (id == null || id.isNull()) {
+                operations.addObject().put("op", "add").put("path", path).set("value", rule);
+                current.add(index, rule);
+                continue;
+            }
+            int oldIndex = index;
+            while (oldIndex < current.size() && !id.equals(current.get(oldIndex).get("id"))) {
+                oldIndex++;
+            }
+            if (oldIndex != index) {
+                operations.addObject().put("op", "move").put("from", "/rules/" + oldIndex).put("path", path);
+                current.add(index, current.remove(oldIndex));
+            }
+            rule.properties().forEach(field -> operations.addObject().put("op", "replace")
+                    .put("path", path + "/" + field.getKey()).set("value", field.getValue()));
+        }
+        for (int index = current.size() - 1; index >= desired.size(); index--) {
+            operations.addObject().put("op", "remove").put("path", "/rules/" + index);
+        }
+    }
+
+    /** @param snapshot response from saving a state
+     * @param path property under test
+     * @param value expected value */
+    private static void assertSnapshotValue(final JsonNode snapshot, final String path, final Object value) {
+        new JsonPathExpectationsHelper(path).assertValue(snapshot.toString(), value);
+    }
+
+    /**
+     * @param body save request JSON
+     * @return saved snapshot
+     * @throws Exception if saving fails
+     */
+    private JsonNode saveState(final String body) throws Exception {
+        return json.readTree(mvc.perform(post("/v1/chat-states").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+    }
+
+    /**
+     * Saves model defaults and checks that editing those defaults leaves the state snapshot intact.
+     *
+     * @throws Exception if an HTTP request fails
+     */
+    @Test
+    void savesOrderedStatesWithIndependentModelSettings() throws Exception {
+        mvc.perform(get("/v1/model-entries/selection"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.modelEntryId").isEmpty());
+        final String modelBody = """
+                {"label":"Test model","path":"/models/test.gguf","gpuLayers":0,"purpose":"CHAT"}
+                """;
+        final String model = mvc.perform(post("/v1/model-entries")
+                .contentType(MediaType.APPLICATION_JSON).content(modelBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.label").value("Test model"))
+                .andReturn().getResponse().getContentAsString();
+        final long modelId = json.readTree(model).get("id").asLong();
+        final String modelUrl = "/v1/model-entries/" + modelId;
+
+        mvc.perform(patchSettings(modelUrl + "/chat-params", """
+                        {"temperature":0.6,"systemMessage":"Model instructions","scratchPad":"Model notes"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.modelEntryId").value(modelId))
+                .andExpect(jsonPath("$.systemMessage").value("Model instructions"))
+                .andExpect(jsonPath("$.scratchPad").value("Model notes"));
+
+        final String state = mvc.perform(post("/v1/chat-states")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"modelEntryId":%d,"chatParams":{"temperature":0.6,"scratchPad":"Draft"},
+                        "messages":[{"role":"system","content":"Prompt"},
+                        {"id":99,"role":"user","content":"First"},
+                        {"id":1,"role":"assistant","content":"Second"}]}
+                        """.formatted(modelId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.chatParams.messages").doesNotExist())
+                .andExpect(jsonPath("$.chatParams.modelEntryId").value(modelId))
+                .andReturn().getResponse().getContentAsString();
+        final String stateId = json.readTree(state).get("id").asText();
+        final String year = json.readTree(state).get("timestamp").asText().substring(0, 4);
+        mvc.perform(get("/v1/chat-states").param("year", year))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(Integer.parseInt(stateId)));
+
+        mvc.perform(patchSettings(modelUrl + "/chat-params", "{\"temperature\":0.9}"))
+                .andExpect(status().isOk());
+        mvc.perform(get(modelUrl + "/chat-params"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.temperature").value(0.9))
+                .andExpect(jsonPath("$.systemMessage").value("Model instructions"))
+                .andExpect(jsonPath("$.scratchPad").value("Model notes"));
+
+        mvc.perform(patchSettings(modelUrl, """
+                        {"label":"Renamed model","path":"/models/replacement.gguf","gpuLayers":16,"purpose":"CHAT"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(modelId))
+                .andExpect(jsonPath("$.path").value("/models/replacement.gguf"))
+                .andExpect(jsonPath("$.gpuLayers").value(16));
+
+        final JsonNode snapshot = json.readTree(state);
+        assertSnapshotValue(snapshot, "$.chatParams.modelEntryId", modelId);
+        assertSnapshotValue(snapshot, "$.chatParams.temperature", 0.6);
+        assertSnapshotValue(snapshot, "$.chatParams.scratchPad", "Draft");
+        assertSnapshotValue(snapshot, "$.messages[0].content", "Prompt");
+        assertSnapshotValue(snapshot, "$.messages[1].content", "First");
+        assertSnapshotValue(snapshot, "$.messages[2].content", "Second");
+        mvc.perform(get("/v1/chat/states").param("id", stateId))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/v1/chat-states/" + stateId))
+                .andExpect(status().isNoContent());
+        mvc.perform(post("/v1/chat-states/" + stateId + "/restore")).andExpect(status().isNotFound());
+        mvc.perform(get(modelUrl + "/chat-params"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.temperature").value(0.9))
+                .andExpect(jsonPath("$.systemMessage").value("Model instructions"))
+                .andExpect(jsonPath("$.scratchPad").value("Model notes"));
+
+        mvc.perform(patchSettings(modelUrl + "/chat-params", """
+                        {"systemMessage":"","scratchPad":""}
+                        """))
+                .andExpect(status().isOk());
+        mvc.perform(get(modelUrl + "/chat-params"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemMessage").value(""))
+                .andExpect(jsonPath("$.scratchPad").value(""));
+    }
+
+    /**
+     * Verifies explicit speech assignments, including edits and turning stages off.
+     *
+     * @throws Exception if an HTTP request fails
+     */
+    @Test
+    @DirtiesContext
+    void savesSelectedSpeechModelWhenThereAreMultipleCandidates() throws Exception {
+        final long first = registerModel("First Parler", "first-parler", "TTS");
+        final long second = registerModel("Second Parler", "second-parler", "TTS");
+        final long bert = registerModel("GoEmotions", "goemotions", "BERT_ENCODER");
+        final String slotsUrl = "/v1/feature-slots";
+
+        mvc.perform(get(slotsUrl))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").doesNotExist())
+                .andExpect(jsonPath("$.ttsModel").doesNotExist())
+                .andExpect(jsonPath("$.ttsModelId").value(first));
+        mvc.perform(patchSettings(slotsUrl, """
+                        {"bertModelId":%d,"t5ModelId":null,"ttsModelId":%d}
+                        """.formatted(bert, second)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ttsModelId").value(second));
+        mvc.perform(get("/v1/model-entries/speech-flow"))
+                .andExpect(status().isMethodNotAllowed());
+        mvc.perform(put("/v1/model-entries/speech-flow").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isMethodNotAllowed());
+        mvc.perform(patchSettings(slotsUrl, """
+                        {"ttsModelId":%d}
+                        """.formatted(bert)))
+                .andExpect(status().isBadRequest());
+
+        final String secondUrl = "/v1/model-entries/" + second;
+        mvc.perform(patchSettings(secondUrl, """
+                        {"label":"Second Parler","path":"/models/second-parler.gguf","gpuLayers":18,"purpose":"TTS"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.gpuLayers").value(18));
+
+        mvc.perform(get(slotsUrl))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bertModelId").value(bert))
+                .andExpect(jsonPath("$.ttsModelId").value(second));
+
+        mvc.perform(patchSettings(secondUrl, """
+                        {"label":"Second Parler","path":"/models/second-parler.gguf","gpuLayers":18,"purpose":"CHAT"}
+                        """))
+                .andExpect(status().isOk());
+        mvc.perform(get(slotsUrl))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bertModelId").value(bert))
+                .andExpect(jsonPath("$.ttsModelId").isEmpty());
+
+        mvc.perform(patchSettings(slotsUrl, """
+                        {"bertModelId":null,"t5ModelId":null,"ttsModelId":null}
+                        """))
+                .andExpect(status().isOk());
+        mvc.perform(get(slotsUrl))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bertModelId").isEmpty())
+                .andExpect(jsonPath("$.ttsModelId").isEmpty());
+    }
+
+    /**
+     * Deletes model defaults and flow references while leaving saved chat snapshots readable.
+     *
+     * @throws Exception if an HTTP request fails
+     */
+    @Test
+    @DirtiesContext
+    void removesRegistrationsAndPreservesSavedStates() throws Exception {
+        final long chat = registerModel("Chat model", "chat", "CHAT");
+        final long bert = registerModel("GoEmotions", "goemotions", "BERT_ENCODER");
+        final long tts = registerModel("Parler", "parler", "TTS");
+        final String chatUrl = "/v1/model-entries/" + chat;
+        final String slotsUrl = "/v1/feature-slots";
+        final String defaults = mvc.perform(patchSettings(chatUrl + "/chat-params", """
+                        {"temperature":0.8}
+                        """))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        final long defaultsId = json.readTree(defaults).get("id").asLong();
+
+        final String state = mvc.perform(post("/v1/chat-states")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"modelEntryId":%d,"chatParams":{"temperature":0.4},
+                        "messages":[{"role":"user","content":"Keep this prompt"}]}
+                        """.formatted(chat)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        final String stateId = json.readTree(state).get("id").asText();
+        mvc.perform(patchSettings(slotsUrl, """
+                        {"bertModelId":%d,"ttsModelId":%d}
+                        """.formatted(bert, tts)))
+                .andExpect(status().isOk());
+
+        mvc.perform(delete(chatUrl)).andExpect(status().isNoContent());
+        mvc.perform(get(chatUrl + "/chat-params")).andExpect(status().isNotFound());
+        assertFalse(chatParams.existsById(defaultsId));
+
+        mvc.perform(delete("/v1/model-entries/" + tts)).andExpect(status().isNoContent());
+        mvc.perform(get(slotsUrl))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bertModelId").value(bert))
+                .andExpect(jsonPath("$.ttsModelId").isEmpty());
+        mvc.perform(post("/v1/chat-states/" + stateId + "/restore"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chatParams.temperature").value(0.4))
+                .andExpect(jsonPath("$.messages[0].content").value("Keep this prompt"));
+    }
+
+    /**
+     * Saves, reorders, edits, and removes rules without losing their condition order.
+     *
+     * @throws Exception if an HTTP request fails
+     */
+    @Test
+    @DirtiesContext
+    void savesChatFlowRulesInPriorityOrder() throws Exception {
+        final long first = registerModel("First chat", "first-chat", "CHAT");
+        final long second = registerModel("Second chat", "second-chat", "CHAT");
+        final long bert = registerModel("GoEmotions", "go-emotions", "BERT_ENCODER");
+        final List<Long> previousModels = List.of(
+                first, second);
+        final List<ChatFlowEmotionConditionSettings> emotions = List.of(
+                new ChatFlowEmotionConditionSettings("anger", ChatFlowComparison.GT, 30.0, ChatFlowJoin.AND),
+                new ChatFlowEmotionConditionSettings("curiosity", ChatFlowComparison.GTE, 17.5, ChatFlowJoin.AND),
+                new ChatFlowEmotionConditionSettings("joy", ChatFlowComparison.LTE, 5.0, ChatFlowJoin.OR));
+        final ChatFlowRuleSettings firstRule = new ChatFlowRuleSettings(null, previousModels, emotions, second);
+        final ChatFlowRuleSettings nextRule = new ChatFlowRuleSettings(null, List.of(),
+                List.of(new ChatFlowEmotionConditionSettings("neutral", ChatFlowComparison.EQ, 50.0, ChatFlowJoin.AND)), first);
+
+        mvc.perform(get("/v1/chat-flow"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
+        final ChatFlowRuleSettings[] saved = saveRules(List.of(firstRule, nextRule));
+        jdbc.update("update chat_flow_rule_model set join_operator = 'AND' where rule_id = ?", saved[0].id());
+        mvc.perform(get("/v1/chat-flow"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].previousModels[0]").value(first))
+                .andExpect(jsonPath("$.rules[0].previousModels[1]").value(second));
+
+        final ChatFlowRuleSettings edited = new ChatFlowRuleSettings(saved[0].id(), previousModels,
+                List.of(emotions.get(2), emotions.get(0), emotions.get(1)), second);
+        saveRules(List.of(saved[1], edited));
+        mvc.perform(get("/v1/chat-flow"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rules[0].id").value(saved[1].id()))
+                .andExpect(jsonPath("$.rules[1].id").value(saved[0].id()))
+                .andExpect(jsonPath("$.rules[1].emotions[0].category").value("joy"))
+                .andExpect(jsonPath("$.rules[1].emotions[2].threshold").value(17.5));
+
+        final ChatFlowRuleSettings invalid = new ChatFlowRuleSettings(null, previousModels, emotions, bert);
+        mvc.perform(patchSettings("/v1/chat-flow", json.writeValueAsString(List.of(invalid))))
+                .andExpect(status().isBadRequest());
+        final ChatFlowRuleSettings[] remaining = saveRules(List.of(edited));
+        assertEquals(edited, remaining[0]);
+        mvc.perform(get("/v1/chat-flow"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(1));
+
+        mvc.perform(delete("/v1/model-entries/" + second)).andExpect(status().isNoContent());
+        assertEquals(edited, saveRules(List.of(edited))[0]);
+        saveRules(List.of());
+        mvc.perform(get("/v1/chat-flow"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
+    }
+
+    /**
+     * Stores a rule list over HTTP and decodes the returned IDs.
+     *
+     * @param rules ordered rules
+     * @return saved rules
+     * @throws Exception if saving fails
+     */
+    private ChatFlowRuleSettings[] saveRules(final List<ChatFlowRuleSettings> rules) throws Exception {
+        final String response = mvc.perform(patchSettings("/v1/chat-flow", json.writeValueAsString(rules)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return json.treeToValue(json.readTree(response).get("rules"), ChatFlowRuleSettings[].class);
+    }
+
+    /**
+     * Creates a catalog model through the public API.
+     *
+     * @param label display name
+     * @param filename GGUF filename without extension
+     * @param purpose model role
+     * @return assigned catalog ID
+     * @throws Exception if an HTTP request fails
+     */
+    private long registerModel(final String label, final String filename, final String purpose) throws Exception {
+        final String model = mvc.perform(post("/v1/model-entries")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"label":"%s","path":"/models/%s.gguf","gpuLayers":0,"purpose":"%s"}
+                        """.formatted(label, filename, purpose)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return json.readTree(model).get("id").asLong();
+    }
+}

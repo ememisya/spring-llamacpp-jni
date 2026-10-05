@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="node-tasks" default="execute-npm-install" xmlns:unless="ant:unless">
+    <!-- Evaluate if either property is true -->
+    <target name="check-skip-tests">
+        <condition property="skip.tests">
+            <or>
+                <istrue value="${skipFrontend}"/>
+                <istrue value="${skipTests}"/> 
+            </or>
+        </condition>
+    </target>
+    <target name="execute-npm-install" unless="${skipFrontend}">
+        <available file="${project.basedir}/node_modules" 
+                   type="dir" 
+                   property="nodeModules.present"/>
+        <exec unless:set="nodeModules.present"
+              dir="${project.basedir}"
+              executable="npm" 
+              failonerror="true">
+            <arg value="install" />
+        </exec>
+    </target>
+    <target name="generate-api" unless="${skipFrontend}">
+        <pathconvert property="controller.classpath" refid="maven.compile.classpath"/>
+        <exec dir="${project.basedir}" executable="${java.home}/bin/java" failonerror="true">
+            <arg value="--class-path" />
+            <arg value="${project.basedir}/target/classes${path.separator}${controller.classpath}" />
+            <arg value="scripts/ControllerMetadata.java" />
+            <arg value="target/classes" />
+            <arg value="com.ememisya.llamacpp.controller" />
+            <arg value="target/controller-metadata.json" />
+        </exec>
+        <exec dir="${project.basedir}" executable="node" failonerror="true">
+            <arg value="scripts/generate-api.mjs" />
+        </exec>
+    </target>
+    <target name="run-vite-unit-tests" depends="check-skip-tests" unless="skip.tests">
+        <echo message="Running front-end tests..." />
+        <exec dir="${project.basedir}"
+              executable="npm" 
+              failonerror="true">
+            <arg value="run" />
+            <arg value="test:unit" />
+        </exec>
+    </target>
+    <target name="clean" unless="${skipFrontend}">
+        <echo message="Cleaning front-end node_modules..." />
+        <delete dir="${project.basedir}/node_modules" quiet="true" failonerror="false" />
+        <delete file="${project.basedir}/package-lock.json" quiet="true" failonerror="false" />    
+    </target>
+</project>

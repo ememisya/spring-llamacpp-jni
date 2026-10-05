@@ -1,0 +1,130 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { expect, it, vi } from 'vitest'
+import {
+  VAlert,
+  VBtn,
+  VBtnToggle,
+  VDialog,
+  VSelect,
+  VTab,
+} from 'vuetify/components'
+import FeatureSlotsDialog from '@/components/chat/settings/FeatureSlotsDialog.vue'
+import * as slotsApi from '@/api/feature-slots'
+import * as catalogApi from '@/api/model-entry'
+import type { PatchOperation } from '@/model/patch-operation'
+import type { FeatureSlots, ModelEntry } from '@/domain'
+
+it('saves feature selections and the two independent scopes on change across both tabs', async () => {
+  const bert: ModelEntry = {
+    id: 5,
+    label: 'BERT',
+    path: '/bert.gguf',
+    gpuLayers: 0,
+    purpose: 'BERT_ENCODER',
+  }
+  const t5: ModelEntry = { ...bert, id: 7, label: 'T5', purpose: 'T5_ENCODER' }
+  const parler: ModelEntry = {
+    id: 8,
+    label: 'Parler',
+    path: '/parler.gguf',
+    gpuLayers: 0,
+    purpose: 'TTS',
+  }
+  const alternate: ModelEntry = { ...parler, id: 12, label: 'Alternate Parler' }
+  const expected = {
+    bertModelId: null,
+    t5ModelId: t5.id,
+    ttsModelId: alternate.id,
+    encoderScope: 'PER_RESPONSE',
+    ttsScope: 'PER_SENTENCE',
+    loadOrder: 'ENCODERS_FIRST',
+  } as const
+  let slots: FeatureSlots = {
+    bertModelId: bert.id,
+    t5ModelId: t5.id,
+    ttsModelId: parler.id,
+    encoderScope: 'PER_SENTENCE',
+    ttsScope: 'PER_RESPONSE',
+    loadOrder: 'SEQUENTIAL',
+  }
+  const getFlow = vi
+    .spyOn(slotsApi, 'getFeatureSlots')
+    .mockImplementation(async () => slots)
+  const saveFlow = vi
+    .spyOn(slotsApi, 'patchFeatureSlots')
+    .mockImplementation(async (operations: PatchOperation[]) => {
+      slots = {
+        ...slots,
+        ...Object.fromEntries(
+          operations.map(({ path, value }) => [path.slice(1), value]),
+        ),
+      }
+      return slots
+    })
+  const readRules = vi
+    .spyOn(catalogApi, 'getTtsDescriptionRules')
+    .mockResolvedValueOnce({
+      rules: [{ description: 'A steady voice.', emotions: [] }],
+    })
+    .mockResolvedValue({ rules: [] })
+  const wrapper = mount(FeatureSlotsDialog, {
+    props: { models: [bert, t5, parler, alternate] },
+    global: { stubs: { Teleport: true } },
+  })
+
+  try {
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    const [bertSelect, t5Select, ttsSelect] = wrapper.findAllComponents(VSelect)
+    expect(bertSelect.props('items')).toEqual([bert])
+    expect(t5Select.props('items')).toEqual([t5])
+    expect(ttsSelect.props('items')).toEqual([parler, alternate])
+    expect(ttsSelect.props('modelValue')).toBe(parler.id)
+    expect(wrapper.text()).toContain(
+      'average GoEmotion scores across sentences',
+    )
+
+    await bertSelect.vm.$emit('update:modelValue', null)
+    await flushPromises()
+    await ttsSelect.vm.$emit('update:modelValue', alternate.id)
+    await flushPromises()
+    const [emotionScope, speechScope] = wrapper.findAllComponents(VBtnToggle)
+    expect(emotionScope.attributes('aria-label')).toBe('GoEmotion')
+    expect(speechScope.attributes('aria-label')).toBe('Encoder + TTS')
+    expect(emotionScope.props('modelValue')).toBe('PER_SENTENCE')
+    expect(speechScope.props('modelValue')).toBe('PER_RESPONSE')
+    await emotionScope.findAllComponents(VBtn)[1].trigger('click')
+    await flushPromises()
+    expect(speechScope.props('modelValue')).toBe('PER_RESPONSE')
+    await speechScope.findAllComponents(VBtn)[0].trigger('click')
+    await flushPromises()
+    expect(readRules).toHaveBeenLastCalledWith(alternate.id)
+    expect(wrapper.getComponent(VAlert).text()).toContain(
+      'no Speech Description Rules',
+    )
+    const [configurationTab, orderTab] = wrapper.findAllComponents(VTab)
+    expect(configurationTab.text()).toBe('Configuration')
+    expect(orderTab.text()).toBe('Order')
+    await orderTab.trigger('click')
+    await wrapper.get('input[value="ENCODERS_FIRST"]').setValue(true)
+    await flushPromises()
+    expect(saveFlow.mock.calls).toEqual([
+      [[{ op: 'replace', path: '/bertModelId', value: null }]],
+      [[{ op: 'replace', path: '/ttsModelId', value: alternate.id }]],
+      [[{ op: 'replace', path: '/encoderScope', value: 'PER_RESPONSE' }]],
+      [[{ op: 'replace', path: '/ttsScope', value: 'PER_SENTENCE' }]],
+      [[{ op: 'replace', path: '/loadOrder', value: 'ENCODERS_FIRST' }]],
+    ])
+    expect(slots).toEqual(expected)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Done')!
+      .trigger('click')
+    expect(wrapper.getComponent(VDialog).props('modelValue')).toBe(false)
+  } finally {
+    wrapper.unmount()
+    getFlow.mockRestore()
+    saveFlow.mockRestore()
+    readRules.mockRestore()
+  }
+})

@@ -1,0 +1,1527 @@
+<template>
+  <div class="home-view">
+    <TopBar @toggle-drawer="toggleDrawer">
+      <template #actions>
+        <ApplicationSettings
+          :save-disabled="saveStateDisabled"
+          @save-state="saveState"
+          @clear-chat="clearChat"
+        >
+          <template #saved-states>
+            <v-card min-width="80vw" max-width="90vw" class="pa-4">
+              <ChatStateSelect
+                :chat-state-identifier-map="chatStateIdentifierMap"
+                :load-disabled="requestPending || savingState || !catalogReady"
+                @load-state="loadState"
+                @delete-state="deleteState"
+                @select-year="loadStateIdentifiers"
+              />
+            </v-card>
+          </template>
+        </ApplicationSettings>
+      </template>
+    </TopBar>
+
+    <SideDrawer v-model:drawer="drawer">
+      <template #content>
+        <ChatLoadModel
+          :disabled="requestPending || savingState || !catalogReady"
+          :allow-model-params="
+            isTyping && !preparingTurn && !savingState && catalogReady
+          "
+          :models="models"
+          :active-model-id="selectedModelId"
+          :read-model-params="readModelSettings"
+          :save-model-params="saveRegisteredModelSettings"
+          @model-selected="selectModel"
+          @entry-saved="onEntrySaved"
+          @entry-deleted="onEntryDeleted"
+        >
+          <template #actions>
+            <FeatureSlotsDialog
+              :models="models"
+              :disabled="requestPending || savingState || !catalogReady"
+            />
+            <ChatFlowDialog
+              v-if="chatFlowAvailable"
+              :models="chatModels"
+              :disabled="requestPending || savingState || !catalogReady"
+            />
+          </template>
+        </ChatLoadModel>
+        <ChatSettings
+          :key="selectedModelId ?? 'no-model'"
+          v-model:settings="chatTextSettings"
+          :disabled="
+            loadingModelSettings ||
+            updatingState ||
+            preparingTurn ||
+            savingState ||
+            !catalogReady
+          "
+        />
+      </template>
+    </SideDrawer>
+
+    <div v-if="connectionError" class="pa-4">
+      <v-alert
+        variant="tonal"
+        type="warning"
+        :title="t('backendConnectionTitle')"
+      >
+        <div class="d-flex align-center flex-wrap ga-3">
+          {{ connectionError }}
+          <v-btn
+            size="small"
+            variant="text"
+            :loading="requestPending"
+            @click="retryConnection"
+          >
+            {{ t('retryConnection') }}
+          </v-btn>
+        </div>
+      </v-alert>
+    </div>
+    <div v-else-if="catalogReady && chatModelId === null" class="pa-4">
+      <v-alert variant="tonal" type="info">
+        <div class="d-flex align-center flex-wrap ga-3">
+          {{ t('noChatModel') }}
+          <v-btn
+            size="small"
+            variant="text"
+            data-drawer-toggle
+            @click="drawer = true"
+          >
+            {{ t('configureModels') }}
+          </v-btn>
+        </div>
+      </v-alert>
+    </div>
+
+    <ChatMessages
+      ref="chatMessagesRef"
+      :messages="messages"
+      :editing="editing"
+      :typing="isTyping"
+      :typing-turn-id="typingTurnId"
+      :typing-progress="typingProgress"
+      :typing-preview-ready="requestConfigured"
+      @edit-message="editMessage"
+      @delete-message="deleteMessage"
+      @update-message-content="updateMessageContent"
+      @finish-editing-message="finishEditingMessage"
+      @cancel-generation="cancelGeneration"
+    />
+
+    <v-dialog :model-value="encoderLimit !== null" persistent max-width="520">
+      <v-card v-if="encoderLimit" :title="t('encoderContextTitle')">
+        <v-card-text>
+          <p>{{ t('encoderContextDetails', encoderLimit) }}</p>
+          <p class="mt-2">{{ t('encoderContextTruncateHint') }}</p>
+          <p v-if="!canGrowEncoderContext" class="mt-2">
+            {{ t('encoderContextModelLimit', encoderLimit) }}
+          </p>
+          <v-alert v-if="encoderLimit.error" class="mt-3" type="error">
+            {{ encoderLimit.error }}
+          </v-alert>
+        </v-card-text>
+        <v-card-actions class="flex-wrap justify-end">
+          <v-btn
+            :disabled="encoderLimit.saving"
+            @click="encoderLimit.choose('skip')"
+          >
+            {{ t('cancelEncoderRequest') }}
+          </v-btn>
+          <v-btn
+            :disabled="encoderLimit.saving"
+            @click="encoderLimit.choose('truncate')"
+          >
+            {{ t('truncateEncoderInput') }}
+          </v-btn>
+          <v-btn
+            v-if="canGrowEncoderContext"
+            :loading="encoderLimit.saving"
+            color="primary"
+            @click="encoderLimit.choose('grow')"
+          >
+            {{ t('growEncoderContext') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog :model-value="speechMemory !== null" persistent max-width="520">
+      <v-card v-if="speechMemory" :title="t('speechMemoryTitle')">
+        <v-card-text>
+          <p>{{ t('speechMemoryDetails', speechMemory) }}</p>
+          <v-number-input
+            v-model="speechMemory.value"
+            class="mt-4"
+            :label="t('concurrentContextsTitle')"
+            :min="1"
+            :max="speechMemory.contexts - 1"
+            :precision="0"
+            :disabled="speechMemory.saving"
+          />
+          <v-alert v-if="speechMemory.error" type="error" density="compact">
+            {{ speechMemory.error }}
+          </v-alert>
+        </v-card-text>
+        <v-card-actions class="flex-wrap justify-end">
+          <v-btn @click="cancelGeneration">{{ t('cancelSpeechTurn') }}</v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!canRetrySpeech"
+            :loading="speechMemory.saving"
+            @click="speechMemory.retry()"
+          >
+            {{ t('retrySpeech') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <BottomBar>
+      <ChatBottom
+        :messages-length="chatCount"
+        :max-tokens="chatSettings.contextSize"
+        :current-tokens="tokenCount ?? 0"
+      >
+        <template #prepend>
+          <ChatInput
+            :disabled="
+              requestPending ||
+              savingState ||
+              !catalogReady ||
+              chatModelId === null
+            "
+            @send-message="sendMessage"
+          />
+        </template>
+        <template #append>
+          <span class="text-no-wrap" :title="t('backendRamTitle')">
+            {{ t('backendRamUsage', { amount: memoryUsage }) }}
+          </span>
+        </template>
+      </ChatBottom>
+    </BottomBar>
+  </div>
+</template>
+
+<script setup lang="ts">
+  import {
+    ref,
+    shallowRef,
+    computed,
+    reactive,
+    watch,
+    onMounted,
+    onBeforeUnmount,
+  } from 'vue'
+  import { storeToRefs } from 'pinia'
+  import { showSnackbar } from '@/composables/useSnackbar'
+  import { useChatStore } from '@/store/chatStore'
+  import { useModelCatalogStore } from '@/store/modelCatalogStore'
+  import {
+    type ChatFlowRules,
+    type ChatMessage,
+    type ChatMessageId,
+    DEFAULT_FEATURE_SLOT_OPTIONS,
+    DEFAULT_TTS_CONCURRENT_CONTEXTS,
+    type ChatStateIdentifierMap,
+    type GoEmotionClassifier,
+  } from '@/types'
+  import type { ChatParams, FeatureSlots, ChatSentenceEmotion } from '@/domain'
+  import type { ChatRequest, SaveChatStateRequest, SpeechModels } from '@/model'
+  import { useI18n } from 'vue-i18n'
+  const { t, locale } = useI18n()
+
+  import TopBar from '@/components/layout/TopBar.vue'
+  import ApplicationSettings from '@/components/layout/ApplicationSettings.vue'
+  import BottomBar from '@/components/layout/BottomBar.vue'
+  import SideDrawer from '@/components/layout/SideDrawer.vue'
+
+  import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
+  import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
+  import FeatureSlotsDialog from '@/components/chat/settings/FeatureSlotsDialog.vue'
+  import ChatFlowDialog from '@/components/chat/settings/ChatFlowDialog.vue'
+
+  import ChatBottom from '@/components/chat/ChatBottom.vue'
+  import ChatInput from '@/components/chat/ChatInput.vue'
+  import ChatMessages from '@/components/chat/ChatMessages.vue'
+  import ChatStateSelect from '@/components/chat/ChatStateSelect.vue'
+
+  import { cancelTurn, deleteTurn, postTokenCount } from '@/api/chat'
+  import {
+    getEncoderContextLimit,
+    encodeChatInput,
+    classifyEmotion,
+    synthesizeSpeechClip,
+    synthesizeSpeechStream,
+    completeChat,
+    type ChatTurnStep,
+    type EncoderContextLimit,
+  } from '@/utils/chat-inference'
+  import {
+    postChatState,
+    postRestore,
+    deleteChatState,
+    getChatStateIdentifiers,
+  } from '@/api/chat-state'
+  import { getChatFlow } from '@/api/chat-flow'
+  import { subscribeToMemoryUsage } from '@/utils/memory-usage'
+  import { growEncoderContext } from '@/utils/model-profile'
+  import { replaceFields } from '@/utils/json-patch'
+  import { scrollToBottom, useAudio } from '@/composables'
+  import {
+    createChatTurn,
+    readChatTurn,
+    saveChatTurn,
+    type ChatTurn,
+    type ChatTurnFeatures,
+    type ChatTurnProgress,
+  } from '@/utils/chat-turn'
+  import { cacheMessageAudio } from '@/plugins/message-audio'
+  import {
+    getTtsDescriptionRules,
+    patchChatParams,
+    postLoad,
+  } from '@/api/model-entry'
+  import { getFeatureSlots } from '@/api/feature-slots'
+  import { blobToDataUrl } from '@/utils/blob'
+  import { renderSpeechClips } from '@/utils/speech-clips'
+  import {
+    averageSentenceEmotions,
+    findChatFlowTarget,
+    findTtsDescription,
+  } from '@/utils/chat-flow'
+  import {
+    getRequestErrorMessage,
+    getModelMemoryFailure,
+    isBackendUnavailable,
+    isChatTurnInterrupted,
+    isModelMemoryFailure,
+    isRequestTimeout,
+  } from '@/utils/request'
+  import { configureRequest } from '@/utils/frontend-config'
+  import { formatMemoryUsage } from '@/utils/memory'
+  import {
+    decodeParlerAudio,
+    planParlerClips,
+    prepareParlerSentences,
+    splitSentences,
+    type ParlerSpeechClip,
+  } from '@/utils/parler'
+
+  interface AssistantReplyFeatures {
+    audio: string[] | undefined
+    emotion: GoEmotionClassifier | undefined
+    sentenceEmotions: ChatSentenceEmotion[] | undefined
+    nextModelId: number | null
+    warnings: string[]
+  }
+
+  const chatStateIdentifierMap = ref<ChatStateIdentifierMap>(new Map())
+  const chatMessagesRef = ref<{
+    playMessageAudio: (
+      messageId: ChatMessageId,
+      audioData: string[],
+    ) => Promise<boolean>
+  } | null>(null)
+  const { playBeep, stopMessageAudio } = useAudio()
+
+  // Store
+  const chat = useChatStore()
+  const catalog = useModelCatalogStore()
+
+  // UI state
+  const editing = ref<ChatMessageId[]>([])
+  const drawer = ref(false)
+  const activeTurn = shallowRef(readChatTurn())
+  const typingTurnId = computed(() => activeTurn.value?.id ?? null)
+  const isTyping = computed(() => activeTurn.value !== null)
+  const typingProgress = ref<ChatTurnProgress | null>(null)
+  const preparingTurn = ref(false)
+  const requestConfigured = ref(false)
+  const turnAbort = new AbortController()
+  let runningTurn: AbortController | undefined
+  const encoderLimit = ref<
+    | (EncoderContextLimit & {
+        model: string
+        saving: boolean
+        error?: string
+        choose: (choice: 'grow' | 'truncate' | 'skip') => void
+      })
+    | null
+  >(null)
+  const canGrowEncoderContext = computed(() => {
+    const limit = encoderLimit.value
+    return (
+      limit &&
+      (limit.modelContextSize <= 0 ||
+        limit.promptTokens <= limit.modelContextSize)
+    )
+  })
+  const speechMemory = ref<{
+    model: string
+    contexts: number
+    value: number | null
+    saving: boolean
+    error?: string
+    retry: () => Promise<void>
+  } | null>(null)
+  const canRetrySpeech = computed(() => {
+    const choice = speechMemory.value
+    const value = choice?.value
+    return (
+      choice &&
+      !choice.saving &&
+      value != null &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value < choice.contexts
+    )
+  })
+  let stopMemoryUpdates: (() => void) | undefined
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectAttempts = 0
+  let connecting = false
+  let backendServerId: string | undefined
+  onBeforeUnmount(() => {
+    window.removeEventListener('pagehide', abortTurnOnPageHide)
+    cancelReconnect()
+    turnAbort.abort()
+    stopMemoryUpdates?.()
+  })
+  const updatingState = ref(false)
+  const savingState = ref(false)
+
+  const tokenCount = ref<number | null>(0)
+  const memoryBytes = ref<number | null>(null)
+  const memoryUsage = computed(() =>
+    memoryBytes.value === null
+      ? '—'
+      : formatMemoryUsage(memoryBytes.value, locale.value),
+  )
+  const {
+    models,
+    chatModels,
+    registeredBertId,
+    chatFlowAvailable,
+    selectedModelId,
+    chatModelId,
+    chatSettings,
+    modelSettings,
+    chatTextSettings,
+    loadingModelSettings,
+  } = storeToRefs(catalog)
+  const {
+    readModelSettings,
+    saveRegisteredModelSettings,
+    loadCatalog,
+    applyModelSettings,
+    waitForSaves,
+    selectModel,
+    onEntrySaved,
+    onEntryDeleted,
+  } = catalog
+
+  // Derived state
+  const { messages, chatCount, requestPending } = storeToRefs(chat)
+  const catalogReady = ref(false)
+  const saveStateDisabled = computed(
+    () =>
+      savingState.value ||
+      !catalogReady.value ||
+      (requestPending.value && !isTyping.value),
+  )
+  const connectionError = ref('')
+  const prompt = computed(conversationMessages)
+  const contextModel = computed(() =>
+    chatModels.value.find(({ id }) => id === chatModelId.value),
+  )
+
+  onMounted(() => {
+    window.addEventListener('pagehide', abortTurnOnPageHide)
+    return connectBackend()
+  })
+  watch(
+    [catalogReady, contextModel, prompt],
+    async ([ready, model, messages], _, onCleanup) => {
+      if (!ready || !model || !messages.some(({ content }) => content.trim())) {
+        tokenCount.value = 0
+        return
+      }
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      try {
+        const count = await postTokenCount(
+          constructRequest(model.id, messages),
+          { signal: controller.signal },
+        )
+        if (!controller.signal.aborted) tokenCount.value = count
+      } catch {
+        if (!controller.signal.aborted) tokenCount.value = null
+      }
+    },
+  )
+
+  function abortTurnOnPageHide(event: PageTransitionEvent) {
+    if (!event.persisted) {
+      cancelReconnect()
+      turnAbort.abort()
+    }
+  }
+
+  function cancelReconnect() {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+  }
+
+  function canReconnectTurn(error: unknown): boolean {
+    return isBackendUnavailable(error) || isRequestTimeout(error)
+  }
+
+  function interruptsTurn(error: unknown): boolean {
+    return isChatTurnInterrupted(error) || canReconnectTurn(error)
+  }
+
+  function retryConnection() {
+    reconnectAttempts = 0
+    return connectBackend()
+  }
+
+  function cancelInterruptedTurn() {
+    setActiveTurn(null)
+    showSnackbar(t('chatTurnInterrupted'), 'warning', 5000)
+  }
+
+  async function connectBackend() {
+    if (turnAbort.signal.aborted || connecting) return
+    connecting = true
+    cancelReconnect()
+    const previousId = selectedModelId.value
+    requestConfigured.value = false
+    chat.requestPending = true
+    try {
+      backendServerId = await configureRequest()
+      turnAbort.signal.throwIfAborted()
+      if (activeTurn.value && activeTurn.value.serverId !== backendServerId) {
+        cancelInterruptedTurn()
+      }
+      requestConfigured.value = true
+      await loadCatalog(previousId, turnAbort.signal)
+      turnAbort.signal.throwIfAborted()
+      connectionError.value = ''
+      catalogReady.value = true
+      stopMemoryUpdates?.()
+      stopMemoryUpdates = subscribeToMemoryUsage((bytes) => {
+        memoryBytes.value = bytes
+      })
+    } catch (error: unknown) {
+      if (turnAbort.signal.aborted) return
+      showConnectionError(error)
+      return
+    } finally {
+      connecting = false
+      if (!turnAbort.signal.aborted) {
+        chat.requestPending = false
+      }
+    }
+    if (activeTurn.value && !turnAbort.signal.aborted)
+      await doChatFlow(activeTurn.value)
+  }
+
+  function showConnectionError(error: unknown) {
+    catalogReady.value = false
+    stopMemoryUpdates?.()
+    memoryBytes.value = null
+    const retryable = canReconnectTurn(error)
+    connectionError.value = retryable
+      ? t('backendUnavailableMessage')
+      : getRequestErrorMessage(error, t('loadModelSettingsFailed'))
+    if (retryable && activeTurn.value && reconnectAttempts < 3) {
+      cancelReconnect()
+      reconnectTimer = setTimeout(() => {
+        reconnectAttempts++
+        void connectBackend()
+      }, 5000)
+    }
+  }
+
+  function conversationMessages(): ChatRequest['messages'] {
+    return [
+      { role: 'system', content: modelSettings.value.systemMessage },
+      ...messages.value.map(({ role, content }: ChatMessage) => ({
+        role,
+        content,
+      })),
+    ]
+  }
+
+  function constructRequest(
+    modelEntryId = selectedModelId.value,
+    prompt = conversationMessages(),
+  ): ChatRequest {
+    return { chatParams: chatSettings.value, modelEntryId, messages: prompt }
+  }
+
+  // Drawer
+  function toggleDrawer() {
+    drawer.value = !drawer.value
+  }
+
+  // Chat message operations
+  function setActiveTurn(turn: ChatTurn | null) {
+    reconnectAttempts = 0
+    saveChatTurn(turn)
+    activeTurn.value = turn
+    if (!turn) {
+      cancelReconnect()
+      typingProgress.value = null
+    }
+  }
+
+  function cancelGeneration() {
+    const turn = activeTurn.value
+    if (!turn) return
+    runningTurn?.abort()
+    runningTurn = undefined
+    setActiveTurn(null)
+    preparingTurn.value = false
+    if (!connecting) chat.requestPending = false
+    void cancelTurn(turn.id, turn.serverId).catch((error: unknown) => {
+      if (isChatTurnInterrupted(error)) return
+      showSnackbar(
+        getRequestErrorMessage(error, t('cancelGenerationFailed')),
+        'warning',
+        5000,
+      )
+    })
+  }
+
+  async function sendMessage(text: string) {
+    const modelId = chatModelId.value
+    if (
+      requestPending.value ||
+      savingState.value ||
+      !catalogReady.value ||
+      !backendServerId ||
+      modelId === null
+    )
+      return
+    const turn = createChatTurn(backendServerId, modelId, text)
+    setActiveTurn(turn)
+    await doChatFlow(turn)
+  }
+
+  function editMessage(id: ChatMessageId) {
+    if (!editing.value.includes(id)) editing.value.push(id)
+  }
+
+  function updateMessageContent({
+    id,
+    content,
+  }: {
+    id: ChatMessageId
+    content: string
+  }) {
+    chat.updateMessage(id, content)
+  }
+
+  function finishEditingMessage(id: ChatMessageId) {
+    editing.value = editing.value.filter((editingId) => editingId !== id)
+  }
+
+  function deleteMessage(id: ChatMessageId) {
+    stopMessageAudio(id)
+    chat.deleteMessage(id)
+    finishEditingMessage(id)
+  }
+
+  async function loadState(id: number) {
+    if (requestPending.value || savingState.value || !catalogReady.value) return
+    updatingState.value = true
+    chat.requestPending = true
+    try {
+      await waitForSaves()
+      const data = await postRestore(id)
+      stopMessageAudio()
+      catalog.restoreCatalog(data)
+      chat.restoreTranscript(data.messages)
+      editing.value = []
+      showSnackbar(t('loadedStateMessage'), 'success', 2500)
+    } catch (error: unknown) {
+      showSnackbar(
+        getRequestErrorMessage(error, t('loadStateFailed')),
+        'warning',
+        3500,
+      )
+    } finally {
+      updatingState.value = false
+      chat.requestPending = false
+    }
+  }
+
+  async function deleteState(id: number) {
+    await deleteChatState(id)
+    for (const [, logArray] of chatStateIdentifierMap.value.entries()) {
+      const index = logArray.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        logArray.splice(index, 1)
+        break
+      }
+    }
+  }
+
+  async function saveState() {
+    if (saveStateDisabled.value) return
+    savingState.value = true
+    const settings = modelSettings.value
+    const snapshot: SaveChatStateRequest = {
+      chatParams: settings,
+      modelEntryId: selectedModelId.value,
+      messages: [
+        { role: 'system' as const, content: settings.systemMessage },
+        ...messages.value.map(
+          ({ role, content, emotion, sentenceEmotions }: ChatMessage) => ({
+            role,
+            content,
+            ...(emotion && { emotion }),
+            ...(sentenceEmotions && { sentenceEmotions }),
+          }),
+        ),
+      ],
+    }
+    try {
+      await waitForSaves()
+      const { id, timestamp } = await postChatState(snapshot)
+      chatStateIdentifierMap.value
+        .get(new Date(timestamp).getFullYear())
+        ?.push({ id, timestamp })
+      showSnackbar(t('savedStateMessage'), 'success', 2500)
+    } catch (error: unknown) {
+      showSnackbar(
+        getRequestErrorMessage(error, t('saveStateFailed')),
+        'warning',
+        3500,
+      )
+    } finally {
+      savingState.value = false
+    }
+  }
+
+  async function loadStateIdentifiers(year: number) {
+    if (!catalogReady.value || chatStateIdentifierMap.value.has(year)) return
+    try {
+      chatStateIdentifierMap.value.set(
+        year,
+        await getChatStateIdentifiers({ year }),
+      )
+    } catch (error: unknown) {
+      if (isBackendUnavailable(error)) showConnectionError(error)
+    }
+  }
+
+  function clearChat() {
+    if (requestPending.value || savingState.value) return
+    cancelGeneration()
+    stopMessageAudio()
+    chat.clearChat()
+    editing.value = []
+    showSnackbar(t('clearedStateMessage'), 'success', 2500)
+  }
+
+  async function addAssistantMessage(
+    id: ChatMessageId,
+    content: string,
+    signal: AbortSignal,
+    { emotion, sentenceEmotions, audio }: AssistantReplyFeatures,
+  ) {
+    const message: ChatMessage = { id, role: 'assistant', content }
+    if (emotion) message.emotion = emotion
+    if (sentenceEmotions?.length) message.sentenceEmotions = sentenceEmotions
+    if (audio) {
+      await cacheMessageAudio(id, audio)
+      message.audio = audio
+    }
+    signal.throwIfAborted()
+    chat.addMessage(message)
+
+    if (audio) {
+      void chatMessagesRef.value
+        ?.playMessageAudio(id, audio)
+        .then((started) => {
+          if (!started) {
+            showSnackbar('Could not play generated audio.', 'warning', 2500)
+          }
+        })
+    }
+  }
+
+  async function doChatFlow(turn: ChatTurn) {
+    if (turnAbort.signal.aborted || runningTurn) return
+    const controller = new AbortController()
+    runningTurn = controller
+    const abort = () => controller.abort()
+    turnAbort.signal.addEventListener('abort', abort, { once: true })
+    const { signal } = controller
+    const step = { id: turn.id, serverId: turn.serverId, signal }
+    const { modelId } = turn
+    const userId = `${turn.id}:user`
+    const assistantId = `${turn.id}:assistant`
+    chat.requestPending = true
+    const progress = reactive<ChatTurnProgress>({
+      stage: 'preparingReply',
+    })
+    typingProgress.value = progress
+    preparingTurn.value = !turn.request || !turn.features?.profiles
+    let shouldPlayBeep = false
+    let waitingToReconnect = false
+    let backendRestarted = false
+
+    try {
+      if (
+        messages.value.some(
+          (message: ChatMessage) => message.id === assistantId,
+        )
+      )
+        return
+      if (!turn.prompt && !turn.request) {
+        if (
+          !messages.value.some((message: ChatMessage) => message.id === userId)
+        ) {
+          chat.addMessage({
+            id: userId,
+            role: 'user',
+            content: turn.text,
+          })
+        }
+        turn.prompt = conversationMessages()
+        saveChatTurn(turn)
+      }
+      scrollToBottom('chat-messages')
+      if (!turn.request) {
+        const prompt = turn.prompt ?? conversationMessages()
+        if (selectedModelId.value !== modelId) {
+          await applyModelSettings(modelId, { load: true })
+          prompt[0] = {
+            role: 'system',
+            content: modelSettings.value.systemMessage,
+          }
+        }
+        signal.throwIfAborted()
+        turn.request = constructRequest(modelId, prompt)
+        delete turn.prompt
+        saveChatTurn(turn)
+      }
+      if (!turn.features?.profiles) {
+        turn.features = await readTurnFeatures()
+        signal.throwIfAborted()
+        saveChatTurn(turn)
+      }
+      preparingTurn.value = false
+      progress.stage = 'generatingReply'
+      const assistantText = (await completeChat(turn.request, step)).trim()
+      signal.throwIfAborted()
+      if (!assistantText) {
+        throw new Error('The chat model returned an empty response.')
+      }
+      shouldPlayBeep = true
+      progress.text = assistantText
+      const features = await getReplyFeatures(
+        assistantText,
+        turn,
+        turn.features,
+        turn.modelId,
+        step,
+        progress,
+      )
+      const { nextModelId, warnings } = features
+      signal.throwIfAborted()
+      if (nextModelId !== null) {
+        progress.stage = 'switchingChatModel'
+        await switchAfterReply(modelId, nextModelId, warnings)
+      }
+      signal.throwIfAborted()
+      progress.stage = 'finishingReply'
+      await addAssistantMessage(assistantId, assistantText, signal, features)
+      if (warnings.length > 0) {
+        showSnackbar(warnings.join('. '), 'warning', 7000)
+      }
+    } catch (error: unknown) {
+      if (signal.aborted) return
+      waitingToReconnect = canReconnectTurn(error)
+      backendRestarted = isChatTurnInterrupted(error)
+      if (backendRestarted) {
+        cancelInterruptedTurn()
+        catalogReady.value = false
+      } else if (waitingToReconnect) showConnectionError(error)
+      else
+        showSnackbar(
+          getRequestErrorMessage(error, 'The chat request failed.'),
+          'warning',
+          3500,
+        )
+    } finally {
+      turnAbort.signal.removeEventListener('abort', abort)
+      if (runningTurn === controller) runningTurn = undefined
+      if (!signal.aborted) {
+        if (!waitingToReconnect && !backendRestarted) {
+          setActiveTurn(null)
+          void deleteTurn(turn.id).catch(() => undefined)
+          if (shouldPlayBeep) {
+            try {
+              playBeep()
+            } catch {
+              // Keep model restoration independent from audio playback support.
+            }
+          }
+        }
+        preparingTurn.value = false
+        chat.requestPending = false
+        scrollToBottom('chat-messages')
+      }
+    }
+    if (backendRestarted) await connectBackend()
+  }
+
+  async function switchAfterReply(
+    previousModelId: number,
+    nextModelId: number,
+    warnings: string[],
+  ) {
+    try {
+      if (previousModelId === nextModelId) {
+        await postLoad(nextModelId)
+        return
+      }
+      await applyModelSettings(nextModelId, { load: true })
+      const label = chatModels.value.find(
+        (entry) => entry.id === nextModelId,
+      )?.label
+      if (warnings.length === 0) {
+        showSnackbar(t('chatFlowSwitchedModel', { label }), 'success', 2500)
+      }
+    } catch (error: unknown) {
+      if (interruptsTurn(error)) throw error
+      warnings.push(getRequestErrorMessage(error, t('chatFlowSwitchFailed')))
+    }
+  }
+
+  async function readTurnFeatures(): Promise<ChatTurnFeatures> {
+    const readRules = chatFlowAvailable.value
+      ? getChatFlow().then(({ rules }) => rules)
+      : Promise.resolve<ChatFlowRules>([])
+    const [slotResult, savedRules] = await Promise.allSettled([
+      getFeatureSlots(),
+      readRules,
+    ])
+    const warnings: string[] = []
+    if (slotResult.status === 'rejected') {
+      if (interruptsTurn(slotResult.reason)) throw slotResult.reason
+      warnings.push(
+        getRequestErrorMessage(slotResult.reason, t('loadFeatureSlotsFailed')),
+      )
+    }
+    if (savedRules.status === 'rejected') {
+      if (interruptsTurn(savedRules.reason)) throw savedRules.reason
+      warnings.push(
+        getRequestErrorMessage(savedRules.reason, t('chatFlowLoadFailed')),
+      )
+    }
+
+    const slots = slotResult.status === 'fulfilled' ? slotResult.value : null
+    const rules = savedRules.status === 'fulfilled' ? savedRules.value : []
+    const ttsDescriptionRules =
+      slots?.ttsModelId != null && slots.t5ModelId != null
+        ? await getTtsDescriptionRules(slots.ttsModelId)
+            .then(({ rules }) => rules)
+            .catch((error: unknown) => {
+              if (interruptsTurn(error)) throw error
+              warnings.push(
+                getRequestErrorMessage(
+                  error,
+                  t('ttsDescriptionRulesLoadFailed'),
+                ),
+              )
+              return []
+            })
+        : []
+    const fallbackBertId = registeredBertId.value
+    const profileIds = new Set([
+      slots?.ttsModelId,
+      ttsDescriptionRules.length ? slots?.t5ModelId : null,
+      slots?.bertModelId,
+      rules.length > 0 && slots?.bertModelId == null ? fallbackBertId : null,
+    ])
+    const profiles: ChatTurnFeatures['profiles'] = {}
+    await Promise.all(
+      [...profileIds].map(async (id) => {
+        if (id == null) return
+        try {
+          profiles[id] = await readModelSettings(id)
+        } catch (error: unknown) {
+          if (interruptsTurn(error)) throw error
+          profiles[id] = getRequestErrorMessage(
+            error,
+            t('loadModelSettingsFailed'),
+          )
+        }
+      }),
+    )
+    return {
+      slots,
+      rules,
+      ttsDescriptionRules,
+      registeredBertId: fallbackBertId,
+      warnings,
+      profiles,
+    }
+  }
+
+  function turnModelSettings(
+    profiles: ChatTurnFeatures['profiles'],
+    id: number,
+  ): ChatParams {
+    const settings = profiles[id]
+    if (!settings || typeof settings === 'string') {
+      throw new Error(settings ?? t('loadModelSettingsFailed'))
+    }
+    return settings
+  }
+
+  function chooseEncoderInput(
+    limit: EncoderContextLimit,
+    modelId: number,
+    settings: ChatParams,
+    turn: ChatTurn,
+    step: ChatTurnStep,
+  ): Promise<'retry' | 'skip'> {
+    const { signal } = step
+    signal.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        signal.removeEventListener('abort', abort)
+        encoderLimit.value = null
+      }
+      const abort = () => {
+        finish()
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      encoderLimit.value = {
+        ...limit,
+        model:
+          models.value.find(({ id }) => id === modelId)?.label ??
+          String(modelId),
+        saving: false,
+        choose: async (choice) => {
+          const dialog = encoderLimit.value
+          if (!dialog || dialog.saving || signal.aborted) return
+          if (choice === 'grow') {
+            if (!canGrowEncoderContext.value) return
+            dialog.saving = true
+            delete dialog.error
+            try {
+              const size = await growEncoderContext(
+                modelId,
+                limit.promptTokens,
+                signal,
+              )
+              signal.throwIfAborted()
+              settings.contextSize = size
+            } catch (error) {
+              if (signal.aborted) return
+              dialog.error = getRequestErrorMessage(
+                error,
+                t('loadModelSettingsFailed'),
+              )
+              dialog.saving = false
+              return
+            }
+          } else {
+            turn.encoderChoices ??= {}
+            turn.encoderChoices[step.index ?? 0] = choice
+          }
+          saveChatTurn(turn)
+          finish()
+          resolve(choice === 'skip' ? 'skip' : 'retry')
+        },
+      }
+    })
+  }
+
+  function lowerSpeechConcurrency(
+    model: string,
+    contexts: number,
+    modelId: number,
+    settings: ChatParams,
+    turn: ChatTurn,
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        signal.removeEventListener('abort', abort)
+        speechMemory.value = null
+      }
+      const abort = () => {
+        finish()
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      speechMemory.value = {
+        model,
+        contexts,
+        value: Math.max(1, Math.floor(contexts / 2)),
+        saving: false,
+        retry: async () => {
+          const choice = speechMemory.value
+          if (!choice || !canRetrySpeech.value || choice.value === null) return
+          choice.saving = true
+          delete choice.error
+          try {
+            const updated = await patchChatParams(
+              modelId,
+              replaceFields({
+                concurrentContexts: choice.value,
+                gpuMemoryBudgetMiB: null,
+              }),
+              { signal },
+            )
+            signal.throwIfAborted()
+            settings.concurrentContexts =
+              updated.concurrentContexts ?? choice.value
+            settings.gpuMemoryBudgetMiB = null
+            saveChatTurn(turn)
+            finish()
+            resolve()
+          } catch (error) {
+            if (signal.aborted) return
+            choice.error = getRequestErrorMessage(
+              error,
+              t('saveSpeechConcurrencyFailed'),
+            )
+            choice.saving = false
+          }
+        },
+      }
+    })
+  }
+
+  async function encodeReplyInput(
+    turn: ChatTurn,
+    profiles: ChatTurnFeatures['profiles'],
+    modelId: number,
+    messages: ChatRequest['messages'],
+    speechModels: SpeechModels | undefined,
+    step: ChatTurnStep,
+  ): Promise<number[][] | undefined> {
+    const settings = turnModelSettings(profiles, modelId)
+    const index = step.index ?? 0
+    while (turn.encoderChoices?.[index] !== 'skip') {
+      step.signal.throwIfAborted()
+      try {
+        const result = await encodeChatInput(
+          {
+            chatParams: settings,
+            modelEntryId: modelId,
+            messages,
+            truncateEncoderInput: turn.encoderChoices?.[index] === 'truncate',
+            ...(speechModels && { speechModels }),
+          },
+          step,
+        )
+        step.signal.throwIfAborted()
+        return result.embeddings
+      } catch (error) {
+        const limit = getEncoderContextLimit(error)
+        if (!limit) throw error
+        if (
+          (await chooseEncoderInput(limit, modelId, settings, turn, step)) ===
+          'skip'
+        )
+          return undefined
+      }
+    }
+    return undefined
+  }
+
+  async function analyzeReplyEmotion(
+    turn: ChatTurn,
+    text: string,
+    bertId: number,
+    profiles: ChatTurnFeatures['profiles'],
+    speechModels: SpeechModels | undefined,
+    step: ChatTurnStep,
+  ): Promise<GoEmotionClassifier | undefined> {
+    const embeddings = await encodeReplyInput(
+      turn,
+      profiles,
+      bertId,
+      [{ role: 'user', content: text }],
+      speechModels,
+      step,
+    )
+    return embeddings ? classifyEmotion({ embeddings }, step) : undefined
+  }
+
+  async function getReplyFeatures(
+    assistantText: string,
+    turn: ChatTurn,
+    plan: ChatTurnFeatures,
+    modelId: number,
+    step: ChatTurnStep,
+    progress: ChatTurnProgress,
+  ): Promise<AssistantReplyFeatures> {
+    const {
+      slots,
+      rules,
+      ttsDescriptionRules,
+      registeredBertId,
+      warnings: planWarnings,
+      profiles,
+    } = plan
+    const warnings = [...planWarnings]
+    const { encoderScope, ttsScope, loadOrder } = {
+      ...DEFAULT_FEATURE_SLOT_OPTIONS,
+      ...slots,
+    }
+    const ttsModelId = slots?.ttsModelId ?? null
+    const t5ModelId = slots?.t5ModelId ?? null
+    const speechSentences =
+      ttsModelId === null ? [] : prepareParlerSentences(assistantText)
+    const configuredBertId = slots?.bertModelId ?? null
+    const routingBertId = rules.length
+      ? (configuredBertId ?? registeredBertId)
+      : null
+    const bertId = configuredBertId ?? routingBertId
+    const useSpeechRules =
+      configuredBertId !== null &&
+      t5ModelId !== null &&
+      ttsDescriptionRules.length > 0
+    const classifyBySentence =
+      configuredBertId !== null && encoderScope === 'PER_SENTENCE'
+    const emotionSentences = classifyBySentence
+      ? splitSentences(assistantText)
+      : []
+    const speechModels: SpeechModels | undefined =
+      loadOrder !== 'SEQUENTIAL' && speechSentences.length > 0
+        ? {
+            bertModelId: bertId,
+            t5ModelId: useSpeechRules && bertId !== null ? t5ModelId : null,
+            ttsModelId: loadOrder === 'CONCURRENT' ? ttsModelId : null,
+          }
+        : undefined
+
+    const scores = new Map<string, GoEmotionClassifier>()
+    if (bertId !== null) {
+      const texts = new Set<string>()
+      if (routingBertId !== null || !classifyBySentence) {
+        texts.add(assistantText)
+      }
+      for (const { segment } of emotionSentences) {
+        const text = segment.trim()
+        if (text) texts.add(text)
+      }
+      progress.stage = 'analyzingEmotion'
+      for (const [index, text] of [...texts].entries()) {
+        try {
+          // BERT takes the even encoder step IDs and T5 takes the odd IDs on reconnect.
+          const result = await analyzeReplyEmotion(
+            turn,
+            text,
+            bertId,
+            profiles,
+            speechModels,
+            {
+              ...step,
+              index: index * 2,
+            },
+          )
+          if (result) scores.set(text, result)
+        } catch (error: unknown) {
+          step.signal.throwIfAborted()
+          if (interruptsTurn(error)) throw error
+          const warning = getRequestErrorMessage(
+            error,
+            t('chatFlowClassifierFailed'),
+          )
+          if (!warnings.includes(warning)) warnings.push(warning)
+        }
+      }
+    }
+
+    const emotion = scores.get(assistantText)
+    const sentenceEmotions = classifyBySentence
+      ? emotionSentences.flatMap(({ segment, start }) => {
+          const text = segment.trim()
+          const result = scores.get(text)
+          if (!result || !Object.keys(result).length) return []
+          const from = start + segment.length - segment.trimStart().length
+          return [{ start: from, end: from + text.length, scores: result }]
+        })
+      : undefined
+    const nextModelId =
+      emotion && rules.length
+        ? findChatFlowTarget(
+            rules,
+            modelId,
+            emotion,
+            new Set(chatModels.value.map((model) => model.id)),
+          )
+        : null
+    let audio: string[] | undefined
+    if (slots && ttsModelId !== null && speechSentences.length) {
+      const useSentenceVoice = classifyBySentence && ttsScope === 'PER_SENTENCE'
+      const responseVoiceScores =
+        useSpeechRules && classifyBySentence && !useSentenceVoice
+          ? averageSentenceEmotions(
+              sentenceEmotions?.map(({ scores }) => scores) ?? [],
+            )
+          : emotion
+      const responseDescription =
+        useSpeechRules && !useSentenceVoice && responseVoiceScores
+          ? findTtsDescription(ttsDescriptionRules, responseVoiceScores)
+          : undefined
+      const descriptions = speechSentences.map(({ source }) => {
+        if (!useSpeechRules || !useSentenceVoice) return responseDescription
+        const sentenceScores = scores.get(source)
+        return sentenceScores
+          ? findTtsDescription(ttsDescriptionRules, sentenceScores)
+          : undefined
+      })
+      const clips = planParlerClips(speechSentences, descriptions, ttsScope)
+      audio = await generateAssistantAudio(
+        turn,
+        clips,
+        slots,
+        speechModels,
+        profiles,
+        warnings,
+        step,
+        progress,
+      )
+    }
+    return { audio, emotion, sentenceEmotions, nextModelId, warnings }
+  }
+
+  async function generateAssistantAudio(
+    turn: ChatTurn,
+    clips: ParlerSpeechClip[],
+    slots: FeatureSlots,
+    speechModels: SpeechModels | undefined,
+    profiles: ChatTurnFeatures['profiles'],
+    warnings: string[],
+    step: ChatTurnStep,
+    progress: ChatTurnProgress,
+  ): Promise<string[] | undefined> {
+    const { ttsModelId, t5ModelId, loadOrder } = slots
+    if (ttsModelId === null) return undefined
+    const wholeResponse = slots.ttsScope === 'PER_RESPONSE'
+    const speechClips = reactive(
+      clips.map(({ sourceEnd, continuesSentence }) => ({
+        sourceEnd,
+        ...(continuesSentence && { continuesSentence }),
+        complete: false,
+      })),
+    )
+    if (!wholeResponse) progress.speechClips = speechClips
+    const embeddings = new Map<string, number[][]>()
+    const addSpeechWarning = (
+      summary: string,
+      error: unknown,
+      fallback: string,
+    ) => {
+      const warning = `${summary}. ${getRequestErrorMessage(error, fallback)}`
+      if (!warnings.includes(warning)) warnings.push(warning)
+    }
+
+    const audio: string[] = []
+    try {
+      const ttsSettings = turnModelSettings(profiles, ttsModelId)
+      const descriptions = [
+        ...new Set(
+          clips.flatMap(({ description }) =>
+            description ? [description] : [],
+          ),
+        ),
+      ]
+      if (t5ModelId !== null && descriptions.length) {
+        progress.stage = 'encodingSpeech'
+        for (const [index, description] of descriptions.entries()) {
+          try {
+            const result = await encodeReplyInput(
+              turn,
+              profiles,
+              t5ModelId,
+              [{ role: 'system', content: description }],
+              speechModels,
+              { ...step, index: index * 2 + 1 },
+            )
+            if (result) embeddings.set(description, result)
+          } catch (error: unknown) {
+            step.signal.throwIfAborted()
+            if (interruptsTurn(error)) throw error
+            addSpeechWarning(
+              'T5 encoder unavailable; continuing without embeddings',
+              error,
+              'No error details were returned.',
+            )
+          }
+        }
+      }
+      progress.stage = 'generatingSpeech'
+      const companions = loadOrder === 'CONCURRENT' ? speechModels : undefined
+      if (ttsSettings.streamGeneration) {
+        const voiceIndices = new Map(
+          Array.from(embeddings.keys(), (description, index) => [
+            description,
+            index,
+          ]),
+        )
+        const { playSteps, stride } = ttsSettings
+        progress.trackStreamClips = !wholeResponse
+        const wav = await synthesizeSpeechStream(
+          {
+            modelEntryId: ttsModelId,
+            chatParams: {
+              ...ttsSettings,
+              concurrentContexts: 1,
+              gpuMemoryBudgetMiB: null,
+            },
+            ...(companions && { speechModels: companions }),
+            clips: clips.map(({ text, description }) => {
+              const embeddingIndex = description
+                ? voiceIndices.get(description)
+                : undefined
+              return embeddingIndex === undefined
+                ? { text }
+                : { text, embeddingIndex }
+            }),
+            embeddings: Array.from(embeddings.values()),
+            ...(playSteps !== undefined && { playSteps }),
+            ...(stride !== undefined && { stride }),
+          },
+          step,
+        )
+        step.signal.throwIfAborted()
+        for (const clip of speechClips) clip.complete = true
+        return [`data:audio/wav;base64,${wav}`]
+      }
+      const gpuLayers = models.value.find(
+        ({ id }) => id === ttsModelId,
+      )?.gpuLayers
+      while (speechClips.some((clip) => !clip.complete)) {
+        const serialAdmission = ttsSettings.gpuMemoryBudgetMiB != null
+        const concurrentContexts = serialAdmission
+          ? gpuLayers === 0
+            ? 1
+            : clips.length
+          : (ttsSettings.concurrentContexts ?? DEFAULT_TTS_CONCURRENT_CONTEXTS)
+        const unfinished = speechClips.flatMap(({ complete }, index) =>
+          complete ? [] : [index],
+        )
+        const errors = await renderSpeechClips(
+          unfinished,
+          concurrentContexts,
+          async (index, admitted) => {
+            step.signal.throwIfAborted()
+            const clip = clips[index]!
+            const progressClip = speechClips[index]!
+            const { text, description } = clip
+            const voiceEmbedding = description
+              ? embeddings.get(description)
+              : undefined
+            const ttsRequest: ChatRequest = {
+              chatParams: { ...ttsSettings, concurrentContexts },
+              modelEntryId: ttsModelId,
+              messages: [{ role: 'user', content: text }],
+              ...(voiceEmbedding && { embeddings: voiceEmbedding }),
+              ...(companions && { speechModels: companions }),
+            }
+            audio[index] = await synthesizeSpeechClip(
+              ttsRequest,
+              { ...step, index },
+              admitted,
+            )
+            step.signal.throwIfAborted()
+            progressClip.complete = true
+          },
+          serialAdmission,
+        )
+
+        if (!errors.length) break
+        const interrupted = errors.find(interruptsTurn)
+        if (interrupted) throw interrupted
+        const recoverable = errors.flatMap((error) => {
+          const memory = getModelMemoryFailure(error)
+          const contexts = memory?.concurrentSpeechContexts
+          return memory?.stage === 'CONTEXT' &&
+            contexts != null &&
+            Number.isSafeInteger(contexts) &&
+            contexts > 1 &&
+            contexts <= concurrentContexts
+            ? [{ model: memory.modelLabel, contexts }]
+            : []
+        })
+        const retry = recoverable[0]
+        if (!retry || recoverable.length !== errors.length) {
+          throw errors.find(isModelMemoryFailure) ?? errors[0]
+        }
+        const contexts = recoverable.reduce(
+          (lowest, failure) => Math.min(lowest, failure.contexts),
+          concurrentContexts,
+        )
+        await lowerSpeechConcurrency(
+          retry.model,
+          contexts,
+          ttsModelId,
+          ttsSettings,
+          turn,
+          step.signal,
+        )
+      }
+      if (audio.length) {
+        return wholeResponse
+          ? [await blobToDataUrl(decodeParlerAudio(audio))]
+          : await Promise.all(
+              audio.map((pcm) => blobToDataUrl(decodeParlerAudio(pcm))),
+            )
+      }
+    } catch (error: unknown) {
+      step.signal.throwIfAborted()
+      if (interruptsTurn(error)) throw error
+      addSpeechWarning(
+        'Parler TTS unavailable; showing the response as text',
+        error,
+        'No error details were returned.',
+      )
+    }
+    return undefined
+  }
+</script>
+
+<style scoped>
+  .home-view :deep(.animate-pulse) {
+    animation: pulse-effect 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .home-view :deep(.animate-pulse-on-hover:hover) {
+      animation: pulse-effect 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+  }
+
+  @keyframes pulse-effect {
+    0%,
+    100% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0.4;
+    }
+  }
+</style>
