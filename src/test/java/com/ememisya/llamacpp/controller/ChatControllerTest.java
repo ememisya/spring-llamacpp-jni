@@ -12,6 +12,7 @@ import com.ememisya.llamacpp.service.LlamaCppService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
@@ -24,8 +25,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -332,7 +335,8 @@ class ChatControllerTest {
         mockMvc.perform(post("/v1/chat/completions")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("Failed"));
     }
 
     /**
@@ -344,17 +348,16 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/encoder - Success")
     void testEncoderSuccess() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.generate(any(ChatParams.class), eq(true))).thenReturn("Classification Result");
+        when(llamaCppService.encode(any(ChatParams.class), eq(false), eq(false), eq(false)))
+                .thenReturn("{\"result\":\"encoded\"}");
 
         mockMvc.perform(post("/v1/chat/encoder")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
                 .andExpect(status().isOk())
-                .andExpect(content().string("Classification Result"));
+                .andExpect(content().string("{\"result\":\"encoded\"}"));
 
-        verify(llamaCppService).freeContext();
-        verify(llamaCppService).initializeContext(any(Integer.class), any(Integer.class), any(Integer.class));
-        verify(llamaCppService).generate(any(ChatParams.class), eq(true));
+        verify(llamaCppService).encode(any(ChatParams.class), eq(false), eq(false), eq(false));
     }
 
     /**
@@ -367,13 +370,147 @@ class ChatControllerTest {
     void testEncoderException() throws Exception {
         ChatParams requestParams = new ChatParams();
         doThrow(new IllegalStateException("Error"))
-                .when(llamaCppService).initializeContext(
-                        any(Integer.class), any(Integer.class), any(Integer.class));
+                .when(llamaCppService).encode(any(ChatParams.class), eq(false), eq(false), eq(false));
 
         mockMvc.perform(post("/v1/chat/encoder")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("Error"));
+    }
+
+    /**
+     * Confirms successful encoder text is not parsed as an error sentinel.
+     *
+     * @throws Exception if perform operation fails
+     */
+    @Test
+    @DisplayName("POST /v1/chat/encoder - Passes explicit decode to the service")
+    void testEncoderWithDecode() throws Exception {
+        ChatParams requestParams = new ChatParams();
+        when(llamaCppService.encode(any(ChatParams.class), eq(false), eq(true), eq(true)))
+                .thenReturn("Error: Encoder inference failed");
+
+        mockMvc.perform(post("/v1/chat/encoder")
+                .param("decode", "true")
+                .param("withEmbeddings", "true")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(requestParams)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("Error: Encoder inference failed"));
+    }
+
+    /**
+     * Tests Parler TTS generation, context-size clamping, and embeddings.
+     *
+     * @throws Exception if perform operation fails
+     */
+    @Test
+    @DisplayName("POST /v1/chat/tts - Generates audio with optional embeddings")
+    void testTtsSuccess() throws Exception {
+        ChatParams requestParams = new ChatParams();
+        requestParams.setContextSize(8192);
+        requestParams.setEmbeddings(new float[][]{{0.25F, 0.75F}});
+        when(llamaCppService.generateTts(
+                any(ChatParams.class), nullable(float[][].class)))
+                .thenReturn("AQI=");
+
+        mockMvc.perform(post("/v1/chat/tts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(requestParams)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("AQI="));
+
+        ArgumentCaptor<ChatParams> paramsCaptor
+                = ArgumentCaptor.forClass(ChatParams.class);
+        verify(llamaCppService).freeContext();
+        verify(llamaCppService).generateTts(
+                paramsCaptor.capture(), any(float[][].class));
+        assertEquals(4096, paramsCaptor.getValue().getContextSize());
+        assertEquals(0.75F,
+                paramsCaptor.getValue().getEmbeddings()[0][1]);
+    }
+
+    /**
+     * Tests that the legacy TTS path delegates to the same handler as /tts.
+     *
+     * @throws Exception if perform operation fails
+     */
+    @Test
+    @DisplayName("POST /v1/chat/tts-default - Alias for TTS generation")
+    void testTtsDefaultAlias() throws Exception {
+        ChatParams requestParams = new ChatParams();
+        when(llamaCppService.generateTts(
+                any(ChatParams.class), nullable(float[][].class)))
+                .thenReturn("AQI=");
+
+        mockMvc.perform(post("/v1/chat/tts-default")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(requestParams)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("AQI="));
+
+        verify(llamaCppService).generateTts(
+                any(ChatParams.class), nullable(float[][].class));
+    }
+
+    /**
+     * Tests that TTS runtime errors return their message with status 500.
+     *
+     * @throws Exception if perform operation fails
+     */
+    @Test
+    @DisplayName("POST /v1/chat/tts - Handles IllegalStateException")
+    void testTtsException() throws Exception {
+        ChatParams requestParams = new ChatParams();
+        when(llamaCppService.generateTts(
+                any(ChatParams.class), nullable(float[][].class)))
+                .thenThrow(new IllegalStateException("Failed"));
+
+        mockMvc.perform(post("/v1/chat/tts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(requestParams)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("Failed"));
+    }
+
+    /**
+     * Tests retrieval of frontend application settings and feature slots.
+     *
+     * @throws Exception if perform operation fails
+     */
+    @Test
+    @DisplayName("GET /v1/chat/application-config - Success")
+    void testGetApplicationConfig() throws Exception {
+        LlamaCppService.FeatureSlots featureSlots
+                = new LlamaCppService.FeatureSlots();
+        featureSlots.setBertEncoderSlot(0);
+        featureSlots.setT5EncoderSlot(1);
+        featureSlots.setTtsModelSlot(2);
+        when(llamaCppService.getFeatureSlots()).thenReturn(featureSlots);
+        when(llamaCppService.getTtsDescription())
+                .thenReturn("Thomas speaks in a ${emotion} tone.");
+        LlamaCppService.TtsSettings ttsSettings
+                = new LlamaCppService.TtsSettings();
+        ttsSettings.setContextLength(2048);
+        ttsSettings.setTemperature(1.0f);
+        ttsSettings.setTopK(50);
+        when(llamaCppService.getTtsSettings()).thenReturn(ttsSettings);
+
+        mockMvc.perform(get("/v1/chat/application-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.featureSlots.bertEncoderSlot").value(0))
+                .andExpect(jsonPath("$.featureSlots.t5EncoderSlot").value(1))
+                .andExpect(jsonPath("$.featureSlots.ttsModelSlot").value(2))
+                .andExpect(jsonPath("$.ttsDescription")
+                        .value("Thomas speaks in a ${emotion} tone."))
+                .andExpect(jsonPath("$.ttsSettings.contextLength").value(2048))
+                .andExpect(jsonPath("$.ttsSettings.temperature").value(1.0))
+                .andExpect(jsonPath("$.ttsSettings.topK").value(50));
+
+        verify(llamaCppService).getFeatureSlots();
+        verify(llamaCppService).getTtsDescription();
+        verify(llamaCppService).getTtsSettings();
     }
 
     /**
@@ -437,6 +574,7 @@ class ChatControllerTest {
         mockMvc.perform(post("/v1/chat/token-count")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("Error"));
     }
 }
