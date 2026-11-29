@@ -1,12 +1,13 @@
 import { ActionContext } from 'vuex'
 import * as T from './chat.types'
-import { ChatMessage, ChatState, ChatParams } from '@/types'
+import { ApplicationConfig, ChatMessage, ChatState, ChatParams } from '@/types'
 
 export const ChatStore = {
   // =========================
   // STATE (typed)
   // =========================
   state: (): ChatState => ({
+    applicationConfig: null,
     chatList: [],
 
     currentUserName: '',
@@ -16,6 +17,7 @@ export const ChatStore = {
     batchSize: 4096,
     uBatchSize: 512,
     maxTokens: 512,
+    bannedPhrases: [],
     softLimit: 340,
     softLimitPenalty: 5.0,
     requestPending: 0,
@@ -26,6 +28,7 @@ export const ChatStore = {
     dynamicTemperature: 0.1465,
     freqPenalty: 0.05,
     minP: 0.05,
+    topK: 50,
     penaltyLastN: 64,
     presencePenalty: 0.023,
     repeatPenalty: 1.0543,
@@ -38,6 +41,10 @@ export const ChatStore = {
   // GETTERS (typed)
   // =========================
   getters: {
+    applicationConfig(state: ChatState): ApplicationConfig | null {
+      return state.applicationConfig
+    },
+
     chatCount(state: ChatState): number {
       return state.chatList.length
     },
@@ -126,6 +133,14 @@ export const ChatStore = {
       return state.minP
     },
 
+    topK(state: ChatState): number {
+      return state.topK
+    },
+
+    bannedPhrases(state: ChatState): string[] {
+      return state.bannedPhrases
+    },
+
     freqPenalty(state: ChatState): number {
       return state.freqPenalty
     },
@@ -135,6 +150,13 @@ export const ChatStore = {
   // ACTIONS (typed)
   // =========================
   actions: {
+    [T.SET_APPLICATION_CONFIG_ACTION](
+      { commit }: ActionContext<ChatState, ChatState>,
+      value: ApplicationConfig | null,
+    ): void {
+      commit(T.SET_APPLICATION_CONFIG, value)
+    },
+
     [T.DELETE_MESSAGE_ACTION](
       { commit }: ActionContext<ChatState, ChatState>,
       payload: { id: number },
@@ -280,6 +302,20 @@ export const ChatStore = {
       commit(T.SET_MIN_P, value)
     },
 
+    [T.SET_TOP_K_ACTION](
+      { commit }: ActionContext<ChatState, ChatState>,
+      value: number,
+    ) {
+      commit(T.SET_TOP_K, value)
+    },
+
+    [T.SET_BANNED_PHRASES_ACTION](
+      { commit }: ActionContext<ChatState, ChatState>,
+      value: string[],
+    ): void {
+      commit(T.SET_BANNED_PHRASES, value)
+    },
+
     [T.SET_PENALTY_LAST_N_ACTION](
       { commit }: ActionContext<ChatState, ChatState>,
       value: number,
@@ -320,6 +356,13 @@ export const ChatStore = {
   // MUTATIONS (typed)
   // =========================
   mutations: {
+    [T.SET_APPLICATION_CONFIG](
+      state: ChatState,
+      value: ApplicationConfig | null,
+    ) {
+      state.applicationConfig = value
+    },
+
     [T.SET_DRY_ALLOWED_LENGTH](state: ChatState, value: number) {
       state.dryAllowedLength = value
     },
@@ -346,6 +389,14 @@ export const ChatStore = {
 
     [T.SET_MIN_P](state: ChatState, value: number) {
       state.minP = value
+    },
+
+    [T.SET_TOP_K](state: ChatState, value: number) {
+      state.topK = Math.max(1, Math.trunc(value))
+    },
+
+    [T.SET_BANNED_PHRASES](state: ChatState, value: string[]) {
+      state.bannedPhrases = value.map((phrase) => phrase.trim()).filter(Boolean)
     },
 
     [T.SET_PENALTY_LAST_N](state: ChatState, value: number) {
@@ -438,6 +489,10 @@ export const ChatStore = {
       state.dynamicTemperature = value.dynamicTemperature
       state.freqPenalty = value.freqPenalty
       state.minP = value.minP
+      state.topK = value.topK > 0 ? Math.trunc(value.topK) : 50
+      state.bannedPhrases = (value.bannedPhrases ?? [])
+        .map((phrase) => phrase.trim())
+        .filter(Boolean)
       state.penaltyLastN = value.penaltyLastN
       state.presencePenalty = value.presencePenalty
       state.repeatPenalty = value.repeatPenalty

@@ -1,6 +1,6 @@
 <template>
   <v-list id="chat-messages" class="chat-messages">
-    <TransitionGroup name="list" tag="div">
+    <div>
       <v-list-item
         v-for="(item, index) in messagesModel"
         :key="item.id ?? index"
@@ -29,7 +29,19 @@
 
           <!-- Chat bubble -->
           <v-card class="chat-bubble custom-bubble" elevation="2" rounded="lg">
-            <v-card-text class="text">
+            <AudioTrackButton
+              v-if="item.audio"
+              :ref="
+                (component) => setAudioTrackRef(item.id ?? index, component)
+              "
+              class="float-right"
+              :message-id="item.id ?? index"
+              :audio-clips="normalizeAudioClips(item.audio)"
+            />
+            <v-card-text
+              class="text"
+              :class="{ 'has-audio-toggle': item.audio }"
+            >
               <div
                 v-if="item.content?.trim().length > 0"
                 ref="textFields"
@@ -48,7 +60,11 @@
               ></div>
               <hr v-if="isEditing(item.id)" />
               <GoEmotionClassifier
-                v-if="item.emotion && isEditing(item.id)"
+                v-if="
+                  item.role === 'assistant' &&
+                  item.emotion &&
+                  isEditing(item.id)
+                "
                 :emotion="item.emotion"
               />
               <v-row v-if="isEditing(item.id)">
@@ -95,7 +111,7 @@
           </v-avatar>
         </template>
       </v-list-item>
-    </TransitionGroup>
+    </div>
 
     <v-list-item v-if="typing" key="-1" class="assistant">
       <template #prepend>
@@ -127,10 +143,15 @@
 </template>
 
 <script setup lang="ts">
-  import { h, ref } from 'vue'
+  import { h, nextTick, ref } from 'vue'
   import { ChatMessage } from '@/types'
 
+  import AudioTrackButton from '@/components/chat/AudioTrackButton.vue'
   import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
+
+  type AudioTrackButtonHandle = {
+    playTrack: (audioClips?: string[]) => Promise<boolean>
+  }
 
   const ChatTail = (props: { role: 'user' | 'assistant' }) => {
     const isUser = props.role === 'user'
@@ -168,6 +189,34 @@
 
   const messagesModel = defineModel<ChatMessage[]>('messages')
   const editingModel = defineModel<number[]>('editing')
+  const audioTrackRefs = new Map<string | number, AudioTrackButtonHandle>()
+
+  function normalizeAudioClips(audio: ChatMessage['audio']): string[] {
+    if (Array.isArray(audio)) return audio
+    return audio ? [audio] : []
+  }
+
+  function setAudioTrackRef(messageId: string | number, component: unknown) {
+    if (component) {
+      audioTrackRefs.set(messageId, component as AudioTrackButtonHandle)
+    } else {
+      audioTrackRefs.delete(messageId)
+    }
+  }
+
+  async function playMessageAudio(
+    messageId: string | number,
+    audioData: string | string[],
+  ): Promise<boolean> {
+    await nextTick()
+    return (
+      audioTrackRefs
+        .get(messageId)
+        ?.playTrack(normalizeAudioClips(audioData)) ?? false
+    )
+  }
+
+  defineExpose({ playMessageAudio })
 
   const isEditing = (id) => editingModel?.value?.includes(id)
 
@@ -239,6 +288,10 @@
     background-color: transparent;
   }
 
+  .btn-chat {
+    max-width: 70px;
+  }
+
   .chat-messages {
     width: 100%;
     overflow-x: hidden;
@@ -248,17 +301,6 @@
     height: 50%;
     flex-direction: column;
     scroll-margin-bottom: 80px;
-  }
-
-  /* Transition Group FLIP & Fade configuration */
-  .list-move,
-  .list-enter-active,
-  .list-leave-active {
-    transition: all 0.2s ease;
-  }
-
-  .list-leave-active {
-    position: absolute;
   }
 
   .v-list-item {
@@ -271,8 +313,8 @@
       opacity: 0;
       transform: translateX(100%); /* Slides smoothly to the right */
       transition:
-        opacity 0.3s ease,
-        transform 0.3s ease;
+        opacity 0.2s ease,
+        transform 0.2s ease;
     }
 
     &.user {
@@ -289,9 +331,14 @@
   }
 
   .chat-bubble {
+    position: relative;
     max-width: 60%;
     min-width: 210px;
     background-color: var(--bubble-color) !important;
+  }
+
+  .has-audio-toggle {
+    z-index: 0;
   }
 
   .chat-avatar {

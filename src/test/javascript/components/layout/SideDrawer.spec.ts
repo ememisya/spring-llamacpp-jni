@@ -11,7 +11,7 @@ describe('SideDrawer.vue', () => {
         default: () =>
           h(
             SideDrawer,
-            {}, // 1st Arg: Component, 2nd Arg: Props Object (Empty if none)
+            { drawer: true },
             {
               content: () => 'Menu Items', // 3rd Arg: Slots Object
             },

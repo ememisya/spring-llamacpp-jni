@@ -119,6 +119,36 @@
       </div>
 
       <div>
+        {{ $t('topKTitle') }}
+        <v-number-input
+          v-model="localTopK"
+          :min="-1"
+          :precision="0"
+          :step="1"
+          type="number"
+          density="compact"
+          class="sidebar-number-input"
+          :disabled="disabled"
+          @update:model-value="emitTopK"
+        />
+      </div>
+
+      <div>
+        {{ $t('bannedPhrasesTitle') }}
+        <v-textarea
+          v-model="localBannedPhrases"
+          class="sidebar-textarea"
+          density="compact"
+          rows="3"
+          auto-grow
+          :placeholder="$t('bannedPhrasesPlaceholder')"
+          :hint="$t('bannedPhrasesHint')"
+          persistent-hint
+          :disabled="disabled"
+        />
+      </div>
+
+      <div>
         {{ $t('penaltyLastNTitle') }}
         <v-number-input
           v-model="localPenaltyLastN"
@@ -262,7 +292,7 @@
 </template>
 
 <script setup lang="ts">
-  import { watch } from 'vue'
+  import { computed, watch } from 'vue'
 
   const props = withDefaults(
     defineProps<{
@@ -283,6 +313,8 @@
       dynamicTemperature: number
       freqPenalty: number
       minP: number
+      topK: number
+      bannedPhrases: string[]
       penaltyLastN: number
       presencePenalty: number
       repeatPenalty: number
@@ -310,6 +342,8 @@
     (e: 'update-dynamic-temperature', value: number): void
     (e: 'update-freq-penalty', value: number): void
     (e: 'update-min-p', value: number): void
+    (e: 'update-top-k', value: number): void
+    (e: 'update-banned-phrases', value: string[]): void
     (e: 'update-penalty-last-n', value: number): void
     (e: 'update-presence-penalty', value: number): void
     (e: 'update-repeat-penalty', value: number): void
@@ -335,6 +369,19 @@
   const localDynamicTemperature = defineModel<number>('dynamicTemperature')
   const localFreqPenalty = defineModel<number>('freqPenalty')
   const localMinP = defineModel<number>('minP')
+  const localTopK = defineModel<number>('topK')
+  const localBannedPhrases = computed({
+    get: () => (props.bannedPhrases ?? []).join('\n'),
+    set: (text: string) => {
+      emit(
+        'update-banned-phrases',
+        text
+          .split('\n')
+          .map((phrase) => phrase.trim())
+          .filter(Boolean),
+      )
+    },
+  })
   const localPenaltyLastN = defineModel<number>('penaltyLastN')
   const localPresencePenalty = defineModel<number>('presencePenalty')
   const localRepeatPenalty = defineModel<number>('repeatPenalty')
@@ -409,6 +456,10 @@
 
   function emitMinP() {
     emit('update-min-p', Number(localMinP.value))
+  }
+
+  function emitTopK() {
+    emit('update-top-k', Math.max(1, Math.trunc(Number(localTopK.value))))
   }
 
   function emitPenaltyLastN() {

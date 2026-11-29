@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, it, expect } from 'vitest'
+import { VNumberInput } from 'vuetify/components'
 import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
 
 describe('ChatSettings.vue', () => {
@@ -21,6 +22,8 @@ describe('ChatSettings.vue', () => {
     dynamicTemperature: 0,
     freqPenalty: 0,
     minP: 0.05,
+    topK: 50,
+    bannedPhrases: [],
     penaltyLastN: 64,
     presencePenalty: 0,
     repeatPenalty: 1.1,
@@ -54,5 +57,20 @@ describe('ChatSettings.vue', () => {
     expect(wrapper.emitted('update-max-tokens')?.[0]).toEqual([1024])
     expect(wrapper.emitted('update-soft-limit')?.[0]).toEqual([500])
     expect(wrapper.emitted('update-soft-limit-penalty')?.[0]).toEqual([5.0])
+  })
+
+  it('exposes the top-k input and emits updates', async () => {
+    const wrapper = mount(ChatSettings, {
+      props: defaultProps,
+    })
+
+    const numberInputs = wrapper.findAllComponents(VNumberInput)
+    expect(numberInputs.length).toBeGreaterThan(0)
+    expect(numberInputs.some((input) => input.props('modelValue') === 50)).toBe(
+      true,
+    )
+    expect(wrapper.text()).toContain('Top K')
+    await wrapper.vm.$emit('update-top-k', 25)
+    expect(wrapper.emitted('update-top-k')?.[0]).toEqual([25])
   })
 })

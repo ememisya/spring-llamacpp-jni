@@ -31,6 +31,91 @@ To run the front-end simply execute:
 npm run dev
 ```
 
+### Model slots and speech features
+
+Models are configured as parallel lists under `llama` in
+`src/main/resources/application.yml`. A model's zero-based slot is its position
+in those lists: slot `0` is the first item, slot `1` is the second, and so on.
+Keep each path, label, GPU-layer count, and feature-slot number pointed at the
+intended model.
+
+```yaml
+llama:
+  model-path:
+    - /models/chat-model.gguf
+    - /models/goemotions-bert.gguf
+    - /models/flan-t5-large.gguf
+    - /models/parler-tts.gguf
+  model-label:
+    - Chat model
+    - GoEmotions BERT
+    - FLAN-T5
+    - Parler TTS
+  gpu-layers:
+    - 32 # slot 0: chat model
+    - 0  # slot 1: BERT
+    - 0  # slot 2: T5
+    - 24 # slot 3: Parler
+  feature-slots:
+    bert-encoder-slot: 1
+    t5-encoder-slot: 2
+    tts-model-slot: 3
+  tts-description: 'Thomas speaks moderately slowly in a ${emotion} tone with emphasis and high quality audio.'
+```
+
+Use paths for the GGUF files you have installed. `gpu-layers` sets how many
+layers of each model to offload to the GPU; adjust the example values for the
+model architecture and available VRAM. `model-path` and `gpu-layers` must have
+the same number of entries. Keep `model-label` in the same order and provide
+one label per model so the UI names each slot clearly. If a label is omitted,
+the model list falls back to a `#<slot>` label.
+
+The feature-slot values are zero-based indexes into these lists, not separate
+model IDs. In the example, BERT is slot 1, T5 is slot 2, and Parler is slot 3.
+The chat model is initially loaded from slot 0. When a feature is used, the
+backend temporarily loads the configured feature model and then restores the
+model slot that was selected before the chat request.
+
+The chat flow uses configured speech features in this order:
+
+- **`bert-encoder-slot`**: classify the generated assistant response with the
+  GoEmotions model. Its scores determine the emotion word used in the T5
+  description. The classifier appears in the assistant bubble while editing
+  that message. If BERT is unset, the description uses `happy` and no
+  classifier is attached to the message.
+- **`t5-encoder-slot`**: encode the description in `tts-description` and pass
+  those embeddings to Parler. The `${emotion}` placeholder is replaced with
+  the selected emotion. If T5 is unset, Parler runs without external
+  embeddings.
+- **`tts-model-slot`**: generate audio from the assistant response with Parler.
+  The generated audio is attached to the assistant message and plays
+  automatically. If the Parler slot is unset, the assistant response is shown
+  as text and the BERT/T5/Parler speech pipeline is skipped.
+
+All three slots are optional. If `tts-description` is omitted, the backend's
+default description template is used. The frontend reads the current feature
+slots and description from `GET /v1/chat/application-config`.
+
+### Parler sampling settings
+
+Set optional Parler-only sampling overrides under `llama.tts-settings`:
+
+```yaml
+llama:
+  feature-slots:
+    tts-model-slot: 3
+  tts-settings:
+    context-length: 4096
+    temperature: 1.0
+    top-k: 150
+```
+
+When configured, `context-length`, `temperature`, and `top-k` override the
+corresponding chat settings on `/tts` requests only. Any omitted setting keeps
+the current chat value. The TTS endpoint currently caps context length at
+4096 tokens. These values are included in `GET /v1/chat/application-config` so
+the frontend can apply them when it sends audio generation requests.
+
 ### Testing
 
 ```

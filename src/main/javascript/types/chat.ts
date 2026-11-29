@@ -15,6 +15,7 @@ export interface ChatMessage {
   role: ChatMessageRole
   id?: string | number
   emotion?: GoEmotionClassifier
+  audio?: string | string[]
 }
 
 export interface GoEmotionClassifier {
@@ -54,6 +55,38 @@ export interface ChatParamsLog {
   timestamp: number | string
 }
 
+export interface EncoderEmbeddings {
+  n_tokens: number
+  n_embd: number
+  embeddings: number[][]
+}
+
+/** Encoder-only models return embeddings in result; encoder-decoder models return text there. */
+export interface EncoderResponse {
+  result: string | EncoderEmbeddings
+  n_tokens?: number
+  n_embd?: number
+  embeddings?: number[][]
+}
+
+export interface ClassifierRequest {
+  embeddings: number[][]
+}
+
+export interface ApplicationConfig {
+  featureSlots?: {
+    bertEncoderSlot?: number | null
+    t5EncoderSlot?: number | null
+    ttsModelSlot?: number | null
+  } | null
+  ttsDescription?: string | null
+  ttsSettings?: {
+    contextLength?: number | null
+    temperature?: number | null
+    topK?: number | null
+  } | null
+}
+
 export interface ChatSettings {
   batchSize: number
   contextSize: number
@@ -64,7 +97,9 @@ export interface ChatSettings {
   dynamicTemperature: number
   freqPenalty: number
   maxTokens: number
+  bannedPhrases: string[]
   minP: number
+  topK: number
   penaltyLastN: number
   presencePenalty: number
   repeatPenalty: number
@@ -77,11 +112,13 @@ export interface ChatSettings {
 }
 
 export interface ChatParams extends ChatSettings {
-  id: number
+  id?: number
   messages: ChatMessage[]
+  embeddings?: number[][]
 }
 
 export interface ChatState extends ChatSettings {
+  applicationConfig: ApplicationConfig | null
   chatList: ChatMessage[]
   currentUserName: string
   systemMessage: string
