@@ -4,49 +4,115 @@
       <v-img :gradient="currentGradient" />
     </template>
     <template #prepend>
-      <v-app-bar-nav-icon @click.stop="toggleDrawer" />
+      <v-app-bar-nav-icon data-drawer-toggle @click.stop="toggleDrawer" />
     </template>
     <v-app-bar-title>{{ $t('appTitle') }}</v-app-bar-title>
-    <v-btn icon="mdi-delete" @click="emitClearChat"> </v-btn>
-    <v-btn icon="mdi-content-save" @click="emitPostChatParamsLog"> </v-btn>
-
-    <v-menu :close-on-content-click="false" location="bottom end">
+    <v-speed-dial
+      v-model="actionsOpen"
+      location="right"
+      transition="fade-transition"
+      content-class="bg-surface rounded-pill pa-1"
+      :close-on-content-click="false"
+    >
       <template #activator="{ props }">
-        <v-btn icon="mdi-sync" v-bind="props"></v-btn>
-      </template>
-      <v-card min-width="80vw" max-width="90vw" class="pa-4">
-        <ChatParamsSelect
-          :chat-params-log-identifier-map="chatParamsLogIdentifierMap"
-          @get-chat-params-log="emitGetChatParamsLog"
-          @delete-chat-params-log="emitDeleteChatParamsLog"
-          @get-chat-params-logs="emitGetChatParamsLogs"
+        <v-btn
+          v-bind="props"
+          :icon="actionsOpen ? 'mdi-menu-close' : 'mdi-menu-open'"
+          :aria-label="t('toolbarActionsTitle')"
+          :title="t('toolbarActionsTitle')"
         />
-      </v-card>
-    </v-menu>
+      </template>
 
-    <!-- Settings Menu with Switches -->
-    <v-menu :close-on-content-click="false" location="bottom end">
-      <template #activator="{ props }">
-        <v-btn icon="mdi-cog" v-bind="props"></v-btn>
-      </template>
-      <v-card min-width="200px" class="pa-3">
-        <v-switch
-          v-model="isDarkTheme"
-          :label="`Theme: ${isDarkTheme ? 'Dark' : 'Light'}`"
-          density="compact"
-          hide-details
-          class="mb-2"
-          @change="toggleTheme"
-        />
-        <v-switch
-          v-model="isPrimaryLocale"
-          :label="`Language: ${locale.toUpperCase()}`"
-          density="compact"
-          hide-details
-          @change="toggleLanguage"
-        />
-      </v-card>
-    </v-menu>
+      <v-btn
+        key="clear-chat"
+        icon="mdi-delete"
+        :aria-label="t('clearChatTitle')"
+        :title="t('clearChatTitle')"
+        @click="emitClearChat"
+      />
+      <v-btn
+        key="save-state"
+        icon="mdi-content-save"
+        :aria-label="t('saveStateTitle')"
+        :title="t('saveStateTitle')"
+        @click="emitPostChatParamsLog"
+      />
+
+      <div key="audio-volume" class="d-flex">
+        <v-menu :close-on-content-click="false" location="bottom end">
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              :icon="audioVolume === 0 ? 'mdi-volume-off' : 'mdi-volume-high'"
+              :aria-label="t('audioVolumeTitle')"
+              :title="t('audioVolumeTitle')"
+            />
+          </template>
+          <v-card width="240" class="pa-4">
+            <AudioVolumeSlider />
+          </v-card>
+        </v-menu>
+      </div>
+
+      <div key="saved-states" class="d-flex">
+        <v-menu :close-on-content-click="false" location="bottom end">
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              icon="mdi-sync"
+              :aria-label="t('chatParamsLogsTitle')"
+              :title="t('chatParamsLogsTitle')"
+            />
+          </template>
+          <v-card min-width="80vw" max-width="90vw" class="pa-4">
+            <ChatParamsSelect
+              :chat-params-log-identifier-map="chatParamsLogIdentifierMap"
+              @get-chat-params-log="emitGetChatParamsLog"
+              @delete-chat-params-log="emitDeleteChatParamsLog"
+              @get-chat-params-logs="emitGetChatParamsLogs"
+            />
+          </v-card>
+        </v-menu>
+      </div>
+
+      <div key="settings" class="d-flex">
+        <v-menu :close-on-content-click="false" location="bottom end">
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              icon="mdi-cog"
+              :aria-label="t('settingsTitle')"
+              :title="t('settingsTitle')"
+            />
+          </template>
+          <v-card min-width="200px" class="pa-3">
+            <v-switch
+              v-model="isDarkTheme"
+              :label="`${t('themeTitle')}: ${t(isDarkTheme ? 'darkThemeTitle' : 'lightThemeTitle')}`"
+              density="compact"
+              hide-details
+              class="mb-2"
+              @change="toggleTheme"
+            />
+            <v-switch
+              v-model="isPrimaryLocale"
+              :label="`${t('languageTitle')}: ${t(locale === 'tr' ? 'turkishLanguageName' : 'englishLanguageName')}`"
+              density="compact"
+              hide-details
+              @change="toggleLanguage"
+            />
+            <v-checkbox
+              v-if="t5Configured"
+              :model-value="ignoreTopEmotion"
+              :label="t('ignoreTopEmotionTitle')"
+              density="compact"
+              hide-details
+              @update:model-value="updateIgnoreTopEmotion"
+            />
+          </v-card>
+        </v-menu>
+      </div>
+    </v-speed-dial>
   </v-app-bar>
 </template>
 
@@ -56,9 +122,13 @@
   import { useTheme } from 'vuetify'
   import { ChatParamsLogIdentifierMap } from '@/types'
   import type { CalendarEvent } from 'vuetify/labs/VCalendar'
+  import { useAudio } from '@/composables/useAudio'
+  import AudioVolumeSlider from '@/components/layout/AudioVolumeSlider.vue'
 
   const { locale, t } = useI18n()
   const theme = useTheme()
+  const { audioVolume } = useAudio()
+  const actionsOpen = ref(false)
 
   const isDarkTheme = ref(theme.global.current.value.dark)
   const isPrimaryLocale = ref(locale.value === 'tr')
@@ -83,9 +153,14 @@
     localStorage.setItem('user-theme', theme.global.name.value)
   }
 
-  defineProps<{
-    chatParamsLogIdentifierMap: ChatParamsLogIdentifierMap
-  }>()
+  withDefaults(
+    defineProps<{
+      chatParamsLogIdentifierMap: ChatParamsLogIdentifierMap
+      t5Configured?: boolean
+      ignoreTopEmotion?: boolean
+    }>(),
+    { t5Configured: false, ignoreTopEmotion: false },
+  )
 
   // Emits
   const emit = defineEmits<{
@@ -95,7 +170,12 @@
     (e: 'get-chat-params-logs', year: number): void
     (e: 'clear-chat'): void
     (e: 'toggle-drawer'): void
+    (e: 'update-ignore-top-emotion', value: boolean): void
   }>()
+
+  function updateIgnoreTopEmotion(value: boolean | null) {
+    emit('update-ignore-top-emotion', Boolean(value))
+  }
 
   function toggleDrawer() {
     emit('toggle-drawer')
@@ -114,10 +194,12 @@
   }
 
   function emitPostChatParamsLog() {
+    actionsOpen.value = false
     emit('post-chat-params-log')
   }
 
   function emitClearChat() {
+    actionsOpen.value = false
     emit('clear-chat')
   }
 </script>

@@ -17,6 +17,10 @@ import com.ememisya.llamacpp.domain.ChatParams;
  * <p>
  * All heavy lifting is performed in native code. This class contains no
  * business logic and is intentionally lightweight and stateless.</p>
+ *
+ * <p>Native methods throw {@link IllegalArgumentException} for invalid or
+ * unsupported inputs and {@link IllegalStateException} for native operation
+ * failures. They do not encode failures in returned strings.</p>
  */
 public class LlamaCpp {
 
@@ -57,6 +61,8 @@ public class LlamaCpp {
      * @param modelPath filesystem path to the GGUF model
      * @param gpuLayers number of layers to offload to GPU (0 = CPU only)
      * @return pointer to the loaded model
+     * @throws IllegalArgumentException if the model path is missing or empty
+     * @throws IllegalStateException if the model cannot be loaded
      */
     public native long loadModel(final String modelPath, final int gpuLayers);
 
@@ -75,10 +81,14 @@ public class LlamaCpp {
      * @param params chat parameters including messages and sampler settings
      * @param isEncoder whether to run encoder inference only
      * @param thinking search templates in model and disable thinking if false
+     * @param embeddings embeddings
      * @return generated text
+     * @throws IllegalArgumentException if inputs are invalid or unsupported
+     * @throws IllegalStateException if native generation fails
      */
     public native String generate(final long modelPtr, final ChatParams params,
-            final boolean isEncoder, final boolean thinking);
+            final boolean isEncoder, final boolean thinking,
+            final float[][] embeddings);
 
     /**
      * Performs stateful text generation using an existing llama_context.
@@ -88,14 +98,18 @@ public class LlamaCpp {
      * @param params chat parameters including messages and sampler settings
      * @param isEncoder whether to run encoder inference only
      * @param thinking search templates in model and disable thinking if false
+     * @param embeddings embeddings
      * @return generated text
+     * @throws IllegalArgumentException if inputs are invalid or unsupported
+     * @throws IllegalStateException if native generation fails
      */
     public native String generateWithContext(
             final long modelPtr,
             final long ctxPtr,
             final ChatParams params,
             final boolean isEncoder,
-            final boolean thinking
+            final boolean thinking,
+            final float[][] embeddings
     );
 
     /**
@@ -105,6 +119,8 @@ public class LlamaCpp {
      * @param ctxPtr pointer to an existing llama_context
      * @param params chat parameters including messages and sampler settings
      * @return number of tokens after tokenization
+     * @throws IllegalArgumentException if the prompt is invalid
+     * @throws IllegalStateException if token counting fails
      */
     public native int getTokenCount(
             final long modelPtr,
@@ -120,6 +136,8 @@ public class LlamaCpp {
      * @param batchSize batch size (n_batch)
      * @param uBatchSize micro-batch size (n_ubatch)
      * @return pointer to the created context
+     * @throws IllegalArgumentException if the model or batch sizes are invalid
+     * @throws IllegalStateException if llama.cpp cannot initialize the context
      */
     public native long createContext(
             final long modelPtr,
@@ -135,4 +153,39 @@ public class LlamaCpp {
      * {@link #createContext(long, int, int, int)}
      */
     public native void freeContext(final long ctxPtr);
+
+    /**
+     * Runs encoder inference using a request-owned context.
+     *
+     * @param modelPtr pointer to the loaded model
+     * @param params request containing the messages to encode
+     * @param applyTemplate whether to apply the model's chat template
+     * @param withEmbeddings whether to include encoder embeddings with decoded text
+     * @param decode whether to run the decoder after encoding
+     * @return JSON encoder response
+     * @throws IllegalArgumentException if inputs are invalid or the model lacks
+     *         a requested encoder or decoder
+     * @throws IllegalStateException if encoder inference fails
+     */
+    public native String encode(
+            final long modelPtr,
+            final ChatParams params,
+            final boolean applyTemplate,
+            final boolean withEmbeddings,
+            final boolean decode
+    );
+
+    /**
+     * Runs a named classifier over token embeddings.
+     *
+     * @param type classifier identifier
+     * @param embeddings token-by-dimension embedding matrix
+     * @return classifier result as JSON
+     * @throws IllegalArgumentException if the classifier or embeddings are invalid
+     * @throws IllegalStateException if classifier inference fails
+     */
+    public native String classifyEmbeddings(
+            final String type,
+            final float[][] embeddings
+    );
 }

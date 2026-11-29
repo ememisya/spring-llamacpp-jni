@@ -3,17 +3,41 @@ server:
   shutdown: immediate
 
 llama:
-  log-level: "OFF"
+  log-level: "INFO"
   enabled: true
   model-path:
-      - '/your_model_001.gguf'
-      - '/your_model_002.gguf'
+      - '/models/chat-model-1.gguf'
+      - '/models/chat-model-2.gguf'
+      - '/models/chat-model-3.gguf'
+      - '/models/chat-model-4.gguf'
+      - '/models/flan-t5-large.gguf'
+      - '/models/goemotions-bert.gguf'
+      - '/models/parler-tts.gguf'
   gpu-layers:
+      - 19
       - 16
-      - 30
+      - 35
+      - 25
+      - 13
+      - 13
+      - 27
   model-label:
-      - My Model
-      - Stheno
+      - Chat Model 1
+      - Chat Model 2
+      - Chat Model 3
+      - Chat Model 4
+      - Text Encoder
+      - Emotion Encoder
+      - Speech Model
+  feature-slots:
+    bert-encoder-slot: 5
+    t5-encoder-slot: 4
+    tts-model-slot: 6
+  tts-settings:
+    context-length: 4096
+    temperature: 1.0
+    top-k: 150
+  tts-description: 'A speaker talks at a moderate pace in a \${emotion} tone with clear, natural audio.'
 
 spring:
   jackson:

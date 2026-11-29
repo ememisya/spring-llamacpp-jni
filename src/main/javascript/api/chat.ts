@@ -1,28 +1,68 @@
-import request from '@/utils/request'
+import request, { getResponseBody, getTextResponse } from '@/utils/request'
 import type {
   ChatParams,
   ApiResponse,
   ChatParamsLog,
   ChatParamsLogIdentifierModel,
+  ApplicationConfig,
+  ClassifierRequest,
+  EncoderResponse,
   GoEmotionClassifier,
 } from '@/types'
 
+export interface EncoderOptions {
+  applyTemplate?: boolean
+  withEmbeddings?: boolean
+  decode?: boolean
+}
+
 export function postEncoder(
   data: ChatParams,
-): Promise<ApiResponse<GoEmotionClassifier>> {
+  options: EncoderOptions = {},
+): Promise<EncoderResponse> {
   return request({
     url: '/chat/encoder',
     method: 'post',
-    responseType: 'json',
+    responseType: 'text',
+    params: options,
     data,
+  }).then((response) => {
+    return JSON.parse(getTextResponse(response, 'Encoder')) as EncoderResponse
   })
 }
-//curiousity > 19   desire > 24  excitement > 19 fear > 15 optimism > 15   Switch to BPD
-// anger > 14 desire > 11 excitement > 17 realization > 14 Switch back to MoE
+
+export function postClassifier(
+  data: ClassifierRequest,
+  type = 'bert-go-emotion',
+): Promise<GoEmotionClassifier> {
+  return request({
+    url: '/chat/classifier',
+    method: 'post',
+    responseType: 'text',
+    params: { type },
+    data,
+  }).then((response) => {
+    return JSON.parse(
+      getTextResponse(response, 'Classifier'),
+    ) as GoEmotionClassifier
+  })
+}
+
+export function postTts(data: ChatParams): Promise<string> {
+  return request({
+    url: '/chat/tts',
+    method: 'post',
+    responseType: 'text',
+    data,
+  }).then((response) => {
+    return getTextResponse(response, 'Parler TTS')
+  })
+}
+
 export function postCompletions(
   data: ChatParams,
   forceNewContext?: boolean,
-): Promise<ApiResponse<string>> {
+): Promise<string> {
   if (forceNewContext) {
     return request({
       url: '/chat/completions',
@@ -30,14 +70,14 @@ export function postCompletions(
       responseType: 'text',
       params: { forceNewContext: true },
       data,
-    })
+    }).then((response) => getTextResponse(response, 'Completion'))
   }
   return request({
     url: '/chat/completions',
     method: 'post',
     responseType: 'text',
     data,
-  })
+  }).then((response) => getTextResponse(response, 'Completion'))
 }
 
 export function postTokenCount(data: ChatParams): Promise<ApiResponse<number>> {
@@ -58,18 +98,25 @@ export function postChatParamsLog(
   })
 }
 
-export function getModelsList(): Promise<ApiResponse<string[]>> {
+export function getModelsList(): Promise<string[]> {
   return request({
     url: '/chat/models-list',
     method: 'get',
-  })
+  }).then((response) => getResponseBody<string[]>(response))
 }
 
-export function getModelSlot(): Promise<ApiResponse<number>> {
+export function getModelSlot(): Promise<number> {
   return request({
     url: '/chat/model-slot',
     method: 'get',
-  })
+  }).then((response) => getResponseBody<number>(response))
+}
+
+export function getApplicationConfig(): Promise<ApplicationConfig> {
+  return request({
+    url: '/chat/application-config',
+    method: 'get',
+  }).then((response) => getResponseBody<ApplicationConfig>(response))
 }
 
 export function postReloadModel(

@@ -10,6 +10,7 @@
         item-title="title"
         item-value="value"
         :disabled="disabled"
+        :menu-props="{ contentClass: 'drawer-model-menu' }"
         hide-details
         class="flex-grow-1 mr-2"
       ></v-select>

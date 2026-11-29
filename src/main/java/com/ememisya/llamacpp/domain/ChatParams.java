@@ -1,14 +1,19 @@
 package com.ememisya.llamacpp.domain;
 
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Lob;
 import jakarta.persistence.OneToMany;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -100,6 +105,22 @@ public class ChatParams {
     private float minP = 0.05f;
 
     /**
+     * Number of highest-probability candidates retained by top-k sampling.
+     */
+    @Column(nullable = false, columnDefinition = "integer default 50")
+    private int topK = 50;
+
+    /**
+     * Text phrases whose constituent tokens receive a negative logit bias.
+     */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "chat_params_banned_phrases",
+            joinColumns = @JoinColumn(name = "chat_params_id"))
+    @OrderColumn(name = "phrase_order")
+    @Column(name = "phrase", nullable = false)
+    private List<String> bannedPhrases = new ArrayList<>();
+
+    /**
      * Repetition penalty strength.
      */
     private float repeatPenalty = 1.0543f;
@@ -148,6 +169,13 @@ public class ChatParams {
      * RNG seed for deterministic sampling.
      */
     private int rngSeed = 42;
+
+    /**
+     * Optional T5 encoder output supplied for Parler-TTS generation.
+     * This request-only value is passed through to JNI and is not persisted.
+     */
+    @Transient
+    private float[][] embeddings;
 
     /**
      * Default constructor.
@@ -297,6 +325,47 @@ public class ChatParams {
      */
     public void setMinP(final float minP) {
         this.minP = minP;
+    }
+
+    /**
+     * Returns the top-k sampling limit.
+     *
+     * @return number of candidate tokens retained
+     */
+    public int getTopK() {
+        return topK > 0 ? topK : 50;
+    }
+
+    /**
+     * Sets the top-k sampling limit.
+     *
+     * @param topK number of candidate tokens retained
+     */
+    public void setTopK(final int topK) {
+        this.topK = Math.max(1, topK);
+    }
+
+    /**
+     * Returns phrases excluded by the logit-bias sampler.
+     *
+     * @return phrases whose tokens are discouraged during generation
+     */
+    public List<String> getBannedPhrases() {
+        return bannedPhrases;
+    }
+
+    /**
+     * Sets phrases excluded by the logit-bias sampler.
+     *
+     * @param bannedPhrases phrases whose tokens are discouraged during generation
+     */
+    public void setBannedPhrases(final List<String> bannedPhrases) {
+        this.bannedPhrases = bannedPhrases == null
+                ? new ArrayList<>()
+                : bannedPhrases.stream()
+                        .filter(phrase -> phrase != null && !phrase.isBlank())
+                        .map(String::trim)
+                        .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
     }
 
     /**
@@ -531,6 +600,25 @@ public class ChatParams {
      */
     public void setSoftLimitPenalty(final float softLimitPenalty) {
         this.softLimitPenalty = softLimitPenalty;
+    }
+
+    /**
+     * Returns T5 encoder output supplied for Parler-TTS generation.
+     *
+     * @return token embeddings, or {@code null} when no external conditioning
+     *         was supplied
+     */
+    public float[][] getEmbeddings() {
+        return embeddings;
+    }
+
+    /**
+     * Sets T5 encoder output for Parler-TTS generation.
+     *
+     * @param embeddings token-by-dimension T5 encoder output
+     */
+    public void setEmbeddings(final float[][] embeddings) {
+        this.embeddings = embeddings;
     }
 
 }

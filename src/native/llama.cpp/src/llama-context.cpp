@@ -113,6 +113,7 @@ static llm_graph_type ctx_type_to_graph_type(llama_context_type ctx_type) {
     switch (ctx_type) {
         case LLAMA_CONTEXT_TYPE_DEFAULT: return LLM_GRAPH_TYPE_DEFAULT;
         case LLAMA_CONTEXT_TYPE_MTP    : return LLM_GRAPH_TYPE_DECODER_MTP;
+        case LLAMA_CONTEXT_TYPE_ENCODER: return LLM_GRAPH_TYPE_ENCODER;
     }
     throw std::runtime_error("Unsupported ctx type");
 }
@@ -481,8 +482,8 @@ llama_context::llama_context(
         }
     }
 
-    // init the memory module
-    if (!hparams.vocab_only) {
+    // Encoder-only contexts do not need decoder memory.
+    if (!hparams.vocab_only && cparams.ctx_type != LLAMA_CONTEXT_TYPE_ENCODER) {
         llama_memory_params params_mem = {
             /*.type_k    =*/ params.type_k,
             /*.type_v    =*/ params.type_v,
@@ -811,8 +812,12 @@ void llama_context::sched_reserve() {
     }
 
     // reserve with tg (token generation) graph to get the number of splits and nodes
-    if (cparams.training) {
-        // no tg graph for training
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_ENCODER) {
+        n_splits_tg        = n_splits_pp;
+        n_nodes_tg         = n_nodes_pp;
+        n_inputs_tg        = n_inputs_pp;
+        n_input_tensors_tg = n_input_tensors_pp;
+    } else if (cparams.training) {
         n_splits_tg = n_splits_pp;
         n_nodes_tg  = n_nodes_pp;
     } else {
@@ -1760,7 +1765,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     }
 
     // TODO: hacky solution
-    if (model.arch == LLM_ARCH_T5 && t_embd) {
+    if (model.arch == LLM_ARCH_T5 && t_embd && cparams.ctx_type != LLAMA_CONTEXT_TYPE_ENCODER) {
         //cross.t_embd = t_embd;
 
         synchronize();
@@ -1841,6 +1846,11 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_ENCODER) {
+        LLAMA_LOG_ERROR("%s: encoder context does not support decoding\n", __func__);
+        return -1;
+    }
+
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -4121,6 +4131,14 @@ llama_context * llama_init_from_model(
         //user-specified pooling-type is different from the model default
         LLAMA_LOG_WARN("%s: model default pooling_type is [%d], but [%d] was specified\n", __func__,
                        model->hparams.pooling_type, params.pooling_type);
+    }
+
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_ENCODER) {
+        if (!llama_model_has_encoder(model)) {
+            LLAMA_LOG_ERROR("%s: model does not support encoding\n", __func__);
+            return nullptr;
+        }
+        params.attention_type = LLAMA_ATTENTION_TYPE_NON_CAUSAL;
     }
 
     // router_layer >= 0 means n_layer_nextn is repurposed for a router layer, not real MTP

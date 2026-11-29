@@ -71,6 +71,17 @@ public class LlamaCppService {
     private List<Integer> gpuLayers = new ArrayList<>();
 
     /**
+     * Configured model indexes for the application's specialized features.
+     */
+    private FeatureSlots featureSlots = new FeatureSlots();
+
+    /** Text template used to condition Parler TTS on the detected emotion. */
+    private String ttsDescription = "Thomas speaks moderately slowly in a ${emotion} tone with emphasis and high quality audio.";
+
+    /** Optional sampling overrides for Parler TTS requests. */
+    private TtsSettings ttsSettings = new TtsSettings();
+
+    /**
      * Default constructor.
      */
     public LlamaCppService() {
@@ -163,17 +174,82 @@ public class LlamaCppService {
      * @param params chat parameters including messages and sampler
      * configuration
      * @param isEncoder whether to run encoder inference only
+     * @param embeddings embeddings
      * @return generated text from llama.cpp
      * @throws IllegalStateException if the context has not been initialized
      */
-    public String generate(final ChatParams params, final boolean isEncoder) {
+    public String generate(final ChatParams params,
+            final boolean isEncoder,
+            final float[][] embeddings) {
         if (contextPtr == 0) {
             throw new IllegalStateException(
                     "Context not initialized, please try again...");
         }
         return llama.generateWithContext(modelPtr, contextPtr, params,
-                isEncoder, false);
+                isEncoder, false, embeddings);
     }
+
+    /**
+     * Generates a chat response using the active llama.cpp context.
+     *
+     * @param params chat parameters including messages and sampler
+     * configuration
+     * @param isEncoder whether to run encoder inference only
+     * @return generated text from llama.cpp
+     * @throws IllegalStateException if the context has not been initialized
+     */
+    public String generate(final ChatParams params,
+            final boolean isEncoder) {
+        return generate(params, isEncoder, null);
+    }
+
+    /**
+     * Runs an encoder request with explicit prompt-template and embedding
+     * output options.
+     *
+     * @param params request containing messages and context settings
+     * @param applyTemplate whether to apply the model's chat template
+     * @param withEmbeddings whether to include encoder embeddings with decoded text
+     * @param decode whether to run the decoder after encoding
+     * @return JSON encoder response
+     */
+    public String encode(final ChatParams params,
+            final boolean applyTemplate,
+            final boolean withEmbeddings,
+            final boolean decode) {
+        if (modelPtr == 0) {
+            throw new IllegalStateException("Model is not loaded");
+        }
+        freeContext();
+        return llama.encode(modelPtr, params, applyTemplate, withEmbeddings, decode);
+    }
+
+    /**
+     * Runs a named classifier over supplied encoder embeddings.
+     *
+     * @param type classifier identifier
+     * @param embeddings token-by-dimension matrix returned by an encoder
+     * @return classifier result JSON or a validation error
+     */
+    public String classifyEmbeddings(final String type, final float[][] embeddings) {
+        return llama.classifyEmbeddings(type, embeddings);
+    }
+
+    /**
+     * Generates Parler audio with a fresh context so external T5 embeddings
+     * are available while llama.cpp reserves the Parler graph.
+     *
+     * @param params chat and sampling parameters
+     * @param embeddings optional token-by-dimension T5 encoder output
+     * @return base64-encoded generated audio
+     */
+    public String generateTts(final ChatParams params, final float[][] embeddings) {
+        if (modelPtr == 0) {
+            throw new IllegalStateException("Model is not loaded");
+        }
+        return llama.generate(modelPtr, params, false, false, embeddings);
+    }
+
 
     /**
      * Generates a chat response using the active llama.cpp context.
@@ -184,7 +260,7 @@ public class LlamaCppService {
      * @throws IllegalStateException if the context has not been initialized
      */
     public String generate(final ChatParams params) {
-        return generate(params, false);
+        return generate(params, false, null);
     }
 
     /**
@@ -210,7 +286,7 @@ public class LlamaCppService {
      * @return true if context is initialized
      */
     public boolean isContextInitialized() {
-        return (contextPtr == 0);
+        return contextPtr != 0;
     }
 
     /**
@@ -283,6 +359,198 @@ public class LlamaCppService {
      */
     public List<Integer> getGpuLayers() {
         return gpuLayers;
+    }
+
+    /**
+     * Sets the model slots used by specialized features.
+     *
+     * @param featureSlots feature model indexes
+     */
+    public void setFeatureSlots(final FeatureSlots featureSlots) {
+        this.featureSlots = featureSlots;
+    }
+
+    /**
+     * Gets the model slots used by specialized features.
+     *
+     * @return feature model indexes
+     */
+    public FeatureSlots getFeatureSlots() {
+        return featureSlots;
+    }
+
+    /**
+     * Sets the Parler TTS description template.
+     *
+     * @param ttsDescription description template containing an emotion token
+     */
+    public void setTtsDescription(final String ttsDescription) {
+        this.ttsDescription = ttsDescription;
+    }
+
+    /**
+     * Gets the Parler TTS description template.
+     *
+     * @return description template containing an emotion token
+     */
+    public String getTtsDescription() {
+        return ttsDescription;
+    }
+
+    /**
+     * Gets optional Parler sampling overrides.
+     *
+     * @return Parler sampling settings
+     */
+    public TtsSettings getTtsSettings() {
+        return ttsSettings;
+    }
+
+    /**
+     * Sets optional Parler sampling overrides.
+     *
+     * @param ttsSettings Parler sampling settings
+     */
+    public void setTtsSettings(final TtsSettings ttsSettings) {
+        this.ttsSettings = ttsSettings == null ? new TtsSettings() : ttsSettings;
+    }
+
+    /**
+     * Spring-bound model indexes for specialized application features.
+     */
+    public static class FeatureSlots {
+
+        /** Model index configured for the BERT encoder. */
+        private Integer bertEncoderSlot;
+
+        /** Model index configured for the T5 encoder. */
+        private Integer t5EncoderSlot;
+
+        /** Model index configured for text-to-speech generation. */
+        private Integer ttsModelSlot;
+
+        /**
+         * Gets the configured BERT encoder model index.
+         *
+         * @return BERT encoder model index
+         */
+        public Integer getBertEncoderSlot() {
+            return bertEncoderSlot;
+        }
+
+        /**
+         * Sets the BERT encoder model index.
+         *
+         * @param bertEncoderSlot BERT encoder model index
+         */
+        public void setBertEncoderSlot(final Integer bertEncoderSlot) {
+            this.bertEncoderSlot = bertEncoderSlot;
+        }
+
+        /**
+         * Gets the configured T5 encoder model index.
+         *
+         * @return T5 encoder model index
+         */
+        public Integer getT5EncoderSlot() {
+            return t5EncoderSlot;
+        }
+
+        /**
+         * Sets the T5 encoder model index.
+         *
+         * @param t5EncoderSlot T5 encoder model index
+         */
+        public void setT5EncoderSlot(final Integer t5EncoderSlot) {
+            this.t5EncoderSlot = t5EncoderSlot;
+        }
+
+        /**
+         * Gets the configured text-to-speech model index.
+         *
+         * @return text-to-speech model index
+         */
+        public Integer getTtsModelSlot() {
+            return ttsModelSlot;
+        }
+
+        /**
+         * Sets the text-to-speech model index.
+         *
+         * @param ttsModelSlot text-to-speech model index
+         */
+        public void setTtsModelSlot(final Integer ttsModelSlot) {
+            this.ttsModelSlot = ttsModelSlot;
+        }
+    }
+
+    /**
+     * Spring-bound optional sampler values used by Parler TTS.
+     */
+    public static class TtsSettings {
+
+        /** Context length override; {@code null} keeps the chat setting. */
+        private Integer contextLength;
+
+        /** Temperature override; {@code null} leaves the chat setting in place. */
+        private Float temperature;
+
+        /** Top-k override; {@code null} leaves the chat setting in place. */
+        private Integer topK;
+
+        /**
+         * Gets the Parler context-length override.
+         *
+         * @return configured context length, or {@code null}
+         */
+        public Integer getContextLength() {
+            return contextLength;
+        }
+
+        /**
+         * Sets the Parler context-length override.
+         *
+         * @param contextLength configured context length, or {@code null}
+         */
+        public void setContextLength(final Integer contextLength) {
+            this.contextLength = contextLength;
+        }
+
+        /**
+         * Gets the Parler temperature override.
+         *
+         * @return configured temperature, or {@code null}
+         */
+        public Float getTemperature() {
+            return temperature;
+        }
+
+        /**
+         * Sets the Parler temperature override.
+         *
+         * @param temperature configured temperature, or {@code null}
+         */
+        public void setTemperature(final Float temperature) {
+            this.temperature = temperature;
+        }
+
+        /**
+         * Gets the Parler top-k override.
+         *
+         * @return configured top-k value, or {@code null}
+         */
+        public Integer getTopK() {
+            return topK;
+        }
+
+        /**
+         * Sets the Parler top-k override.
+         *
+         * @param topK configured top-k value, or {@code null}
+         */
+        public void setTopK(final Integer topK) {
+            this.topK = topK;
+        }
     }
 
     /**

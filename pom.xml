@@ -172,6 +172,21 @@
                             <goal>run</goal>
                         </goals>
                     </execution>
+
+                    <execution>
+                        <id>native-unit-tests</id>
+                        <phase>process-test-classes</phase>
+                        <configuration>
+                            <target>
+                                <ant antfile="src/main/ant/native/build.xml" target="run-native-unit-tests">
+                                    <property name="project.basedir" value="${project.basedir}"/>
+                                </ant>
+                            </target>
+                        </configuration>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                    </execution>
                     
                     <execution>
                         <phase>clean</phase>

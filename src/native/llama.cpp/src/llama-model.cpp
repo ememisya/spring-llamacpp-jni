@@ -126,6 +126,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_qwen3tts(params);
         case LLM_ARCH_POCKETTTS:
             return new llama_model_pockettts(params);
+        case LLM_ARCH_PARLER_TTS:
+            return new llama_model_parler_tts(params);
         case LLM_ARCH_PHI2:
             return new llama_model_phi2(params);
         case LLM_ARCH_PHI3:
@@ -1394,6 +1396,55 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         return;
     }
 
+    if (ml.get_arch() == LLM_ARCH_PARLER_TTS) {
+        auto map_key = [&](const char * target_key, const char * source_key,
+                           const char * legacy_source_key, uint32_t default_val) {
+            if (gguf_find_key(ml.metadata, target_key) < 0) {
+                uint32_t val = default_val;
+                int kid = gguf_find_key(ml.metadata, source_key);
+                if (kid < 0 && legacy_source_key) {
+                    kid = gguf_find_key(ml.metadata, legacy_source_key);
+                }
+                if (kid >= 0) {
+                    val = gguf_get_val_u32(ml.metadata, kid);
+                }
+                gguf_set_val_u32(ml.metadata, target_key, val);
+            }
+        };
+
+        auto map_key_f32 = [&](const char * target_key, const char * source_key, float default_val) {
+            if (gguf_find_key(ml.metadata, target_key) < 0) {
+                float val = default_val;
+                int kid = gguf_find_key(ml.metadata, source_key);
+                if (kid >= 0) {
+                    val = gguf_get_val_f32(ml.metadata, kid);
+                }
+                gguf_set_val_f32(ml.metadata, target_key, val);
+            }
+        };
+
+        int kid = gguf_find_key(ml.metadata, "parler-tts.decoder.encode_length");
+        if (kid >= 0) {
+            int32_t val = (int32_t) gguf_get_val_u32(ml.metadata, kid);
+            gguf_set_val_i32(ml.metadata, "parler-tts.decoder.encode_length", val);
+        }
+
+        // Bridge Parler-specific decoder keys to standard expected keys
+        map_key("parler-tts.context_length", "ctx_length", "parler-tts.decoder.context_length", 4096);
+        map_key("parler-tts.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size", 1024);
+        map_key("parler-tts.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers", 24);
+        map_key("parler-tts.attention.head_count", "attn_heads", "parler-tts.decoder.attention.head_count", 16);
+
+        // Also map to general fallbacks if the base loader queries them directly
+        map_key("general.context_length", "ctx_length", "parler-tts.decoder.context_length", 4096);
+        map_key("general.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size", 1024);
+        map_key("general.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers", 24);
+
+        // Add float mapping for layer norm epsilon (defaulting to standard 1e-5 if missing)
+        map_key_f32("parler-tts.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", 1e-6f);
+        map_key_f32("general.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", 1e-6f);
+    }
+
     ml.get_key(LLM_KV_CONTEXT_LENGTH,          hparams.n_ctx_train);
     ml.get_key(LLM_KV_EMBEDDING_LENGTH,        hparams.n_embd);
     ml.get_key(LLM_KV_EMBEDDING_LENGTH_OUT,    hparams.n_embd_out_impl, false);
@@ -1729,6 +1780,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
         // generic pass: load optional per-tensor/per-expert ".scale" tensors (e.g. NVFP4 scale2)
         // this avoids having to add scale loading to every architecture
+        if (arch != LLM_ARCH_PARLER_TTS) {
+
         for (int i = 0; i < n_layer_all; ++i) {
             auto & layer = layers[i];
 
@@ -1878,6 +1931,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             if (!output_in_s) {
                 output_in_s = create_tensor(tn(LLM_TENSOR_OUTPUT, "input_scale"), {1}, TENSOR_NOT_REQUIRED);
             }
+        }
         }
     }
 
@@ -3575,6 +3629,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_NANBEIGE:
         case LLM_ARCH_POCKETTTS:
+        case LLM_ARCH_PARLER_TTS:
             return LLAMA_ROPE_TYPE_NORM;
         case LLM_ARCH_BAILINGMOE3:
             // VL files carry mrope sections; text-only files keep NORM rope
@@ -3802,6 +3857,7 @@ uint64_t llama_model_n_params(const llama_model * model) {
 
 bool llama_model_has_encoder(const llama_model * model) {
     switch (model->arch) {
+        case LLM_ARCH_BERT:
         case LLM_ARCH_T5:
         case LLM_ARCH_T5ENCODER:
         case LLM_ARCH_EAGLE3:
@@ -3812,6 +3868,7 @@ bool llama_model_has_encoder(const llama_model * model) {
 
 bool llama_model_has_decoder(const llama_model * model) {
     switch (model->arch) {
+        case LLM_ARCH_BERT:
         case LLM_ARCH_T5ENCODER: return false;
         default:                 return true;
     }

@@ -1,6 +1,25 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ChatMessages from '@/components/chat/ChatMessages.vue'
+import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
+
+class MockAudio {
+  paused = true
+  onplay: (() => void) | null = null
+  onpause: (() => void) | null = null
+  onended: (() => void) | null = null
+  onerror: (() => void) | null = null
+  play = vi.fn(async () => {
+    this.paused = false
+    this.onplay?.()
+  })
+  pause = vi.fn(() => {
+    this.paused = true
+    this.onpause?.()
+  })
+
+  constructor(readonly src: string) {}
+}
 
 describe('ChatMessages.vue', () => {
   beforeEach(() => {
@@ -9,6 +28,7 @@ describe('ChatMessages.vue', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('renders chat messages and typing indicator correctly', () => {
@@ -43,11 +63,83 @@ describe('ChatMessages.vue', () => {
     const deleteBtn = wrapper.find('.btn-chat')
     await deleteBtn.trigger('click')
 
+    expect(wrapper.find('.v-list-item.deleting').exists()).toBe(true)
     expect(wrapper.emitted('delete-message')).toBeFalsy()
 
     await vi.advanceTimersByTimeAsync(350)
 
     expect(wrapper.emitted('delete-message')).toBeTruthy()
     expect(wrapper.emitted('delete-message')?.[0]).toEqual([1])
+  })
+
+  it('shows the GoEmotion panel only while an assistant message is edited', () => {
+    const wrapper = mount(ChatMessages, {
+      props: {
+        typing: false,
+        messages: [
+          {
+            id: 3,
+            role: 'assistant',
+            content: 'Hello',
+            emotion: { joy: 82.3 },
+          },
+        ],
+        editing: [],
+      },
+    })
+
+    expect(wrapper.findComponent(GoEmotionClassifier).exists()).toBe(false)
+    wrapper.unmount()
+
+    const edited = mount(ChatMessages, {
+      props: {
+        typing: false,
+        messages: [
+          {
+            id: 3,
+            role: 'assistant',
+            content: 'Hello',
+            emotion: { joy: 82.3 },
+          },
+        ],
+        editing: [3],
+      },
+    })
+    expect(edited.findComponent(GoEmotionClassifier).exists()).toBe(true)
+  })
+
+  it('moves the audio button between play and pause states', async () => {
+    vi.stubGlobal(
+      'Audio',
+      class extends MockAudio {
+        constructor(src: string) {
+          super(src)
+        }
+      },
+    )
+    const wrapper = mount(ChatMessages, {
+      props: {
+        typing: false,
+        messages: [
+          {
+            id: 4,
+            role: 'assistant',
+            content: 'Hello',
+            audio: 'data:audio/wav;base64,AQI=',
+          },
+        ],
+        editing: [],
+      },
+    })
+    const audioButton = wrapper.find('button.audio-toggle')
+
+    expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
+    await audioButton.trigger('click')
+    await flushPromises()
+    expect(audioButton.attributes('aria-label')).toBe('Pause assistant audio')
+
+    await audioButton.trigger('click')
+    expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
+    wrapper.unmount()
   })
 })

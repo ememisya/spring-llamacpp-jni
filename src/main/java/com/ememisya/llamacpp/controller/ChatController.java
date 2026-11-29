@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.ChatMessageRole;
@@ -16,6 +17,7 @@ import com.ememisya.llamacpp.repository.ChatParamsLogRepository;
 import com.ememisya.llamacpp.repository.ChatParamsRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 import com.ememisya.llamacpp.repository.ChatMessageRepository;
 import org.springframework.web.bind.annotation.CrossOrigin;
@@ -26,7 +28,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.ememisya.llamacpp.model.ChatParamsLogIdentifierModel;
+import com.ememisya.llamacpp.model.ApplicationConfigModel;
+import com.ememisya.llamacpp.model.ClassifierRequest;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 
 /**
  * REST controller exposing endpoints for chat completions, logging, and
@@ -220,37 +225,124 @@ public class ChatController {
             return llama.generate(requestBody);
         } catch (final IllegalStateException e) {
             lastContextHash = null;
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Could not initialize context");
+            throw e;
         }
     }
 
     /**
-     * Generates an encoder classification result using llama.cpp via treating
-     * the current model as an encoder.
+     * Returns token embeddings, or generated text when decoding is requested.
      *
-     * @param requestBody the completions parameters including messages and
-     * model settings
-     * @return the generated assistant response
+     * @param requestBody request containing messages and context settings
+     * @param applyTemplate whether to apply the model's chat template
+     * @param withEmbeddings whether to include encoder embeddings with decoded text
+     * @param decode whether to generate text with the decoder after encoding
+     * @return JSON encoder result
      */
     @CrossOrigin
     @PostMapping("/encoder")
-    public String postEncoder(@RequestBody final ChatParams requestBody) {
-        try {
-            lastContextHash = null;
-            llama.freeContext();
-            llama.initializeContext(
-                    requestBody.getContextSize(),
-                    requestBody.getBatchSize(),
-                    requestBody.getuBatchSize()
-            );
-            return llama.generate(requestBody, true);
-        } catch (final IllegalStateException e) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Could not initialize context");
+    public String postEncoder(@RequestBody final ChatParams requestBody,
+            @RequestParam(required = false, defaultValue = "false") final boolean applyTemplate,
+            @RequestParam(required = false, defaultValue = "false") final boolean withEmbeddings,
+            @RequestParam(name = "decode", defaultValue = "false") final boolean decode) {
+        lastContextHash = null;
+        return llama.encode(requestBody, applyTemplate, withEmbeddings, decode);
+    }
+
+    /**
+     * Returns a JSON message for request errors while preserving their status.
+     *
+     * @param exception request failure raised by a controller endpoint
+     * @return error response containing the failure message
+     */
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, String>> handleResponseStatusException(
+            final ResponseStatusException exception) {
+        final String reason = exception.getReason();
+        final String message = reason == null || reason.isBlank()
+                ? exception.getStatusCode().toString() : reason;
+        return ResponseEntity.status(exception.getStatusCode())
+                .body(Map.of("message", message));
+    }
+
+    /**
+     * Returns a 400 response for invalid native or request arguments.
+     *
+     * @param exception invalid request or unsupported operation
+     * @return error response containing the exception message
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> handleIllegalArgumentException(
+            final IllegalArgumentException exception) {
+        return ResponseEntity.badRequest()
+                .body(Map.of("message", errorMessage(exception, "Invalid request")));
+    }
+
+    /**
+     * Returns a 500 response for native inference and runtime failures.
+     *
+     * @param exception native operation failure
+     * @return error response containing the exception message
+     */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, String>> handleIllegalStateException(
+            final IllegalStateException exception) {
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("message", errorMessage(exception, "Native operation failed")));
+    }
+
+    /**
+     * Extracts a useful message from an exception, falling back when it is blank.
+     *
+     * @param exception exception to inspect
+     * @param fallback message used when the exception has none
+     * @return nonblank error text
+     */
+    private static String errorMessage(final RuntimeException exception, final String fallback) {
+        final String message = exception.getMessage();
+        return message == null || message.isBlank() ? fallback : message;
+    }
+
+    /**
+     * Classifies encoder embeddings with a supported classifier.
+     *
+     * @param type classifier identifier, currently bert-go-emotion
+     * @param requestBody request containing token-by-dimension embeddings
+     * @return classifier scores as JSON
+     * @throws ResponseStatusException when the classifier type or embeddings
+     * are invalid
+     */
+    @CrossOrigin
+    @PostMapping("/classifier")
+    public String postClassifier(@RequestParam final String type,
+            @RequestBody final ClassifierRequest requestBody) {
+        if (!"bert-go-emotion".equals(type)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Unknown classifier type");
         }
+        if (requestBody == null || requestBody.getEmbeddings() == null
+                || requestBody.getEmbeddings().length == 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Embeddings are required");
+        }
+        final String result = llama.classifyEmbeddings(type, requestBody.getEmbeddings());
+        return result;
+    }
+
+    /**
+     * Generates Parler audio from the last user message and the supplied
+     * sampling and context parameters.
+     *
+     * @param requestBody request parameters containing the spoken text,
+     * sampling settings, and optional T5 embeddings
+     * @return generated audio as base64 encoded PCM
+     */
+    @CrossOrigin
+    @PostMapping({"/tts", "/tts-default"})
+    public String postTts(@RequestBody final ChatParams requestBody) {
+        requestBody.setContextSize(Math.max(1, Math.min(requestBody.getContextSize(), 4096)));
+        lastContextHash = null;
+        llama.freeContext();
+        return llama.generateTts(requestBody, requestBody.getEmbeddings());
     }
 
     /**
@@ -262,6 +354,7 @@ public class ChatController {
     @PostMapping("/reload-model")
     public void postReloadModel(
             @RequestParam(required = false) final int modelIndex) {
+        llama.freeContext();
         llama.freeModel();
         llama.loadModel(modelIndex, modelIndex);
         lastContextHash = null;
@@ -298,6 +391,28 @@ public class ChatController {
     }
 
     /**
+     * Returns feature slots and the TTS description template used by the frontend.
+     *
+     * @return configured encoder/TTS slots and the TTS description template
+     */
+    @CrossOrigin
+    @GetMapping("/application-config")
+    public ApplicationConfigModel getApplicationConfig() {
+        final LlamaCppService.FeatureSlots slots = llama.getFeatureSlots();
+        final LlamaCppService.TtsSettings ttsSettings = llama.getTtsSettings();
+        return new ApplicationConfigModel(
+                new ApplicationConfigModel.FeatureSlots(
+                        slots.getBertEncoderSlot(),
+                        slots.getT5EncoderSlot(),
+                        slots.getTtsModelSlot()),
+                llama.getTtsDescription(),
+                new ApplicationConfigModel.TtsSettings(
+                        ttsSettings.getContextLength(),
+                        ttsSettings.getTemperature(),
+                        ttsSettings.getTopK()));
+    }
+
+    /**
      * Returns the number of tokens in the current request body
      *
      * @param requestBody the completions parameters including messages and
@@ -318,9 +433,7 @@ public class ChatController {
             return llama.getTokenCount(requestBody);
         } catch (final IllegalStateException e) {
             lastContextHash = null;
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Context not initialized");
+            throw e;
         }
     }
 

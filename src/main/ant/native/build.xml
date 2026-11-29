@@ -103,4 +103,25 @@
         </copy>
 
     </target>
+
+    <target name="run-native-unit-tests" if="${compileJNI}">
+        <echo message="Running native JNI unit tests..." />
+        <exec dir="${project.basedir}/src/native"
+              executable="cmake" failonerror="true">
+            <arg value="--build" />
+            <arg value="../../target/native" />
+            <arg value="--target" />
+            <arg value="llama_jni_native_tests" />
+            <arg value="--config" />
+            <arg value="Release" />
+        </exec>
+        <exec dir="${project.basedir}"
+              executable="ctest" failonerror="true">
+            <arg value="--test-dir" />
+            <arg value="target/native" />
+            <arg value="--output-on-failure" />
+            <arg value="-R" />
+            <arg value="^llama_jni_native_tests$" />
+        </exec>
+    </target>
 </project>
