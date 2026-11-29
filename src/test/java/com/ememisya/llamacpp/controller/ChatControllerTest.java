@@ -14,6 +14,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -23,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -401,7 +405,7 @@ class ChatControllerTest {
     }
 
     /**
-     * Tests Parler TTS generation, context-size clamping, and embeddings.
+     * Tests Parler TTS generation, context-size clamping, batching, and embeddings.
      *
      * @throws Exception if perform operation fails
      */
@@ -410,6 +414,8 @@ class ChatControllerTest {
     void testTtsSuccess() throws Exception {
         ChatParams requestParams = new ChatParams();
         requestParams.setContextSize(8192);
+        requestParams.setBatchSize(256);
+        requestParams.setuBatchSize(64);
         requestParams.setEmbeddings(new float[][]{{0.25F, 0.75F}});
         when(llamaCppService.generateTts(
                 any(ChatParams.class), nullable(float[][].class)))
@@ -427,6 +433,8 @@ class ChatControllerTest {
         verify(llamaCppService).generateTts(
                 paramsCaptor.capture(), any(float[][].class));
         assertEquals(4096, paramsCaptor.getValue().getContextSize());
+        assertEquals(256, paramsCaptor.getValue().getBatchSize());
+        assertEquals(64, paramsCaptor.getValue().getuBatchSize());
         assertEquals(0.75F,
                 paramsCaptor.getValue().getEmbeddings()[0][1]);
     }
@@ -491,10 +499,17 @@ class ChatControllerTest {
         when(llamaCppService.getTtsDescription())
                 .thenReturn("Thomas speaks in a ${emotion} tone.");
         LlamaCppService.TtsSettings ttsSettings
-                = new LlamaCppService.TtsSettings();
+                = new Binder(new MapConfigurationPropertySource(Map.of(
+                        "llama.tts-settings.batch-size", 256,
+                        "llama.tts-settings.u-batch-size", 64)))
+                        .bind("llama.tts-settings", Bindable.of(LlamaCppService.TtsSettings.class))
+                        .get();
         ttsSettings.setContextLength(2048);
         ttsSettings.setTemperature(1.0f);
         ttsSettings.setTopK(50);
+        ttsSettings.setMaxTokens(768);
+        ttsSettings.setMinP(0.125f);
+        ttsSettings.setRngSeed(42);
         when(llamaCppService.getTtsSettings()).thenReturn(ttsSettings);
 
         mockMvc.perform(get("/v1/chat/application-config"))
@@ -505,8 +520,13 @@ class ChatControllerTest {
                 .andExpect(jsonPath("$.ttsDescription")
                         .value("Thomas speaks in a ${emotion} tone."))
                 .andExpect(jsonPath("$.ttsSettings.contextLength").value(2048))
+                .andExpect(jsonPath("$.ttsSettings.batchSize").value(256))
+                .andExpect(jsonPath("$.ttsSettings.uBatchSize").value(64))
                 .andExpect(jsonPath("$.ttsSettings.temperature").value(1.0))
-                .andExpect(jsonPath("$.ttsSettings.topK").value(50));
+                .andExpect(jsonPath("$.ttsSettings.topK").value(50))
+                .andExpect(jsonPath("$.ttsSettings.maxTokens").value(768))
+                .andExpect(jsonPath("$.ttsSettings.minP").value(0.125))
+                .andExpect(jsonPath("$.ttsSettings.rngSeed").value(42));
 
         verify(llamaCppService).getFeatureSlots();
         verify(llamaCppService).getTtsDescription();

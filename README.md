@@ -96,9 +96,12 @@ All three slots are optional. If `tts-description` is omitted, the backend's
 default description template is used. The frontend reads the current feature
 slots and description from `GET /v1/chat/application-config`.
 
-### Parler sampling settings
+Parler-TTS GGUF files are available from
+[mmwillet2/Parler_TTS_GGUF on Hugging Face](https://huggingface.co/mmwillet2/Parler_TTS_GGUF).
 
-Set optional Parler-only sampling overrides under `llama.tts-settings`:
+### Parler context and sampling settings
+
+Configure optional Parler overrides under `llama.tts-settings`.
 
 ```yaml
 llama:
@@ -106,15 +109,41 @@ llama:
     tts-model-slot: 3
   tts-settings:
     context-length: 4096
+    batch-size: 512
+    u-batch-size: 128
     temperature: 1.0
     top-k: 150
+    min-p: 0.05
+    rng-seed: 42
+    max-tokens: 0
 ```
 
-When configured, `context-length`, `temperature`, and `top-k` override the
-corresponding chat settings on `/tts` requests only. Any omitted setting keeps
-the current chat value. The TTS endpoint currently caps context length at
-4096 tokens. These values are included in `GET /v1/chat/application-config` so
-the frontend can apply them when it sends audio generation requests.
+These settings override request values field by field on the TTS endpoint,
+including browser-generated Parler audio. Omitted fields keep the values
+supplied with the request. The TTS endpoint caps context length at 4096 tokens.
+Uncomment either batch setting to override that field.
+
+- `batch-size` (`n_batch`) limits how many spoken-text tokens Parler submits
+  per prompt-processing call. llama.cpp caps it at the effective context size.
+- `u-batch-size` (`n_ubatch`) limits how many of those tokens llama.cpp
+  processes together and affects the size of its reserved compute buffers.
+  llama.cpp caps it at the effective batch size. Both settings take positive
+  integers.
+- `temperature` controls how strongly the sampler favors higher-scoring tokens.
+- `top-k` keeps up to that many candidates per audio codebook. A value at or
+  above the candidate count leaves all eligible candidates in the pool.
+- `min-p` filters candidates whose probability is below the specified fraction
+  of the most likely candidate's probability.
+- `rng-seed` sets the random seed for audio token sampling.
+
+After prompt processing, Parler advances one autoregressive step at a time,
+with one token per codebook packed into each step. The DAC converts the
+resulting aligned frames to PCM in a separate graph.
+
+Set `max-tokens` to a positive number to cap audio decoder steps, or use
+`0` to select the Parler GGUF’s generation limit. Both are bounded by the
+context space available after the spoken text. Direct API callers can
+request the model limit by sending `maxTokens: 0` to the TTS endpoint.
 
 ### Testing
 

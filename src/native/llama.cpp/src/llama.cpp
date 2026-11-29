@@ -400,7 +400,10 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
                 }
 
                 if (gguf_find_key(ml.metadata, "parler-tts.vocab_size") < 0) {
-                    gguf_set_val_u32(ml.metadata, "parler-tts.vocab_size", 32128);
+                    const auto name = LLM_TN(LLM_ARCH_PARLER_TTS)(LLM_TENSOR_DEC_EMBED_PROMPTS);
+                    if (const auto * prompts = ml.get_tensor_meta(name.str().c_str())) {
+                        gguf_set_val_u32(ml.metadata, "parler-tts.vocab_size", prompts->ne[1]);
+                    }
                 }
             }
             model->load_vocab(ml);

@@ -1397,18 +1397,16 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     }
 
     if (ml.get_arch() == LLM_ARCH_PARLER_TTS) {
-        auto map_key = [&](const char * target_key, const char * source_key,
-                           const char * legacy_source_key, uint32_t default_val) {
-            if (gguf_find_key(ml.metadata, target_key) < 0) {
-                uint32_t val = default_val;
-                int kid = gguf_find_key(ml.metadata, source_key);
-                if (kid < 0 && legacy_source_key) {
-                    kid = gguf_find_key(ml.metadata, legacy_source_key);
-                }
-                if (kid >= 0) {
-                    val = gguf_get_val_u32(ml.metadata, kid);
-                }
-                gguf_set_val_u32(ml.metadata, target_key, val);
+        auto map_key = [&](const char * target_key, const char * legacy_key, const char * decoder_key) {
+            if (gguf_find_key(ml.metadata, target_key) >= 0) {
+                return;
+            }
+            int64_t kid = gguf_find_key(ml.metadata, decoder_key);
+            if (kid < 0) {
+                kid = gguf_find_key(ml.metadata, legacy_key);
+            }
+            if (kid >= 0) {
+                gguf_set_val_u32(ml.metadata, target_key, gguf_get_val_u32(ml.metadata, kid));
             }
         };
 
@@ -1430,19 +1428,20 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         }
 
         // Bridge Parler-specific decoder keys to standard expected keys
-        map_key("parler-tts.context_length", "ctx_length", "parler-tts.decoder.context_length", 4096);
-        map_key("parler-tts.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size", 1024);
-        map_key("parler-tts.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers", 24);
-        map_key("parler-tts.attention.head_count", "attn_heads", "parler-tts.decoder.attention.head_count", 16);
+        map_key("parler-tts.context_length", "ctx_length", "parler-tts.decoder.context_length");
+        map_key("parler-tts.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size");
+        map_key("parler-tts.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers");
+        map_key("parler-tts.attention.head_count", "attn_heads", "parler-tts.decoder.attention.head_count");
 
         // Also map to general fallbacks if the base loader queries them directly
-        map_key("general.context_length", "ctx_length", "parler-tts.decoder.context_length", 4096);
-        map_key("general.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size", 1024);
-        map_key("general.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers", 24);
+        map_key("general.context_length", "ctx_length", "parler-tts.decoder.context_length");
+        map_key("general.embedding_length", "hidden_size", "parler-tts.decoder.hidden_size");
+        map_key("general.block_count", "num_hidden_layers", "parler-tts.decoder.num_hidden_layers");
 
-        // Add float mapping for layer norm epsilon (defaulting to standard 1e-5 if missing)
-        map_key_f32("parler-tts.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", 1e-6f);
-        map_key_f32("general.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", 1e-6f);
+        // Older Parler exports omit the decoder's layer norm epsilon.
+        constexpr float parler_layer_norm_epsilon = 1e-6f;
+        map_key_f32("parler-tts.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", parler_layer_norm_epsilon);
+        map_key_f32("general.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", parler_layer_norm_epsilon);
     }
 
     ml.get_key(LLM_KV_CONTEXT_LENGTH,          hparams.n_ctx_train);

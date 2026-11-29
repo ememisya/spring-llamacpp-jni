@@ -5,13 +5,12 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace {
-
-constexpr int32_t kParlerTtsCodebooks = 9;
 
 struct ExternalCrossEmbeddings {
     std::vector<float> data;
@@ -65,15 +64,14 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         GGML_ASSERT(ubatch != nullptr && ubatch->token == nullptr && ubatch->embd != nullptr);
-        GGML_ASSERT(n_embd >= kParlerTtsCodebooks);
-        GGML_ASSERT(tokens->ne[0] == kParlerTtsCodebooks);
+        const int64_t n_codebooks = tokens->ne[0];
+        GGML_ASSERT(n_embd >= n_codebooks);
         GGML_ASSERT(tokens->ne[1] == ubatch->n_tokens);
 
-        std::vector<int32_t> packed(static_cast<size_t>(ubatch->n_tokens) * kParlerTtsCodebooks);
+        std::vector<int32_t> packed(ggml_nelements(tokens));
         for (uint32_t t = 0; t < ubatch->n_tokens; ++t) {
-            for (int32_t cb = 0; cb < kParlerTtsCodebooks; ++cb) {
-                packed[static_cast<size_t>(t) * kParlerTtsCodebooks + cb] =
-                    static_cast<int32_t>(ubatch->embd[static_cast<size_t>(t) * n_embd + cb]);
+            for (int64_t cb = 0; cb < n_codebooks; ++cb) {
+                packed[t * n_codebooks + cb] = static_cast<int32_t>(ubatch->embd[t * n_embd + cb]);
             }
         }
         ggml_backend_tensor_set(tokens, packed.data(), 0, ggml_nbytes(tokens));
@@ -163,78 +161,139 @@ void llama_model_parler_tts::load_arch_hparams(llama_model_loader & ml) {
 void llama_model_parler_tts::load_arch_tensors(llama_model_loader & ml) {
     LLAMA_LOAD_LOCALS;
 
-    const int n_codebooks = 9;
-    const int n_decoder_blocks = 4;
-    const int n_residual_units = 3;
-    const uint32_t ffn_dim = hparams.n_ff(0) > 0 ? hparams.n_ff(0) : 4096;
+    auto read_key = [&ml](const std::string & key, const std::string & legacy, uint32_t & value) {
+        return ml.get_key(key, value, false) || ml.get_key(legacy, value, false);
+    };
+    auto tensor_meta = [&ml](const LLM_TN_IMPL & name) {
+        return ml.require_tensor_meta(name.str());
+    };
+    auto has_tensor = [&ml](const LLM_TN_IMPL & name) {
+        return ml.get_tensor_meta(name.str().c_str()) != nullptr;
+    };
+
+    const auto first_head = tn(LLM_TENSOR_DEC_LM_HEADS, "head", 0);
+    const auto first_codebook = tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_CODEBOOK, "weight", 0);
+    const int64_t head_width = tensor_meta(first_head)->ne[1];
+    const int64_t audio_width = tensor_meta(first_codebook)->ne[1];
+    int n_codebooks = 0;
+    while (has_tensor(tn(LLM_TENSOR_DEC_LM_HEADS, "head", n_codebooks))) {
+        ++n_codebooks;
+    }
+
+    uint32_t declared_heads = n_codebooks;
+    uint32_t declared_head_width = head_width;
+    uint32_t declared_audio_width = audio_width;
+    read_key("parler-tts.decoder.output_heads", "output_heads", declared_heads);
+    read_key("parler-tts.decoder.out_vocab_size", "out_vocab_size", declared_head_width);
+    read_key("parler-tts.decoder.audio_vocab_size", "audio_vocab_size", declared_audio_width);
+    if (n_codebooks > n_embd || head_width > vocab.n_tokens() / n_codebooks ||
+            audio_width > head_width || declared_heads != uint32_t(n_codebooks) ||
+            declared_head_width != head_width || declared_audio_width != audio_width) {
+        throw std::runtime_error("invalid Parler codebook count or vocabulary sizes");
+    }
+    head_vocab_size = head_width;
+    audio_vocab_size = audio_width;
+    if (!read_key("audio.bos_token_id", "parler-tts.decoder_start_token_id", audio_bos) ||
+            !read_key("audio.eos_token_id", "tokenizer.ggml.padding_token_id", audio_eos) ||
+            audio_bos >= head_width || audio_eos >= head_width) {
+        throw std::runtime_error("missing or invalid Parler audio BOS/EOS token");
+    }
+    max_generation = hparams.n_ctx_train;
+    read_key("parler-tts.decoder.max_generation", "max_generation", max_generation);
+
+    const auto initial_w = tn(LLM_TENSOR_AUDIO_ENCODER_INITIAL, "weight");
+    const auto * initial_meta = tensor_meta(initial_w);
+    const int64_t latent_channels = initial_meta->ne[1];
+    int64_t channels = initial_meta->ne[2];
+    audio_encoder_initial_w = create_tensor(initial_w, {initial_meta->ne[0], latent_channels, channels}, false);
+    audio_encoder_initial_b = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_INITIAL, "bias"), {channels}, false);
+
+    for (int b = 1; has_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "weight", b)); ++b) {
+        const auto weight = tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "weight", b);
+        const auto * meta = tensor_meta(weight);
+        const int64_t out_channels = meta->ne[1];
+        const std::string suffix = std::to_string(b - 1);
+        dac_block block{};
+        const std::string stride_key = "dac_layer_stride_" + suffix;
+        const std::string padding_key = "dac_layer_padding_" + suffix;
+        if (!read_key("dac." + stride_key, stride_key, block.stride) ||
+                !read_key("dac." + padding_key, padding_key, block.padding) ||
+                block.stride == 0 || meta->ne[0] != block.stride + 2LL * block.padding ||
+                block.stride > uint32_t(INT32_MAX / dac_hop_length)) {
+            throw std::runtime_error("invalid Parler DAC stride or padding for block " + suffix);
+        }
+        dac_hop_length *= block.stride;
+        block.weight = create_tensor(weight, {meta->ne[0], out_channels, channels}, false);
+        block.alpha = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "alpha", b), {1, channels, 1}, false);
+        block.bias = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "bias", b), {out_channels}, false);
+        channels = out_channels;
+
+        for (int r = 0; has_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "weight", b, r)); ++r) {
+            const auto init_w = tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "weight", b, r);
+            const auto final_w = tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL, "weight", b, r);
+            block.residuals.push_back({
+                create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "alpha", b, r), {1, channels, 1}, false),
+                create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "bias", b, r), {channels}, false),
+                create_tensor(init_w, {tensor_meta(init_w)->ne[0], channels, channels}, false),
+                create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL, "alpha", b, r), {1, channels, 1}, false),
+                create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL, "bias", b, r), {channels}, false),
+                create_tensor(final_w, {tensor_meta(final_w)->ne[0], channels, channels}, false),
+            });
+        }
+        dac_blocks.push_back(std::move(block));
+    }
+    uint32_t declared_hop = dac_hop_length;
+    read_key("dac.up_scaling_factor", "up_scaling_factor", declared_hop);
+    if (declared_hop != uint32_t(dac_hop_length)) {
+        throw std::runtime_error("Parler DAC upscaling factor disagrees with block strides");
+    }
+
+    const auto final_w = tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "weight");
+    audio_encoder_final_alpha = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "alpha"), {1, channels, 1}, false);
+    audio_encoder_final_b = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "bias"), {1}, false);
+    audio_encoder_final_w = create_tensor(final_w, {tensor_meta(final_w)->ne[0], channels, 1}, false);
+
+    const int skip_optional = TENSOR_NOT_REQUIRED | TENSOR_SKIP;
+    for (int i = 0; i < n_codebooks; ++i) {
+        const auto weights = tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_CODEBOOK, "weight", i);
+        const int64_t code_dim = tensor_meta(weights)->ne[0];
+        const auto embedding = tn(LLM_TENSOR_DEC_EMBED_TOKENS, "weight", i);
+        const int64_t embedding_rows = tensor_meta(embedding)->ne[1];
+        if (embedding_rows < head_width) {
+            throw std::runtime_error("Parler codebook embedding has fewer rows than its output head");
+        }
+        create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_IN_PROJ, "weight", i), {1, latent_channels, code_dim}, skip_optional);
+        create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_IN_PROJ, "bias", i), {code_dim}, skip_optional);
+        codebooks.push_back({
+            create_tensor(weights, {code_dim, audio_width}, false),
+            create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_OUT_PROJ, "weight", i), {1, code_dim, latent_channels}, false),
+            create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_OUT_PROJ, "bias", i), {latent_channels}, false),
+            create_tensor(embedding, {n_embd, embedding_rows}, false),
+            create_tensor(tn(LLM_TENSOR_DEC_LM_HEADS, "head", i), {n_embd, head_width}, false),
+        });
+    }
+
+    const auto text = tn(LLM_TENSOR_DEC_TEXT_ENCODING);
+    const auto * text_meta = tensor_meta(text);
+    const int64_t cross_width = text_meta->ne[0];
+    text_encoding = create_tensor(text, {cross_width, text_meta->ne[1]}, false);
+
+    positional_embed = create_tensor(tn(LLM_TENSOR_DEC_POSITIONAL_EMBED), {n_embd, hparams.n_ctx_train}, false);
+    create_tensor(tn(LLM_TENSOR_DEC_EMBED_POSITIONS, "weights"), {n_embd, hparams.n_ctx_train}, false);
+
+    const auto prompts = tn(LLM_TENSOR_DEC_EMBED_PROMPTS);
+    const int64_t prompt_rows = tensor_meta(prompts)->ne[1];
+    if (prompt_rows < vocab.n_tokens()) {
+        throw std::runtime_error("Parler prompt embeddings cannot cover the tokenizer vocabulary");
+    }
+    tok_embd      = create_tensor(prompts, {n_embd, prompt_rows}, false);
+    output_norm   = create_tensor(tn(LLM_TENSOR_DEC_LAYER_NORM, "weight"), {n_embd}, false);
+    output_norm_b = create_tensor(tn(LLM_TENSOR_DEC_LAYER_NORM, "bias"), {n_embd}, false);
 
     wq_cross.resize(n_layer);
     wk_cross.resize(n_layer);
     wv_cross.resize(n_layer);
     wo_cross.resize(n_layer);
-
-    // Use the tensor's GGUF shape: Parler variants use different text encoding lengths.
-    const auto text_encoding_name = tn(LLM_TENSOR_DEC_TEXT_ENCODING).str();
-    const auto * text_encoding_meta = ml.require_tensor_meta(text_encoding_name);
-    text_encoding = create_tensor(
-            tn(LLM_TENSOR_DEC_TEXT_ENCODING), {n_embd, text_encoding_meta->ne[1]}, true);
-
-    audio_encoder_initial_w = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_INITIAL, "weight"), {7, 1024, 1536}, false);
-    audio_encoder_initial_b = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_INITIAL, "bias"),   {1536},       false);
-
-
-    const int64_t kernel_dims[4] = {16, 16, 8, 4};
-
-    for (int b = 1; b <= n_decoder_blocks; ++b) {
-        const int idx = b - 1;
-        const int64_t res_dim    = 1536 >> b;
-        const int64_t alpha_dim  = 3072 >> b;
-        const int64_t kernel_dim = kernel_dims[idx];
-
-        for (int r = 0; r < n_residual_units; ++r) {
-            res_init_alpha[idx][r] = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "alpha",  b, r), {1, res_dim, 1},       false);
-            res_init_b[idx][r]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "bias",   b, r), {res_dim},             false);
-            res_init_w[idx][r]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_INITIAL, "weight", b, r), {7, res_dim, res_dim}, false);
-
-            res_final_alpha[idx][r] = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL,   "alpha",  b, r), {1, res_dim, 1},       false);
-            res_final_b[idx][r]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL,   "bias",   b, r), {res_dim},             false);
-            res_final_w[idx][r]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL,   "weight", b, r), {1, res_dim, res_dim}, false);
-        }
-
-        dec_block_alpha[idx] = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "alpha",  b), {1, alpha_dim, 1},                false);
-        dec_block_b[idx]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "bias",   b), {res_dim},                        false);
-        dec_block_w[idx]     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL, "weight", b), {kernel_dim, res_dim, alpha_dim}, false);
-    }
-
-    audio_encoder_final_alpha = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "alpha"),  {1, 96, 1}, false);
-    audio_encoder_final_b     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "bias"),   {1},        false);
-    audio_encoder_final_w     = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_FINAL, "weight"), {7, 96, 1}, false);
-
-    // DAC encoder projections are present in some GGUFs but unused for decoding.
-    const int skip_optional = TENSOR_NOT_REQUIRED | TENSOR_SKIP;
-    for (int i = 0; i < n_codebooks; ++i) {
-        create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_IN_PROJ, "weight", i), {1, 1024, 8}, skip_optional);
-        create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_IN_PROJ, "bias",   i), {8},            skip_optional);
-        quantizer_cb_w[i]   = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_CODEBOOK, "weight", i), {8, 1024},    false);
-        quantizer_proj_w[i] = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_OUT_PROJ, "weight", i), {1, 8, 1024}, false);
-        quantizer_proj_b[i] = create_tensor(tn(LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_OUT_PROJ, "bias",   i), {1024},       false);
-    }
-
-    for (int i = 0; i < n_codebooks; ++i) {
-        embed_tokens[i] = create_tensor(tn(LLM_TENSOR_DEC_EMBED_TOKENS, "weight", i), {n_embd, 1089}, false);
-    }
-
-    positional_embed = create_tensor(tn(LLM_TENSOR_DEC_POSITIONAL_EMBED), {n_embd, hparams.n_ctx_train}, false);
-    create_tensor(tn(LLM_TENSOR_DEC_EMBED_POSITIONS, "weights"), {n_embd, hparams.n_ctx_train}, false);
-
-    tok_embd      = create_tensor(tn(LLM_TENSOR_DEC_EMBED_PROMPTS),               {n_embd, 32128}, false);
-    output_norm   = create_tensor(tn(LLM_TENSOR_DEC_LAYER_NORM, "weight"),        {n_embd},        false);
-    output_norm_b = create_tensor(tn(LLM_TENSOR_DEC_LAYER_NORM, "bias"),          {n_embd},        false);
-
-    for (int i = 0; i < n_codebooks; ++i) {
-        lm_heads[i] = create_tensor(tn(LLM_TENSOR_DEC_LM_HEADS, "head", i), {n_embd, 1088}, false);
-    }
-
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
 
@@ -247,8 +306,8 @@ void llama_model_parler_tts::load_arch_tensors(llama_model_loader & ml) {
         layer.wo = create_tensor(tn(LLM_TENSOR_DEC_SELF_ATTN_OUT, "weight", i), {n_embd, n_embd},     false);
 
         wq_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_Q,   "weight", i), {n_embd, n_embd}, false);
-        wk_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_K,   "weight", i), {n_embd, n_embd}, false);
-        wv_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_V,   "weight", i), {n_embd, n_embd}, false);
+        wk_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_K,   "weight", i), {cross_width, n_embd_gqa}, false);
+        wv_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_V,   "weight", i), {cross_width, n_embd_gqa}, false);
         wo_cross[i] = create_tensor(tn(LLM_TENSOR_DEC_ENCODER_ATTN_OUT, "weight", i), {n_embd, n_embd}, false);
 
         layer.attn_norm_cross = create_tensor(
@@ -259,11 +318,12 @@ void llama_model_parler_tts::load_arch_tensors(llama_model_loader & ml) {
         layer.ffn_norm   = create_tensor(tn(LLM_TENSOR_DEC_FINAL_LAYER_NORM, "weight", i), {n_embd}, false);
         layer.ffn_norm_b = create_tensor(tn(LLM_TENSOR_DEC_FINAL_LAYER_NORM, "bias",   i), {n_embd}, false);
 
-        layer.ffn_up   = create_tensor(tn(LLM_TENSOR_DEC_FC1, "weight", i), {n_embd, ffn_dim}, false);
+        // FC1 gives the intermediate width, which can vary across Parler models.
+        const auto fc1 = tn(LLM_TENSOR_DEC_FC1, "weight", i);
+        const int64_t ffn_dim = ml.require_tensor_meta(fc1.str())->ne[1];
+        layer.ffn_up   = create_tensor(fc1, {n_embd, ffn_dim}, false);
         layer.ffn_down = create_tensor(tn(LLM_TENSOR_DEC_FC2, "weight", i), {ffn_dim, n_embd}, false);
     }
-
-    GGML_UNUSED(ml);
 }
 
 // Instantiates the Parler-TTS decoder graph for the current batch parameters.
@@ -317,7 +377,7 @@ llama_model_parler_tts::graph::graph(const llama_model & model_base, const llm_g
     const auto & model = static_cast<const llama_model_parler_tts &>(model_base);
 
     const int64_t n_embd_head = hparams.n_embd_head_v();
-    const int n_codebooks = 9;
+    const int64_t n_codebooks = model.codebooks.size();
     const int64_t n_tokens_out = ubatch.n_tokens;
 
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -338,7 +398,7 @@ llama_model_parler_tts::graph::graph(const llama_model & model_base, const llm_g
             ggml_tensor * tok_view = ggml_view_2d(
                 ctx0, audio_tokens, 1, n_tokens_out,
                 audio_tokens->nb[1], i * sizeof(int32_t));
-            ggml_tensor * emb_i = ggml_get_rows(ctx0, model.embed_tokens[i], tok_view);
+            ggml_tensor * emb_i = ggml_get_rows(ctx0, model.codebooks[i].embedding, tok_view);
             inpL = (i == 0) ? emb_i : ggml_add(ctx0, inpL, emb_i);
         }
     }
@@ -353,9 +413,8 @@ llama_model_parler_tts::graph::graph(const llama_model & model_base, const llm_g
     std::vector<float> ext_cross_data;
     int32_t ext_n_enc = 0;
     int32_t ext_embd_dim = 0;
-    const bool has_ext_cross = try_get_external_cross(nullptr, ext_cross_data, ext_n_enc, ext_embd_dim);
-    if (has_ext_cross) {
-    }
+    const bool has_ext_cross = try_get_external_cross(nullptr, ext_cross_data, ext_n_enc, ext_embd_dim) &&
+        ext_embd_dim == model.wk_cross.front()->ne[0];
     const bool use_default_cross = !has_ext_cross && model.text_encoding != nullptr;
 
     auto * inp_cross = (has_ext_cross || use_default_cross) ? nullptr : build_attn_inp_cross();
@@ -463,14 +522,12 @@ llama_model_parler_tts::graph::graph(const llama_model & model_base, const llm_g
 
     ggml_tensor * logits_out = nullptr;
     for (int i = 0; i < n_codebooks; ++i) {
-        ggml_tensor * head_logit = build_lora_mm(model.lm_heads[i], cur);
+        ggml_tensor * head_logit = build_lora_mm(model.codebooks[i].head, cur);
         logits_out = (i == 0) ? head_logit : ggml_concat(ctx0, logits_out, head_logit, 0);
     }
 
-    // llama_context copies one tokenizer-sized logits row per output token. Parler
-    // has nine 1088-wide heads; place them contiguously at the start of that row
-    // and pad the remainder so the generic logits copy stays within bounds.
-    const int64_t output_vocab_size = model.tok_embd->ne[1];
+    // The context copies one tokenizer-sized logits row per output token.
+    const int64_t output_vocab_size = model.vocab.n_tokens();
     GGML_ASSERT(logits_out->ne[1] == n_outputs);
     GGML_ASSERT(output_vocab_size >= logits_out->ne[0]);
     if (output_vocab_size > logits_out->ne[0]) {

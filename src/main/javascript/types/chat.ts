@@ -82,8 +82,13 @@ export interface ApplicationConfig {
   ttsDescription?: string | null
   ttsSettings?: {
     contextLength?: number | null
+    batchSize?: number | null
+    uBatchSize?: number | null
     temperature?: number | null
     topK?: number | null
+    maxTokens?: number | null
+    minP?: number | null
+    rngSeed?: number | null
   } | null
 }
 

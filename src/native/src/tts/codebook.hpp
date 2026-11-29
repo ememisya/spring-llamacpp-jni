@@ -52,8 +52,8 @@ int32_t sample_head(const float* logits, int32_t vocab_size, int32_t audio_vocab
  * @param steps decoder steps including initial codebook delays
  * @return aligned codebook frames
  */
-std::vector<std::array<int32_t, kParlerNumCodebooks>> align_delayed_steps(
-    const std::vector<std::array<int32_t, kParlerNumCodebooks>>& steps);
+std::vector<std::vector<int32_t>> align_delayed_steps(
+    const std::vector<std::vector<int32_t>>& steps);
 
 /**
  * Removes the first invalid frame and all trailing frames.
@@ -62,7 +62,7 @@ std::vector<std::array<int32_t, kParlerNumCodebooks>> align_delayed_steps(
  * @param audio_vocab_size exclusive upper bound for audio token IDs
  */
 void trim_invalid_frames(
-    std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
+    std::vector<std::vector<int32_t>>& frames,
     int32_t audio_vocab_size);
 
 /**
@@ -70,11 +70,12 @@ void trim_invalid_frames(
  *
  * @param frames aligned audio frames
  * @param codes destination flat sequence, cleared when input is invalid
+ * @param audio_vocab_size exclusive upper bound for audio token IDs
  * @return true when all frames contain valid audio tokens
  */
 bool flatten_valid_frames(
-    const std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
-    std::vector<int32_t>& codes);
+    const std::vector<std::vector<int32_t>>& frames,
+    std::vector<int32_t>& codes, int32_t audio_vocab_size);
 
 } // namespace parler_codebook
 

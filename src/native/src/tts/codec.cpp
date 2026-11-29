@@ -99,11 +99,10 @@ extern "C" int32_t parler_tts_decode_dac(
         return 0;
     }
     const auto* model = static_cast<const llama_model_parler_tts*>(base_model);
-    if (!model->audio_encoder_initial_w || !model->audio_encoder_final_w) return 0;
+    if (size_t(n_codebooks) != model->codebooks.size() ||
+        !model->audio_encoder_initial_w || !model->audio_encoder_final_w) return 0;
 
-    // The decoder kernels [16, 16, 8, 4] use strides [8, 8, 4, 2].
-    constexpr int64_t hop_len = 512;
-    const int64_t n_samples = static_cast<int64_t>(n_frames) * hop_len;
+    const int64_t n_samples = static_cast<int64_t>(n_frames) * model->dac_hop_length;
     if (n_samples > max_pcm_samples) return 0;
 
     ggml_backend_t cpu_backend = ggml_backend_cpu_init();
@@ -149,12 +148,11 @@ extern "C" int32_t parler_tts_decode_dac(
     ggml_set_input(one_t);
 
     ggml_tensor* lat = nullptr;
-    const int codebook_count = std::min<int>(n_codebooks, 9);
-    for (int cb = 0; cb < codebook_count; ++cb) {
-        ggml_tensor* codebook_weights = model->quantizer_cb_w[cb];
-        ggml_tensor* projection_weights = model->quantizer_proj_w[cb];
-        ggml_tensor* projection_bias = model->quantizer_proj_b[cb];
-        if (!codebook_weights || !projection_weights) continue;
+    for (int cb = 0; cb < n_codebooks; ++cb) {
+        const auto& book = model->codebooks[cb];
+        ggml_tensor* codebook_weights = book.weights;
+        ggml_tensor* projection_weights = book.projection;
+        ggml_tensor* projection_bias = book.bias;
 
         ggml_tensor* row_indices = ggml_view_1d(
             ctx0, t_codes, n_frames, cb * t_codes->nb[1]);
@@ -177,52 +175,47 @@ extern "C" int32_t parler_tts_decode_dac(
         return 0;
     }
 
+    const auto same_padding = [](const ggml_tensor* kernel, int32_t dilation) {
+        return static_cast<int32_t>((kernel->ne[0] - 1) * dilation / 2);
+    };
     ggml_tensor* hidden = build_conv1d_ncl(
-        ctx0, lat, model->audio_encoder_initial_w,
-        model->audio_encoder_initial_b, 1, 3, 1);
-    constexpr int64_t strides[4] = {8, 8, 4, 2};
-    constexpr int32_t residual_dilations[3] = {1, 3, 9};
-    for (int block = 1; block <= 4; ++block) {
-        const int index = block - 1;
-        const int64_t stride = strides[index];
-        hidden = build_snake1d(ctx0, hidden, model->dec_block_alpha[index], one_t);
+        ctx0, lat, model->audio_encoder_initial_w, model->audio_encoder_initial_b,
+        1, same_padding(model->audio_encoder_initial_w, 1), 1);
+    for (const auto& block : model->dac_blocks) {
+        hidden = build_snake1d(ctx0, hidden, block.alpha, one_t);
 
         ggml_tensor* hidden_3d = ggml_reshape_3d(
             ctx0, hidden, hidden->ne[0], hidden->ne[1], 1);
-        ggml_tensor* kernel = model->dec_block_w[index];
         ggml_tensor* upsampled = ggml_conv_transpose_1d(
-            ctx0, kernel, hidden_3d, static_cast<int>(stride), 0, 1);
-        const int64_t target_len = hidden_3d->ne[0] * stride;
-        const int64_t crop_left = (upsampled->ne[0] - target_len) / 2;
+            ctx0, block.weight, hidden_3d, block.stride, 0, 1);
+        const int64_t target_len = hidden_3d->ne[0] * block.stride;
         hidden = ggml_view_2d(ctx0, upsampled, target_len, upsampled->ne[1],
-            upsampled->nb[1], crop_left * upsampled->nb[0]);
-        if (model->dec_block_b[index]) {
-            ggml_tensor* bias = ggml_reshape_2d(
-                ctx0, model->dec_block_b[index], 1, model->dec_block_b[index]->ne[0]);
-            hidden = ggml_add(ctx0, hidden, bias);
-        }
+            upsampled->nb[1], block.padding * upsampled->nb[0]);
+        ggml_tensor* bias = ggml_reshape_2d(ctx0, block.bias, 1, block.bias->ne[0]);
+        hidden = ggml_add(ctx0, hidden, bias);
 
-        for (int residual = 0; residual < 3; ++residual) {
-            const int32_t dilation = residual_dilations[residual];
+        // DAC triples the dilation for successive residual units.
+        constexpr int32_t dilation_multiplier = 3;
+        int32_t dilation = 1;
+        for (const auto& residual : block.residuals) {
             ggml_tensor* residual_input = hidden;
-            hidden = build_snake1d(
-                ctx0, hidden, model->res_init_alpha[index][residual], one_t);
+            hidden = build_snake1d(ctx0, hidden, residual.init_alpha, one_t);
             hidden = build_conv1d_ncl(
-                ctx0, hidden, model->res_init_w[index][residual],
-                model->res_init_b[index][residual], 1, 3 * dilation, dilation);
-            hidden = build_snake1d(
-                ctx0, hidden, model->res_final_alpha[index][residual], one_t);
+                ctx0, hidden, residual.init_w, residual.init_b,
+                1, same_padding(residual.init_w, dilation), dilation);
+            hidden = build_snake1d(ctx0, hidden, residual.final_alpha, one_t);
             hidden = build_conv1d_ncl(
-                ctx0, hidden, model->res_final_w[index][residual],
-                model->res_final_b[index][residual], 1, 0, 1);
+                ctx0, hidden, residual.final_w, residual.final_b,
+                1, same_padding(residual.final_w, 1), 1);
             hidden = ggml_add(ctx0, residual_input, hidden);
+            dilation *= dilation_multiplier;
         }
     }
 
     hidden = build_snake1d(ctx0, hidden, model->audio_encoder_final_alpha, one_t);
     ggml_tensor* output = build_conv1d_ncl(
-        ctx0, hidden, model->audio_encoder_final_w,
-        model->audio_encoder_final_b, 1, 3, 1);
+        ctx0, hidden, model->audio_encoder_final_w, model->audio_encoder_final_b,
+        1, same_padding(model->audio_encoder_final_w, 1), 1);
     output = ggml_tanh(ctx0, output);
     ggml_set_output(output);
     ggml_build_forward_expand(graph, output);

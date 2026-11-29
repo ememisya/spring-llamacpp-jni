@@ -183,10 +183,19 @@ describe('HomeView.vue', () => {
     expect(chatApi.postTts).not.toHaveBeenCalled()
   })
 
-  it('applies configured sampler values to TTS only', async () => {
+  it('sends Chat Settings values with TTS requests', async () => {
     mockAxios.onGet('/chat/application-config').reply(200, {
       featureSlots: { ttsModelSlot: 1 },
-      ttsSettings: { contextLength: 2048, temperature: 1.0, topK: 50 },
+      ttsSettings: {
+        contextLength: 2048,
+        batchSize: 256,
+        uBatchSize: 64,
+        temperature: 1.0,
+        topK: 50,
+        maxTokens: 0,
+        minP: 0.125,
+        rngSeed: 42,
+      },
     })
     mockAxios.onPost('/chat/tts').reply(200, 'AQI=')
 
@@ -203,9 +212,19 @@ describe('HomeView.vue', () => {
     expect(completionRequest.temperature).toBe(store.getters.temperature)
     expect(completionRequest.topK).toBe(store.getters.topK)
     expect(completionRequest.contextSize).toBe(store.getters.contextSize)
-    expect(ttsRequest.contextSize).toBe(2048)
-    expect(ttsRequest.temperature).toBe(1.0)
-    expect(ttsRequest.topK).toBe(50)
+    expect(completionRequest.batchSize).toBe(store.getters.batchSize)
+    expect(completionRequest.uBatchSize).toBe(store.getters.uBatchSize)
+    expect(ttsRequest.contextSize).toBe(store.getters.contextSize)
+    expect(ttsRequest.batchSize).toBe(store.getters.batchSize)
+    expect(ttsRequest.uBatchSize).toBe(store.getters.uBatchSize)
+    expect(ttsRequest.maxTokens).toBe(store.getters.maxTokens)
+    expect(ttsRequest.minP).toBe(store.getters.minP)
+    expect(ttsRequest.rngSeed).toBe(store.getters.rngSeed)
+    expect(completionRequest.maxTokens).toBe(store.getters.maxTokens)
+    expect(completionRequest.minP).toBe(store.getters.minP)
+    expect(completionRequest.rngSeed).toBe(store.getters.rngSeed)
+    expect(ttsRequest.temperature).toBe(store.getters.temperature)
+    expect(ttsRequest.topK).toBe(store.getters.topK)
   })
 
   it('uses BERT embeddings for emotion classification and T5 embeddings for TTS', async () => {
@@ -295,7 +314,11 @@ describe('HomeView.vue', () => {
       'bert-go-emotion',
     )
     expect(chatApi.postTts).toHaveBeenCalled()
-    expect(chatApi.postTts.mock.calls[0][0].embeddings).toEqual([[0.5, 0.5]])
+    const ttsRequest = chatApi.postTts.mock.calls[0][0]
+    expect(ttsRequest.embeddings).toEqual([[0.5, 0.5]])
+    expect(ttsRequest.maxTokens).toBe(store.getters.maxTokens)
+    expect(ttsRequest.batchSize).toBe(store.getters.batchSize)
+    expect(ttsRequest.uBatchSize).toBe(store.getters.uBatchSize)
     const encoderRequests = mockAxios.history.post.filter(
       (request) => request.url === '/chat/encoder',
     )

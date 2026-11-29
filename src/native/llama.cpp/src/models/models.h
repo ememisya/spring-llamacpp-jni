@@ -210,23 +210,40 @@ struct llama_model_parler_tts : public llama_model_base {
     struct ggml_tensor * text_encoding = nullptr;
     struct ggml_tensor * positional_embed = nullptr;
 
-    struct ggml_tensor * dec_block_alpha[4] = {nullptr};
-    struct ggml_tensor * dec_block_b[4] = {nullptr};
-    struct ggml_tensor * dec_block_w[4] = {nullptr};
+    struct dac_residual {
+        ggml_tensor * init_alpha;
+        ggml_tensor * init_b;
+        ggml_tensor * init_w;
+        ggml_tensor * final_alpha;
+        ggml_tensor * final_b;
+        ggml_tensor * final_w;
+    };
 
-    struct ggml_tensor * res_init_alpha[4][3] = {{nullptr}};
-    struct ggml_tensor * res_init_b[4][3] = {{nullptr}};
-    struct ggml_tensor * res_init_w[4][3] = {{nullptr}};
-    struct ggml_tensor * res_final_alpha[4][3] = {{nullptr}};
-    struct ggml_tensor * res_final_b[4][3] = {{nullptr}};
-    struct ggml_tensor * res_final_w[4][3] = {{nullptr}};
+    struct dac_block {
+        ggml_tensor * alpha;
+        ggml_tensor * bias;
+        ggml_tensor * weight;
+        uint32_t stride;
+        uint32_t padding;
+        std::vector<dac_residual> residuals;
+    };
 
-    struct ggml_tensor * quantizer_cb_w[9] = {nullptr};
-    struct ggml_tensor * quantizer_proj_w[9] = {nullptr};
-    struct ggml_tensor * quantizer_proj_b[9] = {nullptr};
+    struct audio_codebook {
+        ggml_tensor * weights;
+        ggml_tensor * projection;
+        ggml_tensor * bias;
+        ggml_tensor * embedding;
+        ggml_tensor * head;
+    };
 
-    struct ggml_tensor * embed_tokens[9] = {nullptr};
-    struct ggml_tensor * lm_heads[9] = {nullptr};
+    std::vector<dac_block> dac_blocks;
+    std::vector<audio_codebook> codebooks;
+    int32_t dac_hop_length = 1;
+    int32_t audio_vocab_size = 0;
+    int32_t head_vocab_size = 0;
+    uint32_t audio_bos = 0;
+    uint32_t audio_eos = 0;
+    uint32_t max_generation = 0;
 
     std::vector<struct ggml_tensor *> wq_cross;
     std::vector<struct ggml_tensor *> wk_cross;

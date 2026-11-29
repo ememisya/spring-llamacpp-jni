@@ -26,7 +26,6 @@
 #include "ggml-backend.h"
 #include "ggml-opt.h"
 
-constexpr int32_t kParlerNumCodebooks = 9;
 
 namespace llama_jni {
 

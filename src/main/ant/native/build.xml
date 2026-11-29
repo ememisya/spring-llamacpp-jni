@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project name="node-tasks" default="compile-llama-cpp" xmlns:unless="ant:unless">
+    <target name="check-skip-tests">
+        <condition property="skip.tests">
+            <and>
+                <istrue value="${compileJNI}"/>
+                <isfalse value="${skipTests}"/>
+            </and>
+        </condition>
+    </target>
     <target name="clean" if="${all}">
         <echo message="Cleaning native llama.cpp build directory..." />
         <delete dir="${project.basedir}/src/native/llama.cpp/build" />
@@ -104,7 +112,7 @@
 
     </target>
 
-    <target name="run-native-unit-tests" if="${compileJNI}">
+    <target name="run-native-unit-tests" depends="check-skip-tests" if="skip.tests">
         <echo message="Running native JNI unit tests..." />
         <exec dir="${project.basedir}/src/native"
               executable="cmake" failonerror="true">

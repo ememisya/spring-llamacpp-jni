@@ -485,18 +485,33 @@ public class LlamaCppService {
     }
 
     /**
-     * Spring-bound optional sampler values used by Parler TTS.
+     * Spring-bound context and sampler overrides used by Parler TTS.
      */
     public static class TtsSettings {
 
         /** Context length override; {@code null} keeps the chat setting. */
         private Integer contextLength;
 
+        /** Logical batch size override; {@code null} keeps the chat setting. */
+        private Integer batchSize;
+
+        /** Micro-batch size override; {@code null} keeps the chat setting. */
+        private Integer uBatchSize;
+
         /** Temperature override; {@code null} leaves the chat setting in place. */
         private Float temperature;
 
         /** Top-k override; {@code null} leaves the chat setting in place. */
         private Integer topK;
+
+        /** Parler random seed override. */
+        private Integer rngSeed;
+
+        /** Parler min-p threshold override. */
+        private Float minP;
+
+        /** Parler decoder step limit override. */
+        private Integer maxTokens;
 
         /**
          * Gets the Parler context-length override.
@@ -514,6 +529,42 @@ public class LlamaCppService {
          */
         public void setContextLength(final Integer contextLength) {
             this.contextLength = contextLength;
+        }
+
+        /**
+         * Gets the Parler batch size override.
+         *
+         * @return configured batch size, or {@code null}
+         */
+        public Integer getBatchSize() {
+            return batchSize;
+        }
+
+        /**
+         * Sets the Parler batch size override.
+         *
+         * @param batchSize configured batch size, or {@code null}
+         */
+        public void setBatchSize(final Integer batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        /**
+         * Gets the Parler micro-batch size override.
+         *
+         * @return configured micro-batch size, or {@code null}
+         */
+        public Integer getuBatchSize() {
+            return uBatchSize;
+        }
+
+        /**
+         * Sets the Parler micro-batch size override.
+         *
+         * @param uBatchSize configured micro-batch size, or {@code null}
+         */
+        public void setuBatchSize(final Integer uBatchSize) {
+            this.uBatchSize = uBatchSize;
         }
 
         /**
@@ -550,6 +601,60 @@ public class LlamaCppService {
          */
         public void setTopK(final Integer topK) {
             this.topK = topK;
+        }
+
+        /**
+         * Gets the Parler decoder step limit override.
+         *
+         * @return configured value, or {@code null}
+         */
+        public Integer getMaxTokens() {
+            return maxTokens;
+        }
+
+        /**
+         * Sets the Parler decoder step limit override.
+         *
+         * @param maxTokens configured value, or {@code null}
+         */
+        public void setMaxTokens(final Integer maxTokens) {
+            this.maxTokens = maxTokens;
+        }
+
+        /**
+         * Gets the Parler min-p threshold override.
+         *
+         * @return configured value, or {@code null}
+         */
+        public Float getMinP() {
+            return minP;
+        }
+
+        /**
+         * Sets the Parler min-p threshold override.
+         *
+         * @param minP configured value, or {@code null}
+         */
+        public void setMinP(final Float minP) {
+            this.minP = minP;
+        }
+
+        /**
+         * Gets the Parler random seed override.
+         *
+         * @return configured value, or {@code null}
+         */
+        public Integer getRngSeed() {
+            return rngSeed;
+        }
+
+        /**
+         * Sets the Parler random seed override.
+         *
+         * @param rngSeed configured value, or {@code null}
+         */
+        public void setRngSeed(final Integer rngSeed) {
+            this.rngSeed = rngSeed;
         }
     }
 

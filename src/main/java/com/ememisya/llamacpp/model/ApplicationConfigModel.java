@@ -31,14 +31,29 @@ public record ApplicationConfigModel(
      *
      * @param contextLength configured Parler context length, or {@code null}
      *        to use the current chat setting
+     * @param batchSize configured Parler batch size, or {@code null} to use
+     *        the current chat setting
+     * @param uBatchSize configured Parler micro-batch size, or {@code null}
+     *        to use the current chat setting
      * @param temperature configured Parler temperature, or {@code null} to use
      *        the current chat setting
      * @param topK configured Parler top-k value, or {@code null} to use the
      *        current chat setting
+     * @param maxTokens configured audio decoder step limit, or {@code null}
+     *        to use the current chat setting
+     * @param minP configured minimum probability threshold, or {@code null}
+     *        to use the current chat setting
+     * @param rngSeed configured random seed, or {@code null} to use the
+     *        current chat setting
      */
     public record TtsSettings(
             Integer contextLength,
+            Integer batchSize,
+            Integer uBatchSize,
             Float temperature,
-            Integer topK) {
+            Integer topK,
+            Integer maxTokens,
+            Float minP,
+            Integer rngSeed) {
     }
 }

@@ -168,19 +168,20 @@ void test_classifier() {
 
 /** Verifies Parler's delayed-codebook alignment and trailing EOS trimming. */
 void test_codebook_alignment_and_trimming() {
-    std::vector<std::array<int32_t, kParlerNumCodebooks>> steps(10);
+    constexpr int32_t codebooks = 5;
+    std::vector<std::vector<int32_t>> steps(codebooks + 1, std::vector<int32_t>(codebooks));
     for (int32_t step = 0; step < static_cast<int32_t>(steps.size()); ++step) {
-        for (int32_t codebook = 0; codebook < kParlerNumCodebooks; ++codebook) {
+        for (int32_t codebook = 0; codebook < codebooks; ++codebook) {
             steps[step][codebook] = step * 100 + codebook;
         }
     }
-    require(parler_codebook::align_delayed_steps({}).empty(), "fewer than nine steps should align to no frames");
+    require(parler_codebook::align_delayed_steps({}).empty(), "no steps should align to no frames");
     require(parler_codebook::align_delayed_steps(
-        std::vector<std::array<int32_t, kParlerNumCodebooks>>(8)).empty(),
-        "eight delayed steps should align to no frames");
+        std::vector<std::vector<int32_t>>(codebooks - 1, std::vector<int32_t>(codebooks))).empty(),
+        "too few delayed steps should align to no frames");
     const auto aligned = parler_codebook::align_delayed_steps(steps);
-    require(aligned.size() == 2, "ten decoder steps should produce two aligned frames");
-    for (int32_t codebook = 0; codebook < kParlerNumCodebooks; ++codebook) {
+    require(aligned.size() == 2, "codebook delays plus one extra step should produce two aligned frames");
+    for (int32_t codebook = 0; codebook < codebooks; ++codebook) {
         require(aligned[0][codebook] == codebook * 100 + codebook,
             "first aligned frame should account for each codebook delay");
         require(aligned[1][codebook] == (codebook + 1) * 100 + codebook,
@@ -202,23 +203,26 @@ void test_codebook_alignment_and_trimming() {
 
 /** Verifies frame-major DAC flattening and atomic rejection of invalid codes. */
 void test_codebook_flattening() {
-    std::vector<std::array<int32_t, kParlerNumCodebooks>> frames(2);
+    constexpr int32_t codebooks = 6;
+    constexpr int32_t audio_vocab = 32;
+    std::vector<std::vector<int32_t>> frames(2, std::vector<int32_t>(codebooks));
     for (int32_t frame = 0; frame < 2; ++frame) {
-        for (int32_t codebook = 0; codebook < kParlerNumCodebooks; ++codebook) {
+        for (int32_t codebook = 0; codebook < codebooks; ++codebook) {
             frames[frame][codebook] = frame * 10 + codebook;
         }
     }
     std::vector<int32_t> codes{999};
-    require(parler_codebook::flatten_valid_frames(frames, codes), "valid codebooks should flatten");
-    require(codes.size() == 18 && codes.front() == 0 && codes[8] == 8 && codes[9] == 10,
+    require(parler_codebook::flatten_valid_frames(frames, codes, audio_vocab), "valid codebooks should flatten");
+    require(codes.size() == 2 * codebooks && codes.front() == 0 &&
+            codes[codebooks - 1] == codebooks - 1 && codes[codebooks] == 10,
         "flattening should produce frame-major codebook order");
-    frames[1][4] = 1024;
-    require(!parler_codebook::flatten_valid_frames(frames, codes),
+    frames[1][4] = audio_vocab;
+    require(!parler_codebook::flatten_valid_frames(frames, codes, audio_vocab),
         "tokens at the exclusive audio vocabulary limit should be rejected");
     require(codes.empty(), "invalid input should not leave a partial DAC code sequence");
-    require(!parler_codebook::flatten_valid_frames({}, codes), "empty frames should not flatten");
+    require(!parler_codebook::flatten_valid_frames({}, codes, audio_vocab), "empty frames should not flatten");
     frames[1][4] = -1;
-    require(!parler_codebook::flatten_valid_frames(frames, codes), "negative tokens should be rejected");
+    require(!parler_codebook::flatten_valid_frames(frames, codes, audio_vocab), "negative tokens should be rejected");
 }
 
 /** Verifies deterministic top-k, EOS eligibility, and invalid sampler inputs. */

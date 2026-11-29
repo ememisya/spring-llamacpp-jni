@@ -707,15 +707,6 @@
         const ttsRequest = constructRequest()
         ttsRequest.messages = [{ role: 'user', content: sentence }]
         if (embeddings) ttsRequest.embeddings = embeddings
-        if (config.ttsSettings?.contextLength != null) {
-          ttsRequest.contextSize = config.ttsSettings.contextLength
-        }
-        if (config.ttsSettings?.temperature != null) {
-          ttsRequest.temperature = config.ttsSettings.temperature
-        }
-        if (config.ttsSettings?.topK != null) {
-          ttsRequest.topK = config.ttsSettings.topK
-        }
         const audioPcm = await postTts(ttsRequest)
         audio.push(await blobToDataUrl(decodeParlerAudio(audioPcm)))
       }

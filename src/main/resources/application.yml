@@ -34,7 +34,10 @@ llama:
     t5-encoder-slot: 4
     tts-model-slot: 6
   tts-settings:
-    context-length: 4096
+    max-tokens: 0 # Use the Parler GGUF generation limit.
+    context-length: 8192
+    # batch-size: 512
+    # u-batch-size: 128
     temperature: 1.0
     top-k: 150
   tts-description: 'A speaker talks at a moderate pace in a \${emotion} tone with clear, natural audio.'

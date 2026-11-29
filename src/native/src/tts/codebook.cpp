@@ -4,12 +4,11 @@
  */
 
 #include "codebook.hpp"
+#include "models/models.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <vector>
 
@@ -34,25 +33,6 @@ extern "C" void parler_tts_set_cross_embeddings(
  */
 extern "C" void parler_tts_clear_cross_embeddings(const llama_context* ctx);
 
-/**
- * Decodes Parler codebook frames into audio samples using the DAC.
- *
- * @param model loaded Parler model containing the DAC weights
- * @param codes flat codebook token sequence
- * @param n_frames number of aligned frames
- * @param n_codebooks codebook count per frame
- * @param out_pcm destination floating-point audio buffer
- * @param max_pcm_samples capacity of the output buffer
- * @return decoded sample count, or a nonpositive value on failure
- */
-extern "C" int32_t parler_tts_decode_dac(
-    const llama_model* model,
-    const int32_t* codes,
-    int32_t n_frames,
-    int32_t n_codebooks,
-    float* out_pcm,
-    int32_t max_pcm_samples);
-
 namespace {
 
 /**
@@ -66,10 +46,10 @@ namespace {
  */
 bool populate_audio_batch(
         llama_batch& batch, int32_t n_embd,
-        const std::array<int32_t, kParlerNumCodebooks>& tokens, llama_pos pos) {
+        const std::vector<int32_t>& tokens, llama_pos pos) {
     if (!batch.embd || !batch.pos || !batch.n_seq_id || !batch.seq_id || !batch.logits) return false;
     std::fill(batch.embd, batch.embd + n_embd, 0.0f);
-    for (int32_t cb = 0; cb < kParlerNumCodebooks; ++cb) batch.embd[cb] = tokens[cb];
+    std::copy(tokens.begin(), tokens.end(), batch.embd);
     batch.n_tokens = 1;
     batch.pos[0] = pos;
     batch.n_seq_id[0] = 1;
@@ -89,8 +69,8 @@ bool populate_audio_batch(
  */
 bool decode_parler_audio_tokens(
         llama_context* ctx, int32_t n_embd,
-        const std::array<int32_t, kParlerNumCodebooks>& tokens, llama_pos pos) {
-    if (!ctx || n_embd < kParlerNumCodebooks) return false;
+        const std::vector<int32_t>& tokens, llama_pos pos) {
+    if (!ctx || n_embd <= 0 || tokens.size() > size_t(n_embd)) return false;
     llama_batch batch = llama_batch_init(1, n_embd, 1);
     const bool ready = populate_audio_batch(batch, n_embd, tokens, pos);
     const bool success = ready && llama_decode(ctx, batch) == 0;
@@ -263,13 +243,16 @@ int32_t sample_codebook_head(
  * @param steps generated decoder steps, including codebook delay positions
  * @return frame-aligned codebook token vectors
  */
-std::vector<std::array<int32_t, kParlerNumCodebooks>> unshift_delayed_codebooks(
-        const std::vector<std::array<int32_t, kParlerNumCodebooks>>& steps) {
-    const int32_t frames = static_cast<int32_t>(steps.size()) - (kParlerNumCodebooks - 1);
-    if (frames <= 0) return {};
-    std::vector<std::array<int32_t, kParlerNumCodebooks>> aligned(frames);
-    for (int32_t cb = 0; cb < kParlerNumCodebooks; ++cb)
-        for (int32_t frame = 0; frame < frames; ++frame) aligned[frame][cb] = steps[frame + cb][cb];
+std::vector<std::vector<int32_t>> unshift_delayed_codebooks(
+        const std::vector<std::vector<int32_t>>& steps) {
+    if (steps.empty() || steps.front().empty()) return {};
+    const size_t n_codebooks = steps.front().size();
+    if (steps.size() < n_codebooks || std::any_of(steps.begin(), steps.end(),
+            [n_codebooks](const auto& step) { return step.size() != n_codebooks; })) return {};
+    const size_t frames = steps.size() - n_codebooks + 1;
+    std::vector<std::vector<int32_t>> aligned(frames, std::vector<int32_t>(n_codebooks));
+    for (size_t cb = 0; cb < n_codebooks; ++cb)
+        for (size_t frame = 0; frame < frames; ++frame) aligned[frame][cb] = steps[frame + cb][cb];
     return aligned;
 }
 
@@ -281,15 +264,18 @@ std::vector<std::array<int32_t, kParlerNumCodebooks>> unshift_delayed_codebooks(
  * @return true when all frames contain valid tokens and output is nonempty
  */
 bool flatten_valid_audio_codes(
-        const std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
-        std::vector<int32_t>& codes) {
+        const std::vector<std::vector<int32_t>>& frames,
+        std::vector<int32_t>& codes, int32_t audio_vocab_size) {
     codes.clear();
+    if (frames.empty() || frames.front().empty()) return false;
+    const size_t n_codebooks = frames.front().size();
     for (const auto& frame : frames) {
+        if (frame.size() != n_codebooks) return false;
         for (int32_t token : frame) {
-            if (token < 0 || token >= 1024) return false;
+            if (token < 0 || token >= audio_vocab_size) return false;
         }
     }
-    codes.reserve(frames.size() * kParlerNumCodebooks);
+    codes.reserve(frames.size() * n_codebooks);
     for (const auto& frame : frames) {
         codes.insert(codes.end(), frame.begin(), frame.end());
     }
@@ -304,47 +290,29 @@ bool flatten_valid_audio_codes(
  * @return decoded floating-point PCM samples
  */
 std::vector<float> decode_dac_frames(
-        const llama_model* model,
-        const std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames) {
-    if (!model || frames.empty()) return {};
+        const llama_model_parler_tts* model,
+        const std::vector<std::vector<int32_t>>& frames) {
+    if (frames.empty() || frames.front().size() != model->codebooks.size()) return {};
     std::vector<int32_t> codes;
-    if (!flatten_valid_audio_codes(frames, codes)) return {};
-    const int32_t max_samples = static_cast<int32_t>(frames.size()) * 512;
+    if (!flatten_valid_audio_codes(frames, codes, model->audio_vocab_size)) return {};
+    if (frames.size() > size_t(INT32_MAX / model->dac_hop_length)) return {};
+    const int32_t max_samples = static_cast<int32_t>(frames.size()) * model->dac_hop_length;
     std::vector<float> pcm(static_cast<size_t>(max_samples));
     const int32_t decoded = parler_tts_decode_dac(
         model, codes.data(), static_cast<int32_t>(frames.size()),
-        kParlerNumCodebooks, pcm.data(), max_samples);
+        model->codebooks.size(), pcm.data(), max_samples);
     if (decoded <= 0) return {};
     pcm.resize(static_cast<size_t>(decoded));
     return pcm;
 }
 
-/**
- * Reads an unsigned integer stored as Parler model metadata text.
- *
- * @param model model containing the metadata
- * @param key metadata key to read
- * @param fallback value returned when metadata is absent or invalid
- * @return parsed metadata value or the fallback
- */
-uint32_t get_parler_u32_meta(const llama_model* model, const char* key, uint32_t fallback) {
-    if (!model || !key) return fallback;
-    char buffer[64] = {};
-    if (llama_model_meta_val_str(model, key, buffer, sizeof(buffer)) <= 0 || !buffer[0]) return fallback;
-    char* end = nullptr;
-    const unsigned long value = std::strtoul(buffer, &end, 10);
-    return end == buffer || value > UINT32_MAX ? fallback : static_cast<uint32_t>(value);
-}
-
 struct ParlerCrossEmbeddingsGuard {
     const llama_context* ctx;
-    /**
-     * Clears external encoder conditioning for this request context.
-     */
     ~ParlerCrossEmbeddingsGuard() { parler_tts_clear_cross_embeddings(ctx); }
 };
 
 struct ParlerSettings {
+    int32_t n_codebooks;
     int32_t head_vocab_size;
     int32_t audio_vocab_size;
     int32_t eos_token;
@@ -357,32 +325,26 @@ struct ParlerSettings {
 };
 
 /**
- * Loads and validates decoder settings from the Parler model and request.
+ * Loads decoder settings from the Parler model and request.
  *
  * @param env JNI environment used to read Java settings
  * @param params Java request containing sampling values
  * @param model Parler model containing generation metadata
  * @param settings destination decoder settings
- * @return true when all vocabulary and EOS values are valid
  */
-bool read_parler_settings(
-        JNIEnv* env, jobject params, const llama_model* model, ParlerSettings& settings) {
-    settings.head_vocab_size = get_parler_u32_meta(model, "parler-tts.decoder.out_vocab_size", 1088);
-    settings.audio_vocab_size = get_parler_u32_meta(model, "parler-tts.decoder.audio_vocab_size", 1024);
-    settings.eos_token = get_parler_u32_meta(model, "audio.eos_token_id", 1024);
-    settings.bos_token = get_parler_u32_meta(model, "audio.bos_token_id", 1025);
-    const uint32_t max_gen = get_parler_u32_meta(model, "parler-tts.decoder.max_generation", 2580);
-    settings.max_steps = std::min<int32_t>(max_gen, std::max(1, get_int_field(env, params, "getMaxTokens")));
+void read_parler_settings(
+        JNIEnv* env, jobject params, const llama_model_parler_tts* model, ParlerSettings& settings) {
+    settings.n_codebooks = model->codebooks.size();
+    settings.head_vocab_size = model->head_vocab_size;
+    settings.audio_vocab_size = model->audio_vocab_size;
+    settings.eos_token = model->audio_eos;
+    settings.bos_token = model->audio_bos;
     settings.temperature = get_float_field(env, params, "getTemperature");
     settings.min_p = get_float_field(env, params, "getMinP");
     settings.top_k = std::max(1, get_int_field(env, params, "getTopK"));
     const int32_t seed = get_int_field(env, params, "getRngSeed");
     settings.rng_state = seed ? static_cast<uint64_t>(seed) * 2685821657736338717ULL
                               : 0x9E3779B97F4A7C15ULL;
-    return settings.head_vocab_size > 0 && settings.audio_vocab_size > 0 &&
-        settings.audio_vocab_size <= settings.head_vocab_size &&
-        settings.eos_token >= 0 && settings.eos_token < settings.head_vocab_size &&
-        settings.bos_token >= 0 && settings.bos_token < settings.head_vocab_size;
 }
 
 /**
@@ -402,8 +364,8 @@ bool read_parler_settings(
  */
 bool sample_audio_head(
         const float* logits, int32_t cb, int32_t step, int32_t eos_head,
-        const ParlerSettings& settings, std::array<bool, kParlerNumCodebooks>& eos_seen,
-        int32_t& next_eos_head, std::array<int32_t, kParlerNumCodebooks>& tokens,
+        const ParlerSettings& settings, std::vector<bool>& eos_seen,
+        int32_t& next_eos_head, std::vector<int32_t>& tokens,
         int32_t& eos_count, uint64_t& rng_state) {
     if (step < cb) { tokens[cb] = -1; return true; }
     if (eos_seen[cb]) { tokens[cb] = settings.eos_token; ++eos_count; return true; }
@@ -433,11 +395,11 @@ bool sample_audio_head(
  */
 bool sample_audio_frame(
         const float* logits, int32_t step, const ParlerSettings& settings,
-        std::array<bool, kParlerNumCodebooks>& eos_seen, int32_t& next_eos_head,
-        std::array<int32_t, kParlerNumCodebooks>& tokens, int32_t& eos_count,
+        std::vector<bool>& eos_seen, int32_t& next_eos_head,
+        std::vector<int32_t>& tokens, int32_t& eos_count,
         uint64_t& rng_state) {
     const int32_t eos_head = next_eos_head;
-    for (int32_t cb = 0; cb < kParlerNumCodebooks; ++cb) {
+    for (int32_t cb = 0; cb < settings.n_codebooks; ++cb) {
         if (!sample_audio_head(logits, cb, step, eos_head, settings,
                 eos_seen, next_eos_head, tokens, eos_count, rng_state)) return false;
     }
@@ -459,10 +421,10 @@ bool sample_audio_frame(
 bool decode_next_audio_step(
         llama_context* ctx, const std::vector<llama_token>& text_tokens,
         int32_t n_embd, int32_t step, const ParlerSettings& settings,
-        const std::array<bool, kParlerNumCodebooks>& eos_seen,
-        const std::array<int32_t, kParlerNumCodebooks>& previous) {
-    std::array<int32_t, kParlerNumCodebooks> next{};
-    for (int32_t cb = 0; cb < kParlerNumCodebooks; ++cb)
+        const std::vector<bool>& eos_seen,
+        const std::vector<int32_t>& previous) {
+    std::vector<int32_t> next(settings.n_codebooks);
+    for (int32_t cb = 0; cb < settings.n_codebooks; ++cb)
         next[cb] = step + 1 > cb ? (eos_seen[cb] ? settings.eos_token : previous[cb]) : settings.bos_token;
     return decode_parler_audio_tokens(ctx, n_embd, next,
         static_cast<llama_pos>(text_tokens.size() + 1 + step));
@@ -477,17 +439,17 @@ bool decode_next_audio_step(
  * @param settings validated Parler sampler settings
  * @return generated delayed codebook steps
  */
-std::vector<std::array<int32_t, kParlerNumCodebooks>> generate_audio_steps(
+std::vector<std::vector<int32_t>> generate_audio_steps(
         llama_context* ctx, const std::vector<llama_token>& text_tokens,
         int32_t n_embd, const ParlerSettings& settings) {
-    std::vector<std::array<int32_t, kParlerNumCodebooks>> steps;
+    std::vector<std::vector<int32_t>> steps;
     steps.reserve(settings.max_steps);
-    std::array<bool, kParlerNumCodebooks> eos_seen{};
+    std::vector<bool> eos_seen(settings.n_codebooks);
     int32_t next_eos_head = 0;
     uint64_t rng_state = settings.rng_state;
     for (int32_t step = 0; step < settings.max_steps; ++step) {
         const float* logits = llama_get_logits_ith(ctx, -1);
-        std::array<int32_t, kParlerNumCodebooks> tokens{};
+        std::vector<int32_t> tokens(settings.n_codebooks);
         int32_t eos_count = 0;
         if (!logits) throw std::runtime_error("Parler decoder logits are unavailable");
         if (!sample_audio_frame(logits, step, settings, eos_seen,
@@ -495,7 +457,7 @@ std::vector<std::array<int32_t, kParlerNumCodebooks>> generate_audio_steps(
             throw std::runtime_error("Could not sample Parler audio codebooks");
         }
         steps.push_back(tokens);
-        if (eos_count == kParlerNumCodebooks && step >= kParlerNumCodebooks - 1) break;
+        if (eos_count == settings.n_codebooks && step >= settings.n_codebooks - 1) break;
         if (step + 1 < settings.max_steps && !decode_next_audio_step(
                 ctx, text_tokens, n_embd, step, settings, eos_seen, tokens)) {
             throw std::runtime_error("Could not decode the next Parler audio frame");
@@ -511,7 +473,7 @@ std::vector<std::array<int32_t, kParlerNumCodebooks>> generate_audio_steps(
  * @param audio_vocab_size exclusive upper bound for audio token IDs
  */
 void trim_invalid_audio_frames(
-        std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
+        std::vector<std::vector<int32_t>>& frames,
         int32_t audio_vocab_size) {
     const auto invalid = std::find_if(frames.begin(), frames.end(), [audio_vocab_size](const auto& frame) {
         return std::any_of(frame.begin(), frame.end(), [audio_vocab_size](int32_t token) {
@@ -536,23 +498,23 @@ int32_t sample_head(
 }
 
 /** Converts generated staggered decoder steps to frame-major codebooks. */
-std::vector<std::array<int32_t, kParlerNumCodebooks>> align_delayed_steps(
-        const std::vector<std::array<int32_t, kParlerNumCodebooks>>& steps) {
+std::vector<std::vector<int32_t>> align_delayed_steps(
+        const std::vector<std::vector<int32_t>>& steps) {
     return unshift_delayed_codebooks(steps);
 }
 
 /** Trims invalid frames using the production audio-vocabulary rule. */
 void trim_invalid_frames(
-        std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
+        std::vector<std::vector<int32_t>>& frames,
         int32_t audio_vocab_size) {
     trim_invalid_audio_frames(frames, audio_vocab_size);
 }
 
 /** Flattens frame-major codes using the production DAC validation rule. */
 bool flatten_valid_frames(
-        const std::vector<std::array<int32_t, kParlerNumCodebooks>>& frames,
-        std::vector<int32_t>& codes) {
-    return flatten_valid_audio_codes(frames, codes);
+        const std::vector<std::vector<int32_t>>& frames,
+        std::vector<int32_t>& codes, int32_t audio_vocab_size) {
+    return flatten_valid_audio_codes(frames, codes, audio_vocab_size);
 }
 
 } // namespace parler_codebook
@@ -583,25 +545,32 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
         (!embeddings && (n_enc != 0 || embd_dim != 0))) {
         throw std::invalid_argument("Invalid Parler generation inputs");
     }
+    if (!is_parler_tts(model)) throw std::invalid_argument("Expected a Parler TTS model");
+    const auto* parler = static_cast<const llama_model_parler_tts*>(model);
     const int32_t width = llama_model_n_embd(model);
-    if (width < kParlerNumCodebooks) {
-        throw std::invalid_argument("Parler model has an unsupported codebook width");
-    }
-    if (embeddings && embd_dim != width) {
+    if (embeddings && embd_dim != parler->text_encoding->ne[0]) {
         throw std::invalid_argument("T5 embedding width does not match Parler model");
     }
 
     ParlerSettings settings{};
-    if (!read_parler_settings(env, params, model, settings)) {
-        throw std::invalid_argument("Parler model has unsupported audio token settings");
+    read_parler_settings(env, params, parler, settings);
+    if (text_tokens.empty()) throw std::invalid_argument("Parler spoken text is empty");
+    const auto context_limit = std::min<int64_t>(llama_n_ctx_seq(ctx), parler->positional_embed->ne[1]);
+    const auto available_steps = context_limit - static_cast<int64_t>(text_tokens.size());
+    const int32_t requested_steps = get_int_field(env, params, "getMaxTokens");
+    int64_t max_steps = std::min<int64_t>(parler->max_generation, available_steps);
+    if (requested_steps != 0) {
+        max_steps = std::min<int64_t>(max_steps, std::max(1, requested_steps));
     }
+    if (max_steps < settings.n_codebooks) {
+        throw std::invalid_argument("Parler needs enough generation steps for at least one complete audio frame");
+    }
+    settings.max_steps = static_cast<int32_t>(max_steps);
     parler_tts_set_cross_embeddings(ctx, embeddings, n_enc, embd_dim);
     const ParlerCrossEmbeddingsGuard guard{ctx};
-    if (text_tokens.empty()) throw std::invalid_argument("Parler spoken text is empty");
     feed_prompt(ctx, text_tokens);
 
-    std::array<int32_t, kParlerNumCodebooks> bos{};
-    bos.fill(settings.bos_token);
+    std::vector<int32_t> bos(settings.n_codebooks, settings.bos_token);
     if (!decode_parler_audio_tokens(
             ctx, width, bos, static_cast<llama_pos>(text_tokens.size()))) {
         throw std::runtime_error("Could not initialize Parler audio decoder");
@@ -611,7 +580,7 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
         generate_audio_steps(ctx, text_tokens, width, settings));
     parler_codebook::trim_invalid_frames(frames, settings.audio_vocab_size);
     if (frames.empty()) throw std::runtime_error("Parler generated no valid audio frames");
-    auto pcm = decode_dac_frames(model, frames);
+    auto pcm = decode_dac_frames(parler, frames);
     if (pcm.empty()) throw std::runtime_error("Parler DAC decoding failed");
     return pcm;
 }

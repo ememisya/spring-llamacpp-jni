@@ -4,6 +4,7 @@
  */
 
 #include "llama_jni_internal.hpp"
+#include "models/models.h"
 
 #include <algorithm>
 #include <atomic>
@@ -176,6 +177,20 @@ struct Flattened2DEmbeddings {
         }
     }
 };
+
+void use_compatible_parler_embeddings(const llama_model* model, Flattened2DEmbeddings& embeddings) {
+    if (!embeddings.valid || !is_parler_tts(model)) return;
+
+    const auto* parler = static_cast<const llama_model_parler_tts*>(model);
+    const auto expected_width = parler->wk_cross.front()->ne[0];
+    if (embeddings.cols == expected_width) return;
+
+    const auto warning = "Parler TTS: received " + std::to_string(embeddings.cols) +
+        "-wide T5 embeddings, expected " + std::to_string(expected_width) +
+        ". Using the GGUF's built-in conditioning.\n";
+    filtered_log_callback(GGML_LOG_LEVEL_WARN, warning.c_str(), nullptr);
+    embeddings.valid = false;
+}
 
 struct PendingParlerCrossGuard {
     bool active = false;
@@ -628,6 +643,7 @@ std::string generate_with_new_context(
         jboolean thinking,
         jobjectArray javaEmbeddings) {
     Flattened2DEmbeddings embeddings(env, javaEmbeddings);
+    use_compatible_parler_embeddings(model, embeddings);
     PendingParlerCrossGuard pending;
     register_pending_embeddings(model, embeddings, pending);
     const auto vocab = llama_model_get_vocab(model);
@@ -663,6 +679,7 @@ std::string generate_with_context(
         jboolean thinking,
         jobjectArray javaEmbeddings) {
     Flattened2DEmbeddings embeddings(env, javaEmbeddings);
+    use_compatible_parler_embeddings(model, embeddings);
     const auto vocab = llama_model_get_vocab(model);
     std::vector<llama_token> tokens;
     const bool parlerModel = is_parler_tts(model);

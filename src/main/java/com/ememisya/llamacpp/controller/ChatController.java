@@ -339,10 +339,49 @@ public class ChatController {
     @CrossOrigin
     @PostMapping({"/tts", "/tts-default"})
     public String postTts(@RequestBody final ChatParams requestBody) {
+        applyTtsSettings(requestBody, llama.getTtsSettings());
         requestBody.setContextSize(Math.max(1, Math.min(requestBody.getContextSize(), 4096)));
         lastContextHash = null;
         llama.freeContext();
         return llama.generateTts(requestBody, requestBody.getEmbeddings());
+    }
+
+    /**
+     * Applies configured Parler overrides to each TTS request.
+     *
+     * @param request request settings to update
+     * @param settings optional overrides from application configuration
+     */
+    private void applyTtsSettings(
+            final ChatParams request,
+            final LlamaCppService.TtsSettings settings) {
+        if (settings == null) {
+            return;
+        }
+        if (settings.getContextLength() != null) {
+            request.setContextSize(settings.getContextLength());
+        }
+        if (settings.getBatchSize() != null) {
+            request.setBatchSize(settings.getBatchSize());
+        }
+        if (settings.getuBatchSize() != null) {
+            request.setuBatchSize(settings.getuBatchSize());
+        }
+        if (settings.getTemperature() != null) {
+            request.setTemperature(settings.getTemperature());
+        }
+        if (settings.getTopK() != null) {
+            request.setTopK(settings.getTopK());
+        }
+        if (settings.getMaxTokens() != null) {
+            request.setMaxTokens(settings.getMaxTokens());
+        }
+        if (settings.getMinP() != null) {
+            request.setMinP(settings.getMinP());
+        }
+        if (settings.getRngSeed() != null) {
+            request.setRngSeed(settings.getRngSeed());
+        }
     }
 
     /**
@@ -408,8 +447,13 @@ public class ChatController {
                 llama.getTtsDescription(),
                 new ApplicationConfigModel.TtsSettings(
                         ttsSettings.getContextLength(),
+                        ttsSettings.getBatchSize(),
+                        ttsSettings.getuBatchSize(),
                         ttsSettings.getTemperature(),
-                        ttsSettings.getTopK()));
+                        ttsSettings.getTopK(),
+                        ttsSettings.getMaxTokens(),
+                        ttsSettings.getMinP(),
+                        ttsSettings.getRngSeed()));
     }
 
     /**
