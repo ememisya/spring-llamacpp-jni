@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #if defined(_MSC_VER)
@@ -351,7 +352,57 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
         if (model->arch == LLM_ARCH_CLIP) {
             throw std::runtime_error("CLIP cannot be used as main model, use it with --mmproj instead");
         }
+
         try {
+            if (model->arch == LLM_ARCH_PARLER_TTS) {
+                // Force-inject the missing tokenizer model key into the GGUF metadata context
+                // so llama.cpp's vocabulary loader treats it as "t5" without failing.
+                if (gguf_find_key(ml.metadata, "tokenizer.ggml.model") < 0) {
+                    gguf_set_val_str(ml.metadata, "tokenizer.ggml.model", "t5");
+                }
+
+                // These Parler GGUFs store SentencePiece's U+2581 marker as an
+                // ASCII space in tokenizer.ggml.tokens. The UGM tokenizer works
+                // on U+2581, so convert the marker back before loading the vocab.
+                // The same export also omits SentencePiece's dummy-prefix flag.
+                const int64_t tokens_key = gguf_find_key(ml.metadata, "tokenizer.ggml.tokens");
+                if (tokens_key >= 0 &&
+                        gguf_get_kv_type(ml.metadata, tokens_key) == GGUF_TYPE_ARRAY &&
+                        gguf_get_arr_type(ml.metadata, tokens_key) == GGUF_TYPE_STRING &&
+                        gguf_get_arr_n(ml.metadata, tokens_key) > 3 &&
+                        std::strcmp(gguf_get_arr_str(ml.metadata, tokens_key, 3), " ") == 0) {
+                    const size_t n_tokens = gguf_get_arr_n(ml.metadata, tokens_key);
+                    std::vector<std::string> normalized_tokens(n_tokens);
+                    std::vector<const char *> normalized_token_ptrs(n_tokens);
+                    for (size_t i = 0; i < n_tokens; ++i) {
+                        normalized_tokens[i] = gguf_get_arr_str(ml.metadata, tokens_key, i);
+                        size_t pos = 0;
+                        while ((pos = normalized_tokens[i].find(' ', pos)) != std::string::npos) {
+                            normalized_tokens[i].replace(pos, 1, "\xE2\x96\x81");
+                            pos += 3;
+                        }
+                        normalized_token_ptrs[i] = normalized_tokens[i].c_str();
+                    }
+                    gguf_set_arr_str(
+                        ml.metadata, "tokenizer.ggml.tokens",
+                        normalized_token_ptrs.data(), normalized_token_ptrs.size()
+                    );
+                    if (gguf_find_key(ml.metadata, "tokenizer.ggml.add_space_prefix") < 0) {
+                        gguf_set_val_bool(ml.metadata, "tokenizer.ggml.add_space_prefix", true);
+                    }
+                    if (gguf_find_key(ml.metadata, "tokenizer.ggml.remove_extra_whitespaces") < 0) {
+                        gguf_set_val_bool(ml.metadata, "tokenizer.ggml.remove_extra_whitespaces", true);
+                    }
+                    LLAMA_LOG_INFO(
+                        "%s: normalized Parler T5 whitespace markers and enabled SentencePiece prefix handling\n",
+                        __func__
+                    );
+                }
+
+                if (gguf_find_key(ml.metadata, "parler-tts.vocab_size") < 0) {
+                    gguf_set_val_u32(ml.metadata, "parler-tts.vocab_size", 32128);
+                }
+            }
             model->load_vocab(ml);
         } catch(const std::exception & e) {
             throw std::runtime_error("error loading model vocabulary: " + std::string(e.what()));

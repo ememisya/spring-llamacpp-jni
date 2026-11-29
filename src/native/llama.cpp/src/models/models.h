@@ -196,6 +196,53 @@ struct llama_model_llama4 : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
+struct llama_model_parler_tts : public llama_model_base {
+    llama_model_parler_tts(const struct llama_model_params & params) : llama_model_base(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+
+    struct ggml_tensor * audio_encoder_initial_w = nullptr;
+    struct ggml_tensor * audio_encoder_initial_b = nullptr;
+    struct ggml_tensor * audio_encoder_final_alpha = nullptr;
+    struct ggml_tensor * audio_encoder_final_b = nullptr;
+    struct ggml_tensor * audio_encoder_final_w = nullptr;
+    struct ggml_tensor * text_encoding = nullptr;
+    struct ggml_tensor * positional_embed = nullptr;
+
+    struct ggml_tensor * dec_block_alpha[4] = {nullptr};
+    struct ggml_tensor * dec_block_b[4] = {nullptr};
+    struct ggml_tensor * dec_block_w[4] = {nullptr};
+
+    struct ggml_tensor * res_init_alpha[4][3] = {{nullptr}};
+    struct ggml_tensor * res_init_b[4][3] = {{nullptr}};
+    struct ggml_tensor * res_init_w[4][3] = {{nullptr}};
+    struct ggml_tensor * res_final_alpha[4][3] = {{nullptr}};
+    struct ggml_tensor * res_final_b[4][3] = {{nullptr}};
+    struct ggml_tensor * res_final_w[4][3] = {{nullptr}};
+
+    struct ggml_tensor * quantizer_cb_w[9] = {nullptr};
+    struct ggml_tensor * quantizer_proj_w[9] = {nullptr};
+    struct ggml_tensor * quantizer_proj_b[9] = {nullptr};
+
+    struct ggml_tensor * embed_tokens[9] = {nullptr};
+    struct ggml_tensor * lm_heads[9] = {nullptr};
+
+    std::vector<struct ggml_tensor *> wq_cross;
+    std::vector<struct ggml_tensor *> wk_cross;
+    std::vector<struct ggml_tensor *> wv_cross;
+    std::vector<struct ggml_tensor *> wo_cross;
+
+    struct graph : public llm_graph_context {
+        graph(const llama_model & model, const llm_graph_params & params);
+        ggml_tensor * build_cross_attn_block(
+                const llama_model_parler_tts & model,
+                ggml_tensor * ffn_inp,
+                ggml_tensor * cross_embd,
+                int64_t n_embd_head,
+                int il);
+    };
+};
 
 struct llama_model_llama_embed : public llama_model_llama {
     llama_model_llama_embed(const struct llama_model_params & params) : llama_model_llama(params) {}
