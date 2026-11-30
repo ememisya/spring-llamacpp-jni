@@ -33,6 +33,10 @@ npm run dev
 
 ### Model slots and speech features
 
+This application only keeps a single model in memory at a time.  It will load
+and unload models throughout the chat-flow.  It was built to be locally runnable
+on an average laptop/pc with an NVIDIA card.
+
 Models are configured as parallel lists under `llama` in
 `src/main/resources/application.yml`. A model's zero-based slot is its position
 in those lists: slot `0` is the first item, slot `1` is the second, and so on.
@@ -96,8 +100,11 @@ All three slots are optional. If `tts-description` is omitted, the backend's
 default description template is used. The frontend reads the current feature
 slots and description from `GET /v1/chat/application-config`.
 
-Parler-TTS GGUF files are available from
-[mmwillet2/Parler_TTS_GGUF on Hugging Face](https://huggingface.co/mmwillet2/Parler_TTS_GGUF).
+Parler-TTS GGUF files are available from:
+
+  * [mmwillet2/Parler_TTS_GGUF on Hugging Face](https://huggingface.co/mmwillet2/Parler_TTS_GGUF)
+  * [ememisya/parler-tts-gguf on Hugging Face](https://huggingface.co/ememisya/parler-tts-gguf)
+
 
 ### Parler context and sampling settings
 
@@ -118,11 +125,14 @@ llama:
     max-tokens: 0
 ```
 
-These settings override request values field by field on the TTS endpoint,
-including browser-generated Parler audio. Omitted fields keep the values
-supplied with the request. The TTS endpoint caps context length at 4096 tokens.
-Uncomment either batch setting to override that field.
+These are the context, batch, and sampler settings the TTS decoder reads
+from a TTS request. Set a value here to override that field for browser and
+API requests. Omit or comment out a field to use the Chat Settings value or
+the value supplied by the API caller.  This is a good idea because rarely
+will the values match a TTS model and the chat model.
 
+- `context-length` sets the context size for spoken text and audio decoder
+  steps.
 - `batch-size` (`n_batch`) limits how many spoken-text tokens Parler submits
   per prompt-processing call. llama.cpp caps it at the effective context size.
 - `u-batch-size` (`n_ubatch`) limits how many of those tokens llama.cpp
@@ -133,7 +143,8 @@ Uncomment either batch setting to override that field.
 - `top-k` keeps up to that many candidates per audio codebook. A value at or
   above the candidate count leaves all eligible candidates in the pool.
 - `min-p` filters candidates whose probability is below the specified fraction
-  of the most likely candidate's probability.
+  of the most likely candidate's probability. Use a value between 0 and 1,
+  exclusive, or use `0` to turn off the filter.
 - `rng-seed` sets the random seed for audio token sampling.
 
 After prompt processing, Parler advances one autoregressive step at a time,
