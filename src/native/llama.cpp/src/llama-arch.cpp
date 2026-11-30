@@ -851,6 +851,8 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
     { LLM_TENSOR_DEC_SELF_ATTN_NORM, "decoder.layers.%d.self_attn_layer_norm" },
     { LLM_TENSOR_DEC_TEXT_ENCODING, "decoder.text_encoding" },
     { LLM_TENSOR_DEC_LM_HEADS, "decoder.lm_heads.%d.weight" },
+    { LLM_TENSOR_T5ENCODER_DOWN_PROJ, "t5encoder.down_proj" },
+    { LLM_TENSOR_T5ENCODER_DOWN_PROJ_B, "t5encoder.down_proj_bias" },
 
 
 };
@@ -899,6 +901,8 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
     {LLM_TENSOR_OUTPUT_NORM_LFM2,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
     {LLM_TENSOR_DEC_OUTPUT_NORM,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
     {LLM_TENSOR_ENC_OUTPUT_NORM,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+    {LLM_TENSOR_T5ENCODER_DOWN_PROJ,        {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_T5ENCODER_DOWN_PROJ_B,      {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_ADD}},
     {LLM_TENSOR_ROPE_FREQS,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ROPE}},
     {LLM_TENSOR_ROPE_FACTORS_LONG,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ROPE}},
     {LLM_TENSOR_ROPE_FACTORS_SHORT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ROPE}},

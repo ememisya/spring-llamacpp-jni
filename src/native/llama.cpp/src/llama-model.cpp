@@ -1444,6 +1444,16 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         map_key_f32("general.attention.layer_norm_epsilon", "parler-tts.decoder.attention.layer_norm_epsilon", parler_layer_norm_epsilon);
     }
 
+    // The TTS.cpp Parler encoder converter writes the projected output width
+    // under this legacy key. Bridge it to llama.cpp's standard embedding key.
+    if (ml.get_arch() == LLM_ARCH_T5ENCODER &&
+            gguf_find_key(ml.metadata, "t5encoder.embedding_length_out") < 0) {
+        const int kid = gguf_find_key(ml.metadata, "t5encoder.output_size");
+        if (kid >= 0) {
+            gguf_set_val_u32(ml.metadata, "t5encoder.embedding_length_out", gguf_get_val_u32(ml.metadata, kid));
+        }
+    }
+
     ml.get_key(LLM_KV_CONTEXT_LENGTH,          hparams.n_ctx_train);
     ml.get_key(LLM_KV_EMBEDDING_LENGTH,        hparams.n_embd);
     ml.get_key(LLM_KV_EMBEDDING_LENGTH_OUT,    hparams.n_embd_out_impl, false);

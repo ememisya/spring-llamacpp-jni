@@ -350,6 +350,16 @@ llama_model_t5::graph<true>::graph(const llama_model & model, const llm_graph_pa
             LLM_NORM_RMS, -1);
 
     cb(cur, "result_norm", -1);
+
+    if (model.arch == LLM_ARCH_T5ENCODER) {
+        const auto & encoder = static_cast<const llama_model_t5encoder &>(model);
+        if (encoder.down_proj) {
+            cur = ggml_mul_mat(ctx0, encoder.down_proj, cur);
+            cur = ggml_add(ctx0, cur, encoder.down_proj_b);
+            cb(cur, "result_down_proj", -1);
+        }
+    }
+
     res->t_embd = cur;
 
     ggml_build_forward_expand(gf, cur);

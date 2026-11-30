@@ -11,6 +11,14 @@ void llama_model_t5encoder::load_arch_tensors(llama_model_loader &) {
 
     const auto n_rel_attn_bkts = hparams.n_rel_attn_bkts;
 
+    const int64_t n_embd_out = hparams.n_embd_out();
+    if (n_embd_out != n_embd) {
+        down_proj = create_tensor(
+            tn(LLM_TENSOR_T5ENCODER_DOWN_PROJ), {n_embd, n_embd_out}, 0);
+        down_proj_b = create_tensor(
+            tn(LLM_TENSOR_T5ENCODER_DOWN_PROJ_B), {n_embd_out}, 0);
+    }
+
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
     // output

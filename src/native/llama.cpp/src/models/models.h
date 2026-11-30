@@ -1767,6 +1767,8 @@ struct llama_model_t5 : public llama_model_base {
 
 struct llama_model_t5encoder : public llama_model_base {
     llama_model_t5encoder(const struct llama_model_params & params) : llama_model_base(params) {}
+    ggml_tensor * down_proj = nullptr;
+    ggml_tensor * down_proj_b = nullptr;
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
 
