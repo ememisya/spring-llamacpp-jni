@@ -1,8 +1,8 @@
 package com.ememisya.llamacpp.repository;
 
 import com.ememisya.llamacpp.domain.ChatParams;
-import com.ememisya.llamacpp.domain.ChatParamsLog;
-import com.ememisya.llamacpp.model.ChatParamsLogIdentifierModel;
+import com.ememisya.llamacpp.domain.ChatState;
+import com.ememisya.llamacpp.model.ChatStateIdentifier;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,10 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Data JPA integration tests for {@link ChatParamsLogRepository}.
+ * Data JPA integration tests for {@link ChatStateRepository}.
  */
 @DataJpaTest
-class ChatParamsLogRepositoryTest {
+class ChatStateRepositoryTest {
 
     /**
      * Entity manager helper for test setups.
@@ -32,12 +32,12 @@ class ChatParamsLogRepositoryTest {
      * Repository instance under test.
      */
     @Autowired
-    private ChatParamsLogRepository repository;
+    private ChatStateRepository repository;
 
     /**
      * Default constructor required by Checkstyle.
      */
-    ChatParamsLogRepositoryTest() {
+    ChatStateRepositoryTest() {
     }
 
     /**
@@ -51,17 +51,17 @@ class ChatParamsLogRepositoryTest {
         entityManager.persist(params);
 
         LocalDateTime t1 = LocalDateTime.of(2026, 1, 10, 10, 0);
-        ChatParamsLog log1 = new ChatParamsLog(t1, params);
+        ChatState log1 = new ChatState(t1, params);
         entityManager.persist(log1);
         
 
-        List<ChatParamsLog> result = repository.findByTimestampBetween(
+        List<ChatState> result = repository.findByTimestampBetween(
                 LocalDateTime.of(2026, 1, 1, 0, 0),
                 LocalDateTime.of(2026, 1, 31, 23, 59)
         );
 
         assertEquals(1, result.size());
-        assertEquals("Log 1", result.get(0).getChatParams().getScratchPad());
+        assertEquals("Log 1", result.get(0).getActiveChatParams().getScratchPad());
     }
 
     /**
@@ -78,14 +78,14 @@ class ChatParamsLogRepositoryTest {
         params2.setScratchPad("Newer");
         entityManager.persist(params2);
 
-        entityManager.persist(new ChatParamsLog(LocalDateTime.of(2026, 1, 1, 10, 0), params1));
-        entityManager.persist(new ChatParamsLog(LocalDateTime.of(2026, 1, 2, 10, 0), params2));
+        entityManager.persist(new ChatState(LocalDateTime.of(2026, 1, 1, 10, 0), params1));
+        entityManager.persist(new ChatState(LocalDateTime.of(2026, 1, 2, 10, 0), params2));
 
-        Optional<ChatParamsLog> result = repository
+        Optional<ChatState> result = repository
                 .findFirstByTimestampLessThanOrderByTimestampDesc(LocalDateTime.of(2026, 1, 3, 0, 0));
 
         assertTrue(result.isPresent());
-        assertEquals("Newer", result.get().getChatParams().getScratchPad());
+        assertEquals("Newer", result.get().getActiveChatParams().getScratchPad());
     }
 
     /**
@@ -98,9 +98,9 @@ class ChatParamsLogRepositoryTest {
         params.setScratchPad("Projection Test");
         entityManager.persist(params);
 
-        entityManager.persist(new ChatParamsLog(LocalDateTime.of(2026, 5, 20, 12, 0), params));
+        entityManager.persist(new ChatState(LocalDateTime.of(2026, 5, 20, 12, 0), params));
 
-        List<ChatParamsLogIdentifierModel> results = repository.findByYear(2026);
+        List<ChatStateIdentifier> results = repository.findByYear(2026);
 
         assertEquals(1, results.size());
         assertEquals(2026, results.get(0).getTimestamp().getYear());

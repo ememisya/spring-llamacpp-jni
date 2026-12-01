@@ -3,27 +3,30 @@ package com.ememisya.llamacpp.controller;
 import com.ememisya.llamacpp.ChatMessageRole;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
-import com.ememisya.llamacpp.domain.ChatParamsLog;
-import com.ememisya.llamacpp.model.ChatParamsLogIdentifierModel;
-import com.ememisya.llamacpp.repository.ChatMessageRepository;
-import com.ememisya.llamacpp.repository.ChatParamsLogRepository;
-import com.ememisya.llamacpp.repository.ChatParamsRepository;
+import com.ememisya.llamacpp.domain.ChatState;
+import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.ChatStateView;
+import com.ememisya.llamacpp.model.ChatStateView.ChatParamsView;
+import com.ememisya.llamacpp.model.SaveChatStateRequest;
+import com.ememisya.llamacpp.model.ChatStateIdentifier;
+import com.ememisya.llamacpp.model.ChatStateConfiguration;
+import com.ememisya.llamacpp.model.FeatureSlotsRequest;
+import com.ememisya.llamacpp.repository.ChatStateRepository;
+import com.ememisya.llamacpp.service.ChatStateService;
 import com.ememisya.llamacpp.service.LlamaCppService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +35,6 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * MockMvc integration tests for {@link ChatController}.
  */
-@WebMvcTest(ChatController.class)
+@WebMvcTest({ChatController.class, ChatStateController.class})
 class ChatControllerTest {
 
     /**
@@ -63,22 +64,14 @@ class ChatControllerTest {
     private ObjectMapper objectMapper;
 
     /**
-     * Mocked repository for {@link ChatParamsLog} entities.
+     * Mocked repository for {@link ChatState} entities.
      */
     @MockitoBean
-    private ChatParamsLogRepository chatParamsLogRepository;
+    private ChatStateRepository chatStateRepository;
 
-    /**
-     * Mocked repository for {@link ChatParams} entities.
-     */
+    /** State persistence service. */
     @MockitoBean
-    private ChatParamsRepository chatParamsRepository;
-
-    /**
-     * Mocked repository for {@link ChatMessage} entities.
-     */
-    @MockitoBean
-    private ChatMessageRepository chatMessageRepository;
+    private ChatStateService states;
 
     /**
      * Mocked service for interacting with native llama.cpp bindings.
@@ -103,9 +96,9 @@ class ChatControllerTest {
         ChatParams params = new ChatParams();
         params.setScratchPad("Log test pad");
 
-        ChatParamsLog log = new ChatParamsLog(LocalDateTime.now(), params);
+        ChatState log = new ChatState(LocalDateTime.now(), params);
 
-        when(chatParamsLogRepository.findFirstByTimestampLessThanOrderByTimestampDesc(any(LocalDateTime.class)))
+        when(chatStateRepository.findFirstByTimestampLessThanOrderByTimestampDesc(any(LocalDateTime.class)))
                 .thenReturn(Optional.of(log));
 
         mockMvc.perform(get("/v1/chat/last"))
@@ -121,7 +114,7 @@ class ChatControllerTest {
     @Test
     @DisplayName("GET /v1/chat/last - Not Found")
     void testGetLastEntryNotFound() throws Exception {
-        when(chatParamsLogRepository.findFirstByTimestampLessThanOrderByTimestampDesc(any(LocalDateTime.class)))
+        when(chatStateRepository.findFirstByTimestampLessThanOrderByTimestampDesc(any(LocalDateTime.class)))
                 .thenReturn(Optional.empty());
 
         mockMvc.perform(get("/v1/chat/last"))
@@ -129,171 +122,120 @@ class ChatControllerTest {
     }
 
     /**
-     * Tests successful retrieval of chat parameter log identifiers by year.
+     * Tests successful retrieval of saved chat state identifiers by year.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("GET /v1/chat/chat-params-log-identifiers - Success")
-    void testGetChatParamsLogIdentifierModels() throws Exception {
-        List<ChatParamsLogIdentifierModel> identifiers = Collections.emptyList();
-        when(chatParamsLogRepository.findByYear(2026)).thenReturn(identifiers);
+    @DisplayName("GET /v1/chat-states/identifiers - Success")
+    void testGetChatStateIdentifiers() throws Exception {
+        List<ChatStateIdentifier> identifiers = Collections.emptyList();
+        when(states.identifiers(2026)).thenReturn(identifiers);
 
-        mockMvc.perform(get("/v1/chat/chat-params-log-identifiers").param("year", "2026"))
+        mockMvc.perform(get("/v1/chat-states/identifiers").param("year", "2026"))
                 .andExpect(status().isOk())
                 .andExpect(content().json("[]"));
     }
 
     /**
-     * Tests successful retrieval of a chat parameter log by ID.
+     * Tests successful retrieval of a saved chat state by ID.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("GET /v1/chat/chat-params-log - Success")
-    void testGetChatParamsLogSuccess() throws Exception {
+    @DisplayName("GET /v1/chat-states/1 - Success")
+    void testGetChatStateSuccess() throws Exception {
         ChatParams params = new ChatParams();
         params.setScratchPad("Sample ScratchPad");
-        ChatParamsLog log = new ChatParamsLog(LocalDateTime.now(), params);
+        ChatState log = new ChatState(LocalDateTime.now(), params);
 
-        when(chatParamsLogRepository.findById(1L)).thenReturn(Optional.of(log));
+        when(states.get(1L)).thenReturn(new ChatStateView(1L, log.getTimestamp(), null,
+                new ChatParamsView(params, null), Map.of(), List.of(), null, List.of()));
 
-        mockMvc.perform(get("/v1/chat/chat-params-log").param("id", "1"))
+        mockMvc.perform(get("/v1/chat-states/1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.chatParams.scratchPad").value("Sample ScratchPad"));
     }
 
     /**
-     * Tests 404 response when chat parameter log is not found by ID.
+     * Tests 404 response when a saved chat state is not found by ID.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("GET /v1/chat/chat-params-log - Not Found")
-    void testGetChatParamsLogNotFound() throws Exception {
-        when(chatParamsLogRepository.findById(99L)).thenReturn(Optional.empty());
+    @DisplayName("GET /v1/chat-states/99 - Not Found")
+    void testGetChatStateNotFound() throws Exception {
+        when(states.get(99L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
 
-        mockMvc.perform(get("/v1/chat/chat-params-log").param("id", "99"))
+        mockMvc.perform(get("/v1/chat-states/99"))
                 .andExpect(status().isNotFound());
     }
 
     /**
-     * Tests deletion of a saved chat parameter log entry.
+     * Tests deletion of a saved chat state.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("DELETE /v1/chat/chat-params-log - Success")
-    void testDeleteChatParamsLogSuccess() throws Exception {
-        ChatParamsLog log = new ChatParamsLog();
-        when(chatParamsLogRepository.findById(1L)).thenReturn(Optional.of(log));
-        doNothing().when(chatParamsLogRepository).delete(log);
-
-        mockMvc.perform(delete("/v1/chat/chat-params-log").param("id", "1"))
+    @DisplayName("DELETE /v1/chat-states/1 - Success")
+    void testDeleteChatStateSuccess() throws Exception {
+        mockMvc.perform(delete("/v1/chat-states/1"))
                 .andExpect(status().isOk());
 
-        verify(chatParamsLogRepository).delete(log);
+        verify(states).delete(1L);
     }
 
     /**
-     * Tests 404 response when deleting a non-existent chat parameter log.
+     * Tests 404 response when deleting a non-existent chat state.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("DELETE /v1/chat/chat-params-log - Not Found")
-    void testDeleteChatParamsLogNotFound() throws Exception {
-        when(chatParamsLogRepository.findById(99L)).thenReturn(Optional.empty());
+    @DisplayName("DELETE /v1/chat-states/99 - Not Found")
+    void testDeleteChatStateNotFound() throws Exception {
+        doThrow(new ResponseStatusException(HttpStatus.NOT_FOUND)).when(states).delete(99L);
 
-        mockMvc.perform(delete("/v1/chat/chat-params-log").param("id", "99"))
+        mockMvc.perform(delete("/v1/chat-states/99"))
                 .andExpect(status().isNotFound());
     }
 
     /**
-     * Tests reloading the model.
+     * Tests saving a chat state with its parameters and transcript.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("POST /v1/chat/reload-model - Success")
-    void testReloadModel() throws Exception {
-        doNothing().when(llamaCppService).freeModel();
-        doNothing().when(llamaCppService).loadModel(any(Integer.class), any(Integer.class));
+    @DisplayName("POST /v1/chat-states - Saves parameters and messages")
+    void testPostChatState() throws Exception {
+        ChatParams settings = new ChatParams();
+        settings.setScratchPad("New Entry ScratchPad");
+        ChatMessage message = new ChatMessage(ChatMessageRole.USER, "Hello model");
+        ChatState savedLog = new ChatState(LocalDateTime.now(), settings);
+        savedLog.getMessages().add(message);
+        when(states.save(any(SaveChatStateRequest.class))).thenReturn(new ChatStateView(1L, savedLog.getTimestamp(),
+                null, new ChatParamsView(settings, null), Map.of(), List.of(), null, List.of(message)));
 
-        mockMvc.perform(post("/v1/chat/reload-model")
-                .param("modelIndex", "0"))
-                .andExpect(status().isOk());
-
-        verify(llamaCppService).freeModel();
-        verify(llamaCppService).loadModel(0, 0);
-    }
-
-    /**
-     * Tests retrieving the model slot.
-     *
-     * @throws Exception if perform operation fails
-     */
-    @Test
-    @DisplayName("GET /v1/chat/model-slot - Success")
-    void testGetModelSlot() throws Exception {
-        when(llamaCppService.getLoadedSlot()).thenReturn(2);
-
-        mockMvc.perform(get("/v1/chat/model-slot"))
-                .andExpect(status().isOk())
-                .andExpect(content().string("2"));
-    }
-
-    /**
-     * Tests getting the models list with labels and fallback paths.
-     *
-     * @throws Exception if perform operation fails
-     */
-    @Test
-    @DisplayName("GET /v1/chat/models-list - Success")
-    void testGetModelsList() throws Exception {
-        List<String> modelPaths = Arrays.asList("path/to/model1", "path/to/model2");
-        List<String> modelLabels = Arrays.asList("Model One");
-
-        when(llamaCppService.getModelPath()).thenReturn(modelPaths);
-        when(llamaCppService.getModelLabel()).thenReturn(modelLabels);
-
-        mockMvc.perform(get("/v1/chat/models-list"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0]").value("Model One"))
-                .andExpect(jsonPath("$[1]").value("#1"));
-    }
-
-    /**
-     * Tests persisting new chat parameters and generating a log entry.
-     *
-     * @throws Exception if perform operation fails
-     */
-    @Test
-    @DisplayName("POST /v1/chat/chat-params-log - Saves parameters and messages")
-    void testPostChatParamsLog() throws Exception {
-        ChatParams requestParams = new ChatParams();
-        requestParams.setScratchPad("New Entry ScratchPad");
-
-        ChatMessage message = new ChatMessage(null, ChatMessageRole.USER, "Hello model");
-        requestParams.getMessages().add(message);
-
-        ChatMessage savedMessage = new ChatMessage(null, ChatMessageRole.USER, "Hello model");
-        savedMessage.setId(10L);
-
-        ChatParams savedParams = new ChatParams();
-        savedParams.setScratchPad("New Entry ScratchPad");
-
-        ChatParamsLog savedLog = new ChatParamsLog(LocalDateTime.now(), savedParams);
-
-        when(chatMessageRepository.save(any(ChatMessage.class))).thenReturn(savedMessage);
-        when(chatParamsRepository.save(any(ChatParams.class))).thenReturn(savedParams);
-        when(chatParamsLogRepository.save(any(ChatParamsLog.class))).thenReturn(savedLog);
-
-        mockMvc.perform(post("/v1/chat/chat-params-log")
+        mockMvc.perform(post("/v1/chat-states")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(requestParams)))
+                .content(objectMapper.writeValueAsString(new SaveChatStateRequest(null, settings, List.of(message)))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.chatParams.scratchPad").value("New Entry ScratchPad"));
+                .andExpect(jsonPath("$.chatParams.scratchPad").value("New Entry ScratchPad"))
+                .andExpect(jsonPath("$.messages[0].content").value("Hello model"));
+    }
+
+    /** @throws Exception if the restore request fails */
+    @Test
+    void resetsNativeSelectionAfterRestoringTheCatalog() throws Exception {
+        final Long modelId = 47L;
+        final ChatStateConfiguration configuration = new ChatStateConfiguration(
+                new FeatureSlotsRequest(null, null, null), List.of());
+        when(states.restore(3L)).thenReturn(new ChatStateView(3L, LocalDateTime.now(), modelId,
+                new ChatParamsView(new ChatParams(), modelId), Map.of(), List.of(), configuration, List.of()));
+
+        mockMvc.perform(post("/v1/chat-states/3/restore")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.modelEntryId").value(modelId));
+
+        verify(llamaCppService).resetForRestore(modelId);
     }
 
     /**
@@ -304,25 +246,26 @@ class ChatControllerTest {
     @Test
     @DisplayName("POST /v1/chat/completions - Triggers chat inference")
     void testCompletions() throws Exception {
-        ChatParams requestParams = new ChatParams();
-        requestParams.setScratchPad("Prompt");
-        requestParams.getMessages().add(new ChatMessage(requestParams, ChatMessageRole.USER, "How are you?"));
-
-        when(llamaCppService.generate(any(ChatParams.class))).thenReturn("I am doing well!");
+        when(llamaCppService.generate(any(ChatRequest.class), eq(true))).thenReturn("I am doing well!");
 
         mockMvc.perform(post("/v1/chat/completions")
+                .param("forceNewContext", "true")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(requestParams)))
+                .content("""
+                        {"modelEntryId":47,"contextSize":512,"uBatchSize":32,"topK":17,
+                        "messages":[{"role":"user","content":"How are you?"}]}
+                        """))
                 .andExpect(status().isOk())
                 .andExpect(content().string("I am doing well!"));
 
-        verify(llamaCppService).freeContext();
-        verify(llamaCppService).initializeContext(
-                requestParams.getContextSize(),
-                requestParams.getBatchSize(),
-                requestParams.getuBatchSize()
-        );
-        verify(llamaCppService).generate(any(ChatParams.class));
+        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llamaCppService).generate(captor.capture(), eq(true));
+        ChatRequest request = captor.getValue();
+        assertEquals(47L, request.getModelEntryId());
+        assertEquals(512, request.getChatParams().getContextSize());
+        assertEquals(32, request.getChatParams().getuBatchSize());
+        assertEquals(17, request.getChatParams().getTopK());
+        assertEquals("How are you?", request.getMessages().get(0).getContent());
     }
 
     /**
@@ -334,7 +277,7 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/completions - Handles IllegalStateException")
     void testCompletionsException() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.generate(any(ChatParams.class))).thenThrow(new IllegalStateException("Failed"));
+        when(llamaCppService.generate(any(ChatRequest.class), eq(false))).thenThrow(new IllegalStateException("Failed"));
 
         mockMvc.perform(post("/v1/chat/completions")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -352,7 +295,7 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/encoder - Success")
     void testEncoderSuccess() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.encode(any(ChatParams.class), eq(false), eq(false), eq(false)))
+        when(llamaCppService.encode(any(ChatRequest.class), eq(false), eq(false), eq(false)))
                 .thenReturn("{\"result\":\"encoded\"}");
 
         mockMvc.perform(post("/v1/chat/encoder")
@@ -361,7 +304,7 @@ class ChatControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("{\"result\":\"encoded\"}"));
 
-        verify(llamaCppService).encode(any(ChatParams.class), eq(false), eq(false), eq(false));
+        verify(llamaCppService).encode(any(ChatRequest.class), eq(false), eq(false), eq(false));
     }
 
     /**
@@ -374,7 +317,7 @@ class ChatControllerTest {
     void testEncoderException() throws Exception {
         ChatParams requestParams = new ChatParams();
         doThrow(new IllegalStateException("Error"))
-                .when(llamaCppService).encode(any(ChatParams.class), eq(false), eq(false), eq(false));
+                .when(llamaCppService).encode(any(ChatRequest.class), eq(false), eq(false), eq(false));
 
         mockMvc.perform(post("/v1/chat/encoder")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -392,7 +335,7 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/encoder - Passes explicit decode to the service")
     void testEncoderWithDecode() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.encode(any(ChatParams.class), eq(false), eq(true), eq(true)))
+        when(llamaCppService.encode(any(ChatRequest.class), eq(false), eq(true), eq(true)))
                 .thenReturn("Error: Encoder inference failed");
 
         mockMvc.perform(post("/v1/chat/encoder")
@@ -405,61 +348,50 @@ class ChatControllerTest {
     }
 
     /**
-     * Tests Parler TTS generation, context-size clamping, batching, and embeddings.
+     * Tests that speech prompts and embeddings are forwarded to the inference service.
      *
      * @throws Exception if perform operation fails
      */
     @Test
     @DisplayName("POST /v1/chat/tts - Generates audio with optional embeddings")
     void testTtsSuccess() throws Exception {
-        ChatParams requestParams = new ChatParams();
-        requestParams.setContextSize(8192);
-        requestParams.setBatchSize(256);
-        requestParams.setuBatchSize(64);
-        requestParams.setEmbeddings(new float[][]{{0.25F, 0.75F}});
-        when(llamaCppService.generateTts(
-                any(ChatParams.class), nullable(float[][].class)))
-                .thenReturn("AQI=");
+        when(llamaCppService.generateTts(any(ChatRequest.class))).thenReturn("AQI=");
 
         mockMvc.perform(post("/v1/chat/tts")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(requestParams)))
+                .content("""
+                        {"modelEntryId":83,"contextSize":8192,"batchSize":256,"uBatchSize":64,
+                        "messages":[{"role":"user","content":"Speak this text."}],
+                        "embeddings":[[0.25,0.75]]}
+                        """))
                 .andExpect(status().isOk())
                 .andExpect(content().string("AQI="));
 
-        ArgumentCaptor<ChatParams> paramsCaptor
-                = ArgumentCaptor.forClass(ChatParams.class);
-        verify(llamaCppService).freeContext();
-        verify(llamaCppService).generateTts(
-                paramsCaptor.capture(), any(float[][].class));
-        assertEquals(4096, paramsCaptor.getValue().getContextSize());
-        assertEquals(256, paramsCaptor.getValue().getBatchSize());
-        assertEquals(64, paramsCaptor.getValue().getuBatchSize());
-        assertEquals(0.75F,
-                paramsCaptor.getValue().getEmbeddings()[0][1]);
+        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llamaCppService).generateTts(captor.capture());
+        ChatRequest request = captor.getValue();
+        assertEquals(83L, request.getModelEntryId());
+        assertEquals(8192, request.getChatParams().getContextSize());
+        assertEquals(256, request.getChatParams().getBatchSize());
+        assertEquals(64, request.getChatParams().getuBatchSize());
+        assertEquals(0.75F, request.getEmbeddings()[0][1]);
     }
 
     /**
-     * Tests that the legacy TTS path delegates to the same handler as /tts.
+     * Ensures replaced inference, model catalog, and chat state URLs are no longer mapped.
      *
      * @throws Exception if perform operation fails
      */
     @Test
-    @DisplayName("POST /v1/chat/tts-default - Alias for TTS generation")
-    void testTtsDefaultAlias() throws Exception {
-        ChatParams requestParams = new ChatParams();
-        when(llamaCppService.generateTts(
-                any(ChatParams.class), nullable(float[][].class)))
-                .thenReturn("AQI=");
-
-        mockMvc.perform(post("/v1/chat/tts-default")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(requestParams)))
-                .andExpect(status().isOk())
-                .andExpect(content().string("AQI="));
-
-        verify(llamaCppService).generateTts(
-                any(ChatParams.class), nullable(float[][].class));
+    void rejectsReplacedRoutes() throws Exception {
+        mockMvc.perform(post("/v1/chat/tts-default")).andExpect(status().isNotFound());
+        mockMvc.perform(post("/v1/chat/reload-model")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/model-slot")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/models-list")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/states")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/chat-params-log")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/state-identifiers")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/v1/chat/chat-params-log-identifiers")).andExpect(status().isNotFound());
     }
 
     /**
@@ -471,8 +403,7 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/tts - Handles IllegalStateException")
     void testTtsException() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.generateTts(
-                any(ChatParams.class), nullable(float[][].class)))
+        when(llamaCppService.generateTts(any(ChatRequest.class)))
                 .thenThrow(new IllegalStateException("Failed"));
 
         mockMvc.perform(post("/v1/chat/tts")
@@ -483,67 +414,15 @@ class ChatControllerTest {
     }
 
     /**
-     * Tests retrieval of frontend application settings and feature slots.
-     *
-     * @throws Exception if perform operation fails
-     */
-    @Test
-    @DisplayName("GET /v1/chat/application-config - Success")
-    void testGetApplicationConfig() throws Exception {
-        LlamaCppService.FeatureSlots featureSlots
-                = new LlamaCppService.FeatureSlots();
-        featureSlots.setBertEncoderSlot(0);
-        featureSlots.setT5EncoderSlot(1);
-        featureSlots.setTtsModelSlot(2);
-        when(llamaCppService.getFeatureSlots()).thenReturn(featureSlots);
-        when(llamaCppService.getTtsDescription())
-                .thenReturn("Thomas speaks in a ${emotion} tone.");
-        LlamaCppService.TtsSettings ttsSettings
-                = new Binder(new MapConfigurationPropertySource(Map.of(
-                        "llama.tts-settings.batch-size", 256,
-                        "llama.tts-settings.u-batch-size", 64)))
-                        .bind("llama.tts-settings", Bindable.of(LlamaCppService.TtsSettings.class))
-                        .get();
-        ttsSettings.setContextLength(2048);
-        ttsSettings.setTemperature(1.0f);
-        ttsSettings.setTopK(50);
-        ttsSettings.setMaxTokens(768);
-        ttsSettings.setMinP(0.125f);
-        ttsSettings.setRngSeed(42);
-        when(llamaCppService.getTtsSettings()).thenReturn(ttsSettings);
-
-        mockMvc.perform(get("/v1/chat/application-config"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.featureSlots.bertEncoderSlot").value(0))
-                .andExpect(jsonPath("$.featureSlots.t5EncoderSlot").value(1))
-                .andExpect(jsonPath("$.featureSlots.ttsModelSlot").value(2))
-                .andExpect(jsonPath("$.ttsDescription")
-                        .value("Thomas speaks in a ${emotion} tone."))
-                .andExpect(jsonPath("$.ttsSettings.contextLength").value(2048))
-                .andExpect(jsonPath("$.ttsSettings.batchSize").value(256))
-                .andExpect(jsonPath("$.ttsSettings.uBatchSize").value(64))
-                .andExpect(jsonPath("$.ttsSettings.temperature").value(1.0))
-                .andExpect(jsonPath("$.ttsSettings.topK").value(50))
-                .andExpect(jsonPath("$.ttsSettings.maxTokens").value(768))
-                .andExpect(jsonPath("$.ttsSettings.minP").value(0.125))
-                .andExpect(jsonPath("$.ttsSettings.rngSeed").value(42));
-
-        verify(llamaCppService).getFeatureSlots();
-        verify(llamaCppService).getTtsDescription();
-        verify(llamaCppService).getTtsSettings();
-    }
-
-    /**
-     * Tests token count endpoint when context is already initialized.
+     * Tests that token counting delegates to the inference service.
      *
      * @throws Exception if perform operation fails
      */
     @Test
     @DisplayName("POST /v1/chat/token-count - Success when context initialized")
-    void testGetTokenCountInitialized() throws Exception {
+    void testGetTokenCount() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.isContextInitialized()).thenReturn(true);
-        when(llamaCppService.getTokenCount(any(ChatParams.class))).thenReturn(42);
+        when(llamaCppService.getTokenCount(any(ChatRequest.class))).thenReturn(42);
 
         mockMvc.perform(post("/v1/chat/token-count")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -551,33 +430,7 @@ class ChatControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("42"));
 
-        verify(llamaCppService).getTokenCount(any(ChatParams.class));
-    }
-
-    /**
-     * Tests token count endpoint when context requires initialization.
-     *
-     * @throws Exception if perform operation fails
-     */
-    @Test
-    @DisplayName("POST /v1/chat/token-count - Initializes context if uninitialized")
-    void testGetTokenCountUninitialized() throws Exception {
-        ChatParams requestParams = new ChatParams();
-        when(llamaCppService.isContextInitialized()).thenReturn(false);
-        when(llamaCppService.getTokenCount(any(ChatParams.class))).thenReturn(15);
-
-        mockMvc.perform(post("/v1/chat/token-count")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(requestParams)))
-                .andExpect(status().isOk())
-                .andExpect(content().string("15"));
-
-        verify(llamaCppService).initializeContext(
-                requestParams.getContextSize(),
-                requestParams.getBatchSize(),
-                requestParams.getuBatchSize()
-        );
-        verify(llamaCppService).getTokenCount(any(ChatParams.class));
+        verify(llamaCppService).getTokenCount(any(ChatRequest.class));
     }
 
     /**
@@ -589,7 +442,7 @@ class ChatControllerTest {
     @DisplayName("POST /v1/chat/token-count - Handles IllegalStateException")
     void testGetTokenCountException() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.isContextInitialized()).thenThrow(new IllegalStateException("Error"));
+        when(llamaCppService.getTokenCount(any(ChatRequest.class))).thenThrow(new IllegalStateException("Error"));
 
         mockMvc.perform(post("/v1/chat/token-count")
                 .contentType(MediaType.APPLICATION_JSON)

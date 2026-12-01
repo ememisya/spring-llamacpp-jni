@@ -5,7 +5,7 @@ import java.time.LocalDateTime;
 /**
  * Projection representing a persisted chat state.
  */
-public interface ChatParamsLogIdentifierModel {
+public interface ChatStateIdentifier {
 
     /**
      * Returns the identifier.

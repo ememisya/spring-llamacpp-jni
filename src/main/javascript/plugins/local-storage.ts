@@ -1,7 +1,7 @@
 import { Store } from 'vuex'
-import type { ChatState } from '../types' // Adjust path to your state interface
+import type { ChatStoreState } from '../types' // Adjust path to your state interface
 
-export const localStoragePlugin = (store: Store<ChatState>) => {
+export const localStoragePlugin = (store: Store<ChatStoreState>) => {
   const STORAGE_KEY = 'spring-llamacpp-jni'
 
   const savedState = localStorage.getItem(STORAGE_KEY)
@@ -9,6 +9,8 @@ export const localStoragePlugin = (store: Store<ChatState>) => {
     try {
       const restoredState = JSON.parse(savedState)
       delete restoredState.applicationConfig
+      delete restoredState.models
+      delete restoredState.requestPending
       store.replaceState(Object.assign({}, store.state, restoredState))
     } catch (e) {
       console.debug('Could not load state from localStorage', e)
@@ -18,7 +20,7 @@ export const localStoragePlugin = (store: Store<ChatState>) => {
   store.subscribe((mutation, state) => {
     const stateToSave = { ...state } as Partial<typeof state>
     delete stateToSave.requestPending
-    delete stateToSave.applicationConfig
+    delete stateToSave.models
     stateToSave.chatList = state.chatList.map((message) => {
       const persistedMessage = { ...message }
       delete persistedMessage.audio

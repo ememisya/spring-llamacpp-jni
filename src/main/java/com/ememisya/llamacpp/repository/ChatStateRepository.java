@@ -1,19 +1,19 @@
 package com.ememisya.llamacpp.repository;
 
-import com.ememisya.llamacpp.domain.ChatParamsLog;
+import com.ememisya.llamacpp.domain.ChatState;
+import com.ememisya.llamacpp.model.ChatStateIdentifier;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import com.ememisya.llamacpp.model.ChatParamsLogIdentifierModel;
 
 /**
- * Repository for {@link ChatParamsLog} entities.
+ * Repository for {@link ChatState} entities.
  */
-public interface ChatParamsLogRepository
-        extends JpaRepository<ChatParamsLog, Long> {
+public interface ChatStateRepository
+        extends JpaRepository<ChatState, Long> {
 
     /**
      * Returns all log entries between two timestamps.
@@ -22,7 +22,7 @@ public interface ChatParamsLogRepository
      * @param end end timestamp (inclusive)
      * @return list of matching log entries
      */
-    List<ChatParamsLog> findByTimestampBetween(
+    List<ChatState> findByTimestampBetween(
             final LocalDateTime start,
             final LocalDateTime end);
 
@@ -33,17 +33,17 @@ public interface ChatParamsLogRepository
      * @param end upper timestamp bound
      * @return optional containing the matching log entry
      */
-    Optional<ChatParamsLog>
+    Optional<ChatState>
             findFirstByTimestampLessThanOrderByTimestampDesc(
                     final LocalDateTime end);
 
     /**
-     * Returns all chat states ordered by timestamp descending.
+     * Lists saved chat state identifiers for a year.
      *
-     * @param year pagination information
-     * @return page of chat states
+     * @param year selected calendar year
+     * @return identifiers for that year
      */
-    @Query("SELECT c FROM ChatParamsLog c WHERE EXTRACT(YEAR FROM c.timestamp) = :year")
-    List<ChatParamsLogIdentifierModel> findByYear(@Param("year") final int year);
+    @Query("SELECT c.id AS id, c.timestamp AS timestamp FROM ChatState c WHERE EXTRACT(YEAR FROM c.timestamp) = :year")
+    List<ChatStateIdentifier> findByYear(@Param("year") final int year);
 
 }

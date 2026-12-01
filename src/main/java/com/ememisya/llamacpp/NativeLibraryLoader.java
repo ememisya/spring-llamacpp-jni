@@ -34,11 +34,6 @@ public final class NativeLibraryLoader {
     private static boolean loaded = false;
 
     /**
-     * Shared temporary directory containing all extracted native libraries.
-     */
-    private static Path sharedTempDir;
-
-    /**
      * Utility class constructor.
      *
      * <p>
@@ -72,11 +67,11 @@ public final class NativeLibraryLoader {
                         "No native libraries found in classpath");
             }
 
-            sharedTempDir = Files.createTempDirectory("jni_libs_");
+            final Path sharedTempDir = Files.createTempDirectory("jni_libs_");
             sharedTempDir.toFile().deleteOnExit();
 
             for (String lib : libs) {
-                extractToSharedDir(lib);
+                extractToSharedDir(lib, sharedTempDir);
             }
 
             for (String lib : libs) {
@@ -153,10 +148,11 @@ public final class NativeLibraryLoader {
      * directory.
      *
      * @param filename native library filename
+     * @param sharedTempDir directory for the extracted libraries
      * @throws IOException if the library cannot be found or copied
      */
     private static void extractToSharedDir(
-            final String filename) throws IOException {
+            final String filename, final Path sharedTempDir) throws IOException {
 
         try (InputStream in = NativeLibraryLoader.class
                 .getResourceAsStream("/" + filename)) {

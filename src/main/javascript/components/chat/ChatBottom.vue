@@ -35,7 +35,6 @@
 
 <script setup lang="ts">
   defineProps<{
-    editing: number[]
     messagesLength: number
     maxTokens: number
     currentTokens: number

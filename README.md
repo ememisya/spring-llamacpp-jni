@@ -2,6 +2,103 @@
 
 ![](assets/sample_interface.png)
 
+The application keeps one model in native memory at a time. Each inference
+request identifies its model by catalog ID, so the chat selection stays
+available while the backend loads encoder or speech models.  This is done to
+keep the application memory footprint small so that it can run on common gaming
+desktops and laptops with CUDA capable NVIDIA cards.
+
+Parler-TTS GGUF files are available from:
+
+  * [mmwillet2/Parler_TTS_GGUF on Hugging Face](https://huggingface.co/mmwillet2/Parler_TTS_GGUF)
+  * [ememisya/parler-tts-gguf on Hugging Face](https://huggingface.co/ememisya/parler-tts-gguf)
+
+By running the models locally you own your data and preserve your privacy.
+
+#### Model catalog and saved chats
+
+Open the settings drawer and choose **Add model**. Enter a display name, the
+path to a GGUF file on the backend host, the GPU-layer count, and the model's
+role. Use `0` for CPU only or `-1` to offload all layers. Choose **Load** to
+switch chat models using the picker above **System Message**.
+
+Under **Manage Settings**, open **Registered models** and select an entry to 
+configure **Model parameters** and select **Save model**, or choose
+**Delete model** and confirm to remove the registration and its model defaults.
+The new layer count applies the next time the app uses that model.
+
+**Save state** creates a restore point. Each restore point
+owns its database records. **Load state** replaces the working configuration
+and transcript with those values, including saved GGUF paths and GPU layers.
+The GGUF files still need to be available at the saved paths.
+
+#### Speech features
+
+Assign each model a role in the model editor. Then open **Feature Slots** in
+the settings drawer, choose the model you want for each stage, and select
+**Save feature slots**. Clear a selection to turn that stage off.
+
+- **GoEmotions encoder** classifies the assistant response. Its scores
+  determine the emotion used in the speech description. If absent, the
+  description uses `happy`.
+- **T5 text encoder** embeds the speech description and sends the embeddings
+  to Parler. If absent, Parler uses its own conditioning.
+- **Parler text to speech** generates audio for assistant responses. If
+  absent, the app uses text chat.
+
+Generated audio for the current conversation stays in the browser.
+
+#### Chat Flow
+
+The settings drawer shows **Chat Flow** when at least two chat models and a
+GoEmotions encoder are registered. Add rules, arrange them in priority order,
+and select **Save rules**. Each rule has optional previous-model conditions,
+one or more emotion conditions, and a destination chat model.
+
+Chat Flow classifies the latest assistant reply on a 0–100 percentage scale.
+Select any number of previous models to match any one of them. Leave the field
+empty to match any chat model. AND takes precedence over OR in the emotion
+conditions. The first matching rule loads its destination for the next turn,
+using that model’s saved defaults. For example, you can choose a model when
+`(anger > 30 AND curiosity >= 17) OR joy <= 5`.
+
+Rules with unavailable destinations are skipped and can
+be fixed edited in the dialog.
+
+#### Registered model settings
+
+- **Chat** has context, batching, generation, and sampling controls.
+- **GoEmotions (BERT)** and **T5** each have their own context size, batch size,
+  and micro-batch size.
+- **Parler** adds temperature, top-K, min-P, seed, max tokens, and voice
+  description to the context and batch controls. Set max tokens to `0` to
+  use the model's generation limit. The available context also limits audio
+  generation. Use `${emotion}` in the description to insert the detected
+  emotion, or clear the description to skip T5 conditioning.
+
+#### Frontend API connection
+
+Spring supplies the browser's API settings at runtime from `application.yml`.
+Override these values in each deployment's Spring config without rebuilding Vue.
+
+```yaml
+frontend:
+  api-base-url: /v1/
+  api-timeout: 3000000 # milliseconds, or 0 for no timeout
+```
+
+The default `/v1/` uses the same host and port as the page. If you deploy the
+frontend separately, forward `/v1` from its host to Spring so the page can
+fetch its runtime configuration and use the API. You can also set
+`api-base-url` to a full public API URL when that origin allows browser
+requests from the frontend. The configuration is loaded from
+`/v1/frontend-config` on the page's host in either case.
+
+Vite forwards `/v1` to `http://127.0.0.1:8081` by default. If Spring listens
+elsewhere during development, set `VITE_BACKEND_URL` when starting Vite or
+in the corresponding Vite mode's env file. For example, with Spring on port
+9000, run `VITE_BACKEND_URL=http://127.0.0.1:9000 npm run dev`.
+
 ### Building
 
 ```
@@ -17,7 +114,18 @@ mvn clean -Dall=true
 When "all" is set to true, native builds are also removed to skip front-end
 (node_modules) include *skipFrontend* switch
 
+### Testing
+
+```
+mvn verify
+```
+
+to skip front-end tests include *skipFrontend* switch
+
 ### Running Locally
+
+Rebuild the JNI bridge with `mvn compile -DcompileJNI=true` when upgrading an
+existing build that already has llama.cpp compiled.
 
 To run the back-end simply execute:
 
@@ -31,140 +139,7 @@ To run the front-end simply execute:
 npm run dev
 ```
 
-### Model slots and speech features
-
-This application only keeps a single model in memory at a time.  It will load
-and unload models throughout the chat-flow.  It was built to be locally runnable
-on an average laptop/pc with an NVIDIA card.
-
-Models are configured as parallel lists under `llama` in
-`src/main/resources/application.yml`. A model's zero-based slot is its position
-in those lists: slot `0` is the first item, slot `1` is the second, and so on.
-Keep each path, label, GPU-layer count, and feature-slot number pointed at the
-intended model.
-
-```yaml
-llama:
-  model-path:
-    - /models/chat-model.gguf
-    - /models/goemotions-bert.gguf
-    - /models/flan-t5-large.gguf
-    - /models/parler-tts.gguf
-  model-label:
-    - Chat model
-    - GoEmotions BERT
-    - FLAN-T5
-    - Parler TTS
-  gpu-layers:
-    - 32 # slot 0: chat model
-    - 0  # slot 1: BERT
-    - 0  # slot 2: T5
-    - 24 # slot 3: Parler
-  feature-slots:
-    bert-encoder-slot: 1
-    t5-encoder-slot: 2
-    tts-model-slot: 3
-  tts-description: 'Thomas speaks moderately slowly in a ${emotion} tone with emphasis and high quality audio.'
-```
-
-Use paths for the GGUF files you have installed. `gpu-layers` sets how many
-layers of each model to offload to the GPU; adjust the example values for the
-model architecture and available VRAM. `model-path` and `gpu-layers` must have
-the same number of entries. Keep `model-label` in the same order and provide
-one label per model so the UI names each slot clearly. If a label is omitted,
-the model list falls back to a `#<slot>` label.
-
-The feature-slot values are zero-based indexes into these lists, not separate
-model IDs. In the example, BERT is slot 1, T5 is slot 2, and Parler is slot 3.
-The chat model is initially loaded from slot 0. When a feature is used, the
-backend temporarily loads the configured feature model and then restores the
-model slot that was selected before the chat request.
-
-The chat flow uses configured speech features in this order:
-
-- **`bert-encoder-slot`**: classify the generated assistant response with the
-  GoEmotions model. Its scores determine the emotion word used in the T5
-  description. The classifier appears in the assistant bubble while editing
-  that message. If BERT is unset, the description uses `happy` and no
-  classifier is attached to the message.
-- **`t5-encoder-slot`**: encode the description in `tts-description` and pass
-  those embeddings to Parler. The `${emotion}` placeholder is replaced with
-  the selected emotion. If T5 is unset, Parler runs without external
-  embeddings.
-- **`tts-model-slot`**: generate audio from the assistant response with Parler.
-  The generated audio is attached to the assistant message and plays
-  automatically. If the Parler slot is unset, the assistant response is shown
-  as text and the BERT/T5/Parler speech pipeline is skipped.
-
-All three slots are optional. If `tts-description` is omitted, the backend's
-default description template is used. The frontend reads the current feature
-slots and description from `GET /v1/chat/application-config`.
-
-Parler-TTS GGUF files are available from:
-
-  * [mmwillet2/Parler_TTS_GGUF on Hugging Face](https://huggingface.co/mmwillet2/Parler_TTS_GGUF)
-  * [ememisya/parler-tts-gguf on Hugging Face](https://huggingface.co/ememisya/parler-tts-gguf)
-
-
-### Parler context and sampling settings
-
-Configure optional Parler overrides under `llama.tts-settings`.
-
-```yaml
-llama:
-  feature-slots:
-    tts-model-slot: 3
-  tts-settings:
-    context-length: 4096
-    batch-size: 512
-    u-batch-size: 128
-    temperature: 1.0
-    top-k: 150
-    min-p: 0.05
-    rng-seed: 42
-    max-tokens: 0
-```
-
-These are the context, batch, and sampler settings the TTS decoder reads
-from a TTS request. Set a value here to override that field for browser and
-API requests. Omit or comment out a field to use the Chat Settings value or
-the value supplied by the API caller.  This is a good idea because rarely
-will the values match a TTS model and the chat model.
-
-- `context-length` sets the context size for spoken text and audio decoder
-  steps.
-- `batch-size` (`n_batch`) limits how many spoken-text tokens Parler submits
-  per prompt-processing call. llama.cpp caps it at the effective context size.
-- `u-batch-size` (`n_ubatch`) limits how many of those tokens llama.cpp
-  processes together and affects the size of its reserved compute buffers.
-  llama.cpp caps it at the effective batch size. Both settings take positive
-  integers.
-- `temperature` controls how strongly the sampler favors higher-scoring tokens.
-- `top-k` keeps up to that many candidates per audio codebook. A value at or
-  above the candidate count leaves all eligible candidates in the pool.
-- `min-p` filters candidates whose probability is below the specified fraction
-  of the most likely candidate's probability. Use a value between 0 and 1,
-  exclusive, or use `0` to turn off the filter.
-- `rng-seed` sets the random seed for audio token sampling.
-
-After prompt processing, Parler advances one autoregressive step at a time,
-with one token per codebook packed into each step. The DAC converts the
-resulting aligned frames to PCM in a separate graph.
-
-Set `max-tokens` to a positive number to cap audio decoder steps, or use
-`0` to select the Parler GGUF’s generation limit. Both are bounded by the
-context space available after the spoken text. Direct API callers can
-request the model limit by sending `maxTokens: 0` to the TTS endpoint.
-
-### Testing
-
-```
-mvn verify
-```
-
-to skip front-end tests include *skipFrontend* switch
-
-#### Common issues
+### Common issues
 
 ```
    No CMAKE_CUDA_COMPILER could be found.

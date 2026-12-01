@@ -6,7 +6,6 @@ describe('ChatBottom.vue', () => {
   it('displays correct message length count', () => {
     const wrapper = mount(ChatBottom, {
       props: {
-        editing: [],
         currentTokens: 5,
         maxTokens: 10,
         messagesLength: 3,
@@ -18,7 +17,7 @@ describe('ChatBottom.vue', () => {
 
   it('renders custom prepend slot content', () => {
     const wrapper = mount(ChatBottom, {
-      props: { editing: [], messagesLength: 0 },
+      props: { currentTokens: 0, maxTokens: 10, messagesLength: 0 },
       slots: {
         prepend: 'Custom Content',
       },

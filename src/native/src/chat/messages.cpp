@@ -57,31 +57,6 @@ bool load_message_accessors(JNIEnv* env, MessageAccessors& methods) {
 }
 
 /**
- * Gets the message list from a Java ChatParams object.
- *
- * @param env JNI environment
- * @param params Java request object
- * @return Java message list, or null if the getter cannot be called
- */
-jobject get_message_list(JNIEnv* env, jobject params) {
-    jclass paramsClass = env->GetObjectClass(params);
-    if (!paramsClass) {
-        llama_jni::check_java_exception(env, "Could not inspect Java request object");
-        throw std::runtime_error("Could not inspect Java request object");
-    }
-    jmethodID getter = env->GetMethodID(paramsClass, "getMessages", "()Ljava/util/List;");
-    if (!getter) {
-        env->DeleteLocalRef(paramsClass);
-        llama_jni::check_java_exception(env, "Could not resolve the Java messages getter");
-        throw std::runtime_error("Java request has no messages getter");
-    }
-    jobject result = env->CallObjectMethod(params, getter);
-    env->DeleteLocalRef(paramsClass);
-    llama_jni::check_java_exception(env, "Java messages getter failed");
-    return result;
-}
-
-/**
  * Loads size and indexed access methods from a Java message list.
  *
  * @param env JNI environment
@@ -267,18 +242,16 @@ std::string concatenate_message_content(const std::vector<llama_chat_message>& m
 }
 
 /**
- * Extracts Java ChatParams messages for llama.cpp.
+ * Converts a Java list of prompt messages for llama.cpp.
  *
  * @param env JNI environment
- * @param chatParamsObj Java request object
+ * @param list Java message list
  * @return native message list; call free_messages when finished
  */
-std::vector<llama_chat_message> extract_messages(JNIEnv* env, jobject chatParamsObj) {
+std::vector<llama_chat_message> extract_messages(JNIEnv* env, jobject list) {
     std::vector<llama_chat_message> output;
     MessageListCleanup cleanup{&output};
-    if (!env || !chatParamsObj) throw std::invalid_argument("Chat request is required");
-    jobject list = get_message_list(env, chatParamsObj);
-    if (!list) throw std::invalid_argument("Chat messages are required");
+    if (!env || !list) throw std::invalid_argument("Chat messages are required");
     MessageAccessors methods;
     load_message_accessors(env, methods);
     jmethodID size = nullptr;
@@ -288,7 +261,6 @@ std::vector<llama_chat_message> extract_messages(JNIEnv* env, jobject chatParams
     llama_jni::check_java_exception(env, "Could not read Java message list size");
     if (count <= 0) throw std::invalid_argument("At least one chat message is required");
     for (jint i = 0; i < count; ++i) append_message(env, list, get, i, methods, output);
-    env->DeleteLocalRef(list);
     cleanup.value = nullptr;
     return output;
 }

@@ -9,45 +9,45 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * Unit tests for {@link ChatParamsLog}.
+ * Unit tests for {@link ChatState}.
  */
-class ChatParamsLogTest {
+class ChatStateTest {
 
     /**
      * Default constructor required by Checkstyle.
      */
-    ChatParamsLogTest() {
+    ChatStateTest() {
     }
 
     /**
      * Tests parameterized constructor initialization.
      */
     @Test
-    @DisplayName("Should initialize ChatParamsLog using parameterized constructor")
+    @DisplayName("Should initialize ChatState using parameterized constructor")
     void testParameterizedConstructor() {
         LocalDateTime now = LocalDateTime.now();
         ChatParams params = new ChatParams();
-        ChatParamsLog log = new ChatParamsLog(now, params);
+        ChatState log = new ChatState(now, params);
 
         assertNull(log.getId());
         assertEquals(now, log.getTimestamp());
-        assertEquals(params, log.getChatParams());
+        assertEquals(params, log.getActiveChatParams());
     }
 
     /**
      * Tests field mutations via setters.
      */
     @Test
-    @DisplayName("Should mutate ChatParamsLog via setters")
+    @DisplayName("Should mutate ChatState via setters")
     void testSettersAndGetters() {
-        ChatParamsLog log = new ChatParamsLog();
+        ChatState log = new ChatState();
         LocalDateTime time = LocalDateTime.of(2026, 1, 1, 12, 0);
         ChatParams params = new ChatParams();
 
         log.setTimestamp(time);
-        log.setChatParams(params);
+        log.setUnassignedChatParams(params);
 
         assertEquals(time, log.getTimestamp());
-        assertEquals(params, log.getChatParams());
+        assertEquals(params, log.getActiveChatParams());
     }
 }

@@ -1,10 +1,7 @@
 import request, { getResponseBody, getTextResponse } from '@/utils/request'
 import type {
-  ChatParams,
-  ApiResponse,
-  ChatParamsLog,
-  ChatParamsLogIdentifierModel,
-  ApplicationConfig,
+  ChatRequest,
+  ChatStateIdentifier,
   ClassifierRequest,
   EncoderResponse,
   GoEmotionClassifier,
@@ -16,8 +13,21 @@ export interface EncoderOptions {
   decode?: boolean
 }
 
+/** Response from the latest-state endpoint, with the transcript inside its parameters. */
+export interface LegacyChatState extends ChatStateIdentifier {
+  chatParams: ChatRequest & { id?: number | null; systemMessage?: string }
+}
+
+export function getLast(time?: string): Promise<LegacyChatState> {
+  return request({
+    url: '/chat/last',
+    method: 'get',
+    params: { time },
+  }).then(getResponseBody<LegacyChatState>)
+}
+
 export function postEncoder(
-  data: ChatParams,
+  data: ChatRequest,
   options: EncoderOptions = {},
 ): Promise<EncoderResponse> {
   return request({
@@ -48,7 +58,7 @@ export function postClassifier(
   })
 }
 
-export function postTts(data: ChatParams): Promise<string> {
+export function postTts(data: ChatRequest): Promise<string> {
   return request({
     url: '/chat/tts',
     method: 'post',
@@ -60,7 +70,7 @@ export function postTts(data: ChatParams): Promise<string> {
 }
 
 export function postCompletions(
-  data: ChatParams,
+  data: ChatRequest,
   forceNewContext?: boolean,
 ): Promise<string> {
   if (forceNewContext) {
@@ -80,79 +90,10 @@ export function postCompletions(
   }).then((response) => getTextResponse(response, 'Completion'))
 }
 
-export function postTokenCount(data: ChatParams): Promise<ApiResponse<number>> {
+export function postTokenCount(data: ChatRequest): Promise<number> {
   return request({
     url: '/chat/token-count',
     method: 'post',
     data,
-  })
-}
-
-export function postChatParamsLog(
-  data: ChatParams,
-): Promise<ApiResponse<ChatParamsLog>> {
-  return request({
-    url: '/chat/chat-params-log',
-    method: 'post',
-    data,
-  })
-}
-
-export function getModelsList(): Promise<string[]> {
-  return request({
-    url: '/chat/models-list',
-    method: 'get',
-  }).then((response) => getResponseBody<string[]>(response))
-}
-
-export function getModelSlot(): Promise<number> {
-  return request({
-    url: '/chat/model-slot',
-    method: 'get',
-  }).then((response) => getResponseBody<number>(response))
-}
-
-export function getApplicationConfig(): Promise<ApplicationConfig> {
-  return request({
-    url: '/chat/application-config',
-    method: 'get',
-  }).then((response) => getResponseBody<ApplicationConfig>(response))
-}
-
-export function postReloadModel(
-  modelIndex: number,
-): Promise<ApiResponse<void>> {
-  return request({
-    url: '/chat/reload-model',
-    method: 'post',
-    params: { modelIndex },
-  })
-}
-
-export function getChatParamsLog(
-  id: number,
-): Promise<ApiResponse<ChatParamsLog>> {
-  return request({
-    url: '/chat/chat-params-log',
-    method: 'get',
-    params: { id },
-  })
-}
-
-export function deleteChatParamsLog(id: number): Promise<ApiResponse<void>> {
-  return request({
-    url: '/chat/chat-params-log',
-    method: 'delete',
-    params: { id },
-  })
-}
-
-export function getChatParamsLogIdentifiers(
-  year: number,
-): Promise<ApiResponse<ChatParamsLogIdentifierModel[]>> {
-  return request({
-    url: '/chat/chat-params-log-identifiers',
-    method: 'get',
-    params: { year },
-  })
+  }).then(getResponseBody<number>)
 }
