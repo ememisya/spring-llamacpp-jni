@@ -1,4 +1,5 @@
 import axios, { type AxiosInstance, type AxiosResponse } from 'axios'
+import { getFrontendConfig } from '@/api/frontend-config'
 import { showSnackbar } from '@/composables/useSnackbar'
 
 /** Accepts text returned directly by Axios or through an Axios response object. */
@@ -79,9 +80,15 @@ export function getRequestErrorMessage(
 }
 
 const instance: AxiosInstance = axios.create({
-  baseURL: 'http://localhost:8081/v1/',
+  baseURL: '/v1/',
   timeout: 3000000,
 })
+
+export async function configureRequest(): Promise<void> {
+  const { apiBaseUrl, apiTimeout } = await getFrontendConfig()
+  instance.defaults.baseURL = apiBaseUrl
+  instance.defaults.timeout = apiTimeout
+}
 
 instance.interceptors.request.use(
   (config) => {

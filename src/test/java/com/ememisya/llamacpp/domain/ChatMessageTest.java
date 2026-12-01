@@ -40,8 +40,7 @@ class ChatMessageTest {
     @Test
     @DisplayName("Should initialize ChatMessage using parameterized constructor")
     void testParameterizedConstructor() {
-        ChatParams params = new ChatParams();
-        ChatMessage message = new ChatMessage(params, ChatMessageRole.SYSTEM, "You are a helpful assistant.");
+        ChatMessage message = new ChatMessage(ChatMessageRole.SYSTEM, "You are a helpful assistant.");
 
         assertNull(message.getId());
         assertEquals(ChatMessageRole.SYSTEM, message.getRole());

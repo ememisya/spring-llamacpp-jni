@@ -168,7 +168,7 @@ llama_sampler* create_sampler(
 
 std::vector<llama_chat_message> extract_messages(
     JNIEnv* env,
-    jobject chatParamsObj
+    jobject messages
 );
 
 void free_messages(std::vector<llama_chat_message>& msgs);

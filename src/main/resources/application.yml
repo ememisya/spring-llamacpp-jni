@@ -1,46 +1,15 @@
 server:
+  address: 127.0.0.1
   port: 8081
   shutdown: immediate
+
+frontend:
+  api-base-url: /v1/
+  api-timeout: 3000000 # milliseconds, or 0 for no timeout
 
 llama:
   log-level: "INFO"
   enabled: true
-  model-path:
-      - '/models/chat-model-1.gguf'
-      - '/models/chat-model-2.gguf'
-      - '/models/chat-model-3.gguf'
-      - '/models/chat-model-4.gguf'
-      - '/models/flan-t5-large.gguf'
-      - '/models/goemotions-bert.gguf'
-      - '/models/parler-tts.gguf'
-  gpu-layers:
-      - 19
-      - 16
-      - 35
-      - 25
-      - 13
-      - 13
-      - 27
-  model-label:
-      - Chat Model 1
-      - Chat Model 2
-      - Chat Model 3
-      - Chat Model 4
-      - Text Encoder
-      - Emotion Encoder
-      - Speech Model
-  feature-slots:
-    bert-encoder-slot: 5
-    t5-encoder-slot: 4
-    tts-model-slot: 6
-  tts-settings:
-    max-tokens: 0 # Use the Parler GGUF generation limit.
-    context-length: 8192
-    # batch-size: 512
-    # u-batch-size: 128
-    temperature: 1.0
-    top-k: 150
-  tts-description: 'A speaker talks at a moderate pace in a \${emotion} tone with clear, natural audio.'
 
 spring:
   jackson:

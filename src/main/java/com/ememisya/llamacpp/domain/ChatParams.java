@@ -1,5 +1,8 @@
 package com.ememisya.llamacpp.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
@@ -10,10 +13,10 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Lob;
-import jakarta.persistence.OneToMany;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OrderColumn;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
-import jakarta.persistence.Transient;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,14 +26,13 @@ import java.util.List;
  * <p>
  * This includes:
  * <ul>
- * <li>Ordered chat messages (system, user, assistant)</li>
  * <li>Context and batch configuration</li>
  * <li>Sampler configuration (temperature, penalties, DRY, RNG seed, etc.)</li>
  * </ul>
  *
  * <p>
  * This entity is stored relationally instead of as a JSON CLOB, allowing full
- * queryability and normalization of message and sampler data.
+ * queryability and normalization of sampler data.
  */
 @Entity
 @Table(name = "chat_params")
@@ -44,10 +46,11 @@ public class ChatParams {
     private Long id;
 
     /**
-     * Ordered list of chat messages associated with this ChatParams instance.
+     * Model entry these parameters were configured for.
      */
-    @OneToMany(fetch = FetchType.EAGER)
-    private List<ChatMessage> messages = new ArrayList<>();
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY)
+    private ModelEntry modelEntry;
 
     /**
      * The raw text content of the scratch pad.
@@ -55,6 +58,14 @@ public class ChatParams {
     @Lob
     @Column(nullable = false)
     private String scratchPad;
+
+    /** System prompt saved as a model default. */
+    @Lob
+    private String systemMessage;
+
+    /** Optional speech description template for this Parler model. */
+    @Lob
+    private String ttsDescription;
 
     /**
      * Llama.cpp context size (n_ctx).
@@ -171,16 +182,40 @@ public class ChatParams {
     private int rngSeed = 42;
 
     /**
-     * Optional T5 encoder output supplied for Parler-TTS generation.
-     * This request-only value is passed through to JNI and is not persisted.
-     */
-    @Transient
-    private float[][] embeddings;
-
-    /**
      * Default constructor.
      */
     public ChatParams() {
+    }
+
+    /**
+     * Copies generation settings for a snapshot with its own database identity.
+     *
+     * @param source settings to copy
+     */
+    public ChatParams(final ChatParams source) {
+        scratchPad = source.getScratchPad();
+        systemMessage = source.getSystemMessage();
+        ttsDescription = source.getTtsDescription();
+        contextSize = source.getContextSize();
+        batchSize = source.getBatchSize();
+        uBatchSize = source.getuBatchSize();
+        maxTokens = source.getMaxTokens();
+        softLimit = source.getSoftLimit();
+        softLimitPenalty = source.getSoftLimitPenalty();
+        temperature = source.getTemperature();
+        minP = source.getMinP();
+        topK = source.getTopK();
+        bannedPhrases = new ArrayList<>(source.getBannedPhrases());
+        repeatPenalty = source.getRepeatPenalty();
+        freqPenalty = source.getFreqPenalty();
+        dynamicTemperature = source.getDynamicTemperature();
+        presencePenalty = source.getPresencePenalty();
+        penaltyLastN = source.getPenaltyLastN();
+        dryMultiplier = source.getDryMultiplier();
+        dryBase = source.getDryBase();
+        dryAllowedLength = source.getDryAllowedLength();
+        dryPenaltyLastN = source.getDryPenaltyLastN();
+        rngSeed = source.getRngSeed();
     }
 
     /**
@@ -193,21 +228,58 @@ public class ChatParams {
     }
 
     /**
-     * Returns the ordered list of chat messages.
+     * Returns the associated model's identifier.
      *
-     * @return chat messages
+     * @return model ID, or null for a state saved without a model
      */
-    public List<ChatMessage> getMessages() {
-        return messages;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public Long getModelEntryId() {
+        return modelEntry == null ? null : modelEntry.getId();
+    }
+
+    /** @return the associated model, or null */
+    @JsonIgnore
+    public ModelEntry getModelEntry() {
+        return modelEntry;
     }
 
     /**
-     * Sets the list of chat messages associated with this ChatParams instance.
+     * Associates these settings with a registered model.
      *
-     * @param messages list of ChatMessage objects
+     * @param modelEntry model entry
      */
-    public void setMessages(final List<ChatMessage> messages) {
-        this.messages = messages;
+    public void setModelEntry(final ModelEntry modelEntry) {
+        this.modelEntry = modelEntry;
+    }
+
+    /** Uses empty notes when persisting parameters without a scratch pad. */
+    @PrePersist
+    private void initializeScratchPad() {
+        if (scratchPad == null) {
+            scratchPad = "";
+        }
+    }
+
+    /** @return the model's system prompt, if supplied */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getSystemMessage() {
+        return systemMessage;
+    }
+
+    /** @param systemMessage system prompt for this model */
+    public void setSystemMessage(final String systemMessage) {
+        this.systemMessage = systemMessage;
+    }
+
+    /** @return the model's speech description template, if supplied */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getTtsDescription() {
+        return ttsDescription;
+    }
+
+    /** @param ttsDescription the speech description template */
+    public void setTtsDescription(final String ttsDescription) {
+        this.ttsDescription = ttsDescription;
     }
 
     /**
@@ -600,25 +672,6 @@ public class ChatParams {
      */
     public void setSoftLimitPenalty(final float softLimitPenalty) {
         this.softLimitPenalty = softLimitPenalty;
-    }
-
-    /**
-     * Returns T5 encoder output supplied for Parler-TTS generation.
-     *
-     * @return token embeddings, or {@code null} when no external conditioning
-     *         was supplied
-     */
-    public float[][] getEmbeddings() {
-        return embeddings;
-    }
-
-    /**
-     * Sets T5 encoder output for Parler-TTS generation.
-     *
-     * @param embeddings token-by-dimension T5 encoder output
-     */
-    public void setEmbeddings(final float[][] embeddings) {
-        this.embeddings = embeddings;
     }
 
 }

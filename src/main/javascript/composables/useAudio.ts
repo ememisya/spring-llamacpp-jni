@@ -140,8 +140,13 @@ export function useAudio() {
 
 /** Plays the completion tone through the browser's Web Audio API. */
 export function playBeep() {
+  if (typeof window === 'undefined') return
+  const audioWindow = window as typeof window & {
+    webkitAudioContext?: typeof AudioContext
+  }
   const AudioContextConstructor =
-    window.AudioContext || window.webkitAudioContext
+    audioWindow.AudioContext ?? audioWindow.webkitAudioContext
+  if (!AudioContextConstructor) return
   const ctx = new AudioContextConstructor()
   if (ctx.state === 'suspended') {
     void ctx.resume()

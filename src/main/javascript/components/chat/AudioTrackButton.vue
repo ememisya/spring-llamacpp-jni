@@ -26,21 +26,10 @@
     audioClips: string[]
   }>()
 
-  const {
-    playingAudioId,
-    playMessageAudio,
-    toggleMessageAudio,
-    stopMessageAudio,
-  } = useAudio()
+  const { playingAudioId, toggleMessageAudio, stopMessageAudio } = useAudio()
   const isPlaying = computed(() => playingAudioId.value === props.messageId)
 
-  function playTrack(audioClips = props.audioClips): Promise<boolean> {
-    return playMessageAudio(props.messageId, audioClips)
-  }
-
   onBeforeUnmount(() => stopMessageAudio(props.messageId))
-
-  defineExpose({ playTrack })
 </script>
 
 <style scoped lang="scss">

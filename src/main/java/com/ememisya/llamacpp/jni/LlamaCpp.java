@@ -1,6 +1,9 @@
 package com.ememisya.llamacpp.jni;
 
+import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * JNI bridge for interacting with the native llama.cpp library.
@@ -64,7 +67,18 @@ public class LlamaCpp {
      * @throws IllegalArgumentException if the model path is missing or empty
      * @throws IllegalStateException if the model cannot be loaded
      */
-    public native long loadModel(final String modelPath, final int gpuLayers);
+    public long loadModel(final String modelPath, final int gpuLayers) {
+        return loadModelFile(modelPath == null ? null : modelPath.getBytes(StandardCharsets.UTF_8), gpuLayers);
+    }
+
+    /**
+     * Passes a filesystem path as standard UTF-8, which llama.cpp expects.
+     *
+     * @param modelPath UTF-8 path bytes
+     * @param gpuLayers number of layers to offload
+     * @return loaded model pointer
+     */
+    private native long loadModelFile(final byte[] modelPath, final int gpuLayers);
 
     /**
      * Frees a previously loaded model.
@@ -78,7 +92,8 @@ public class LlamaCpp {
      * internally for this call.
      *
      * @param modelPtr pointer to the loaded model
-     * @param params chat parameters including messages and sampler settings
+     * @param params context and sampler settings
+     * @param messages prompt messages
      * @param isEncoder whether to run encoder inference only
      * @param thinking search templates in model and disable thinking if false
      * @param embeddings embeddings
@@ -86,7 +101,8 @@ public class LlamaCpp {
      * @throws IllegalArgumentException if inputs are invalid or unsupported
      * @throws IllegalStateException if native generation fails
      */
-    public native String generate(final long modelPtr, final ChatParams params,
+    public native String generateChat(final long modelPtr, final ChatParams params,
+            final List<ChatMessage> messages,
             final boolean isEncoder, final boolean thinking,
             final float[][] embeddings);
 
@@ -95,7 +111,8 @@ public class LlamaCpp {
      *
      * @param modelPtr pointer to the loaded model
      * @param ctxPtr pointer to an existing llama_context
-     * @param params chat parameters including messages and sampler settings
+     * @param params context and sampler settings
+     * @param messages prompt messages
      * @param isEncoder whether to run encoder inference only
      * @param thinking search templates in model and disable thinking if false
      * @param embeddings embeddings
@@ -103,10 +120,11 @@ public class LlamaCpp {
      * @throws IllegalArgumentException if inputs are invalid or unsupported
      * @throws IllegalStateException if native generation fails
      */
-    public native String generateWithContext(
+    public native String generateChatWithContext(
             final long modelPtr,
             final long ctxPtr,
             final ChatParams params,
+            final List<ChatMessage> messages,
             final boolean isEncoder,
             final boolean thinking,
             final float[][] embeddings
@@ -117,15 +135,15 @@ public class LlamaCpp {
      *
      * @param modelPtr pointer to the loaded model
      * @param ctxPtr pointer to an existing llama_context
-     * @param params chat parameters including messages and sampler settings
+     * @param messages prompt messages
      * @return number of tokens after tokenization
      * @throws IllegalArgumentException if the prompt is invalid
      * @throws IllegalStateException if token counting fails
      */
-    public native int getTokenCount(
+    public native int countChatTokens(
             final long modelPtr,
             final long ctxPtr,
-            final ChatParams params
+            final List<ChatMessage> messages
     );
 
     /**
@@ -158,7 +176,8 @@ public class LlamaCpp {
      * Runs encoder inference using a request-owned context.
      *
      * @param modelPtr pointer to the loaded model
-     * @param params request containing the messages to encode
+     * @param params context and sampler settings
+     * @param messages prompt messages
      * @param applyTemplate whether to apply the model's chat template
      * @param withEmbeddings whether to include encoder embeddings with decoded text
      * @param decode whether to run the decoder after encoding
@@ -167,9 +186,10 @@ public class LlamaCpp {
      *         a requested encoder or decoder
      * @throws IllegalStateException if encoder inference fails
      */
-    public native String encode(
+    public native String encodeChat(
             final long modelPtr,
             final ChatParams params,
+            final List<ChatMessage> messages,
             final boolean applyTemplate,
             final boolean withEmbeddings,
             final boolean decode

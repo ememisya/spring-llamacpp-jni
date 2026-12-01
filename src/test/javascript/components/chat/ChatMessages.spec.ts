@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ChatMessages from '@/components/chat/ChatMessages.vue'
 import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
+import type { ChatMessage } from '@/types'
 
 class MockAudio {
   paused = true
@@ -32,7 +33,7 @@ describe('ChatMessages.vue', () => {
   })
 
   it('renders chat messages and typing indicator correctly', () => {
-    const messages = [
+    const messages: ChatMessage[] = [
       { id: 1, role: 'user', content: 'Hi' },
       { id: 2, role: 'assistant', content: 'Hello' },
     ]
@@ -47,10 +48,14 @@ describe('ChatMessages.vue', () => {
 
     expect(wrapper.text()).toContain('Hi')
     expect(wrapper.text()).toContain('Hello')
+    expect(wrapper.get('[role="status"]').text()).toContain(
+      'Artificial intelligence is typing',
+    )
+    wrapper.unmount()
   })
 
   it('emits delete-message event when delete button is clicked in edit mode', async () => {
-    const messages = [{ id: 1, role: 'user', content: 'Hi' }]
+    const messages: ChatMessage[] = [{ id: 1, role: 'user', content: 'Hi' }]
 
     const wrapper = mount(ChatMessages, {
       props: {
@@ -70,6 +75,61 @@ describe('ChatMessages.vue', () => {
 
     expect(wrapper.emitted('delete-message')).toBeTruthy()
     expect(wrapper.emitted('delete-message')?.[0]).toEqual([1])
+    wrapper.unmount()
+  })
+
+  it('saves the edited message by ID even when its position changes', async () => {
+    const messages: ChatMessage[] = [
+      { id: 1, role: 'user', content: 'First' },
+      { id: 'reply', role: 'assistant', content: 'Second' },
+    ]
+    const wrapper = mount(ChatMessages, {
+      props: { typing: false, messages, editing: [] },
+    })
+
+    const text = wrapper.get<HTMLElement>('.assistant .text-field')
+    await text.trigger('click')
+    expect(wrapper.emitted('edit-message')).toEqual([['reply']])
+    await wrapper.setProps({ editing: ['reply'] })
+    text.element.innerText = 'Edited reply'
+    await wrapper.setProps({ messages: [messages[1], messages[0]] })
+    await wrapper.get('.assistant .btn-chat.float-right').trigger('click')
+
+    expect(wrapper.emitted('update-message-content')).toEqual([
+      [{ id: 'reply', content: 'Edited reply' }],
+    ])
+    wrapper.unmount()
+  })
+
+  it('deletes only the message swiped to the right', async () => {
+    const messages: ChatMessage[] = [
+      { id: 1, role: 'user', content: 'First' },
+      { id: 'reply', role: 'assistant', content: 'Second' },
+    ]
+    const wrapper = mount(ChatMessages, {
+      props: { typing: false, messages, editing: [] },
+    })
+    const row = wrapper.get('.v-list-item.assistant')
+    const touch = (clientX: number, clientY: number) => ({
+      clientX,
+      clientY,
+      identifier: 5,
+    })
+
+    await row.trigger('touchstart', { touches: [touch(20, 30)] })
+    await row.trigger('touchend', { changedTouches: [touch(230, 280)] })
+    await row.trigger('touchstart', { touches: [touch(20, 30)] })
+    await row.trigger('touchcancel')
+    await row.trigger('touchend', { changedTouches: [touch(230, 40)] })
+    expect(wrapper.find('.deleting').exists()).toBe(false)
+
+    await row.trigger('touchstart', { touches: [touch(20, 30)] })
+    await row.trigger('touchend', { changedTouches: [touch(230, 40)] })
+    expect(row.classes()).toContain('deleting')
+    expect(wrapper.find('.user.deleting').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper.emitted('delete-message')).toEqual([['reply']])
+    wrapper.unmount()
   })
 
   it('shows the GoEmotion panel only while an assistant message is edited', () => {
@@ -106,6 +166,7 @@ describe('ChatMessages.vue', () => {
       },
     })
     expect(edited.findComponent(GoEmotionClassifier).exists()).toBe(true)
+    edited.unmount()
   })
 
   it('moves the audio button between play and pause states', async () => {
@@ -134,7 +195,9 @@ describe('ChatMessages.vue', () => {
     const audioButton = wrapper.find('button.audio-toggle')
 
     expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
-    await audioButton.trigger('click')
+    await expect(
+      wrapper.vm.playMessageAudio(4, 'data:audio/wav;base64,AQI='),
+    ).resolves.toBe(true)
     await flushPromises()
     expect(audioButton.attributes('aria-label')).toBe('Pause assistant audio')
 

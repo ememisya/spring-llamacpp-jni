@@ -72,7 +72,7 @@
           <div
             class="v-event-drag-wrapper px-2 text-white cursor-pointer fill-height d-flex align-center"
             style="width: 100%; font-size: 14px"
-            @click.stop="showEventDetails(event)"
+            @click.stop="showEventDetails(event.id)"
           >
             <strong>{{ event.title }}</strong>
           </div>
@@ -98,10 +98,10 @@
           </p>
         </v-card-text>
         <v-card-actions>
-          <v-btn color="success" @click="emitGetChatParamsLog(selectedEvent)">
+          <v-btn color="success" @click="loadState(selectedEvent.id)">
             {{ $t('loadStateButtonTitle') }}
           </v-btn>
-          <v-btn color="error" @click="emitDeleteChatParamsLog(selectedEvent)">
+          <v-btn color="error" @click="deleteState(selectedEvent.id)">
             {{ $t('deleteStateButtonTitle') }}
           </v-btn>
           <v-spacer></v-spacer>
@@ -120,47 +120,49 @@
 <script setup lang="ts">
   import { ref, computed, watch, onMounted } from 'vue'
   import { VCalendar } from 'vuetify/components/VCalendar'
-  import type { CalendarEvent } from 'vuetify/labs/VCalendar'
-  import { MonthItem, ChatParamsLogIdentifierMap } from '@/types'
+  import type { ChatStateIdentifierMap } from '@/types'
   import { useI18n } from 'vue-i18n'
   const { locale } = useI18n()
   const { t } = useI18n()
 
-  //Props
-  defineProps<{
-    chatParamsLogIdentifierMap: ChatParamsLogIdentifierMap
+  const props = defineProps<{
+    chatStateIdentifierMap: ChatStateIdentifierMap
   }>()
 
-  // Emits
   const emit = defineEmits<{
-    (e: 'get-chat-params-log', calendarEvent: CalendarEvent): void
-    (e: 'delete-chat-params-log', calendarEvent: CalendarEvent): void
-    (e: 'get-chat-params-logs', year: number): void
+    (e: 'load-state', id: number): void
+    (e: 'delete-state', id: number): void
+    (e: 'select-year', year: number): void
   }>()
 
-  const chatParamsLogIdentifierMapModel =
-    defineModel<ChatParamsLogIdentifierMap>('chatParamsLogIdentifierMap')
+  interface SavedStateEvent {
+    title: string
+    start: string
+    end: string
+    allDay: boolean
+    id: number
+  }
 
-  const calendarRef = ref(null)
-  const calendarView = ref('month')
+  const calendarRef = ref<InstanceType<typeof VCalendar> | null>(null)
+  const calendarView = ref<'month' | 'day'>('month')
   const focusDate = ref(new Date())
   const detailsDialog = ref(false)
-  const selectedEvent = ref(null)
+  const selectedEvent = ref<SavedStateEvent | null>(null)
 
   onMounted(() => {
-    emit('get-chat-params-logs', new Date(focusDate.value).getFullYear())
+    emit('select-year', focusDate.value.getFullYear())
   })
 
   watch(
     () => focusDate.value?.getFullYear(),
     (newYear) => {
       if (newYear) {
-        emit('get-chat-params-logs', newYear)
+        emit('select-year', newYear)
       }
     },
   )
 
-  const monthsList: MonthItem[] = [
+  const monthsList = [
     { text: t('month0Name'), value: 0 },
     { text: t('month1Name'), value: 1 },
     { text: t('month2Name'), value: 2 },
@@ -210,17 +212,9 @@
     },
   })
 
-  const formattedEvents = computed<CalendarEvent[]>(() => {
-    // 1. Guard against an empty, null, or undefined Map
-    if (
-      !chatParamsLogIdentifierMapModel.value ||
-      chatParamsLogIdentifierMapModel.value.size === 0
-    )
-      return []
-
-    // 2. Extract all the arrays from the map values, flatten them, and map to CalendarEvents
-    return Array.from(chatParamsLogIdentifierMapModel.value.values())
-      .flatMap((logArray) => logArray) // Flattens the nested arrays into one single list
+  const formattedEvents = computed<SavedStateEvent[]>(() => {
+    return Array.from(props.chatStateIdentifierMap.values())
+      .flat()
       .map((item) => {
         const cleanTimestampString = item.timestamp.split('.')[0]
 
@@ -230,35 +224,38 @@
           end: cleanTimestampString,
           allDay: false,
           id: item.id,
-          rawTimestamp: item.timestamp,
         }
       })
   })
 
-  const switchToDayView = (event, eventPayload) => {
+  const switchToDayView = (
+    _event: Event,
+    eventPayload?: string | { date?: string; id?: string; value?: string },
+  ) => {
     const targetDateStr =
-      eventPayload?.date ||
-      eventPayload?.id ||
-      eventPayload?.value ||
-      eventPayload
+      typeof eventPayload === 'string'
+        ? eventPayload
+        : eventPayload?.date || eventPayload?.id || eventPayload?.value
     if (!targetDateStr) return
 
     const parts = String(targetDateStr).split(' ')[0].split('-')
     if (parts.length === 3) {
-      const localDate = new Date(parts[0], parts[1] - 1, parts[2])
+      const [year, month, day] = parts.map(Number)
+      const localDate = new Date(year, month - 1, day)
       focusDate.value = localDate
       calendarView.value = 'day'
     }
   }
 
-  const showEventDetails = (eventObj) => {
-    if (eventObj) {
-      selectedEvent.value = eventObj
+  const showEventDetails = (id: number) => {
+    const event = formattedEvents.value.find((item) => item.id === id)
+    if (event) {
+      selectedEvent.value = event
       detailsDialog.value = true
     }
   }
 
-  const formatReadableTime = (dateStr) => {
+  const formatReadableTime = (dateStr: string) => {
     if (!dateStr) return ''
     return new Date(dateStr).toLocaleString(locale.value, {
       dateStyle: 'medium',
@@ -270,14 +267,14 @@
     focusDate.value = new Date()
   }
 
-  function emitGetChatParamsLog(selectedEvent: CalendarEvent) {
+  function loadState(id: number) {
     detailsDialog.value = false
-    emit('get-chat-params-log', selectedEvent)
+    emit('load-state', id)
   }
 
-  function emitDeleteChatParamsLog(selectedEvent: CalendarEvent) {
+  function deleteState(id: number) {
     detailsDialog.value = false
-    emit('delete-chat-params-log', selectedEvent)
+    emit('delete-state', id)
   }
 </script>
 

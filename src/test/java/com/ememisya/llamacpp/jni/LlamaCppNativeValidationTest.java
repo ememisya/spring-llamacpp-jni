@@ -40,7 +40,7 @@ class LlamaCppNativeValidationTest {
         assertTrue(modelError.getMessage().contains("Model is required"));
 
         IllegalArgumentException generationError = assertThrows(IllegalArgumentException.class,
-                () -> bridge.generate(0, null, false, false, null));
+                () -> bridge.generateChat(0, null, null, false, false, null));
         assertTrue(generationError.getMessage().contains("Model and request are required"));
 
         IllegalArgumentException pathError = assertThrows(IllegalArgumentException.class,
@@ -60,15 +60,15 @@ class LlamaCppNativeValidationTest {
     @Test
     void rejectsMissingStatefulInputs() {
         IllegalArgumentException encoderError = assertThrows(IllegalArgumentException.class,
-                () -> bridge.encode(0, null, false, true, false));
+                () -> bridge.encodeChat(0, null, null, false, true, false));
         assertTrue(encoderError.getMessage().contains("Model and request"));
 
         IllegalArgumentException generationError = assertThrows(IllegalArgumentException.class,
-                () -> bridge.generateWithContext(1, 0, null, false, false, null));
+                () -> bridge.generateChatWithContext(1, 0, null, null, false, false, null));
         assertTrue(generationError.getMessage().contains("Model, context, and request"));
 
         IllegalArgumentException countError = assertThrows(IllegalArgumentException.class,
-                () -> bridge.getTokenCount(0, 0, null));
+                () -> bridge.countChatTokens(0, 0, null));
         assertTrue(countError.getMessage().contains("Model, context, and request"));
     }
 

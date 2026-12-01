@@ -1,58 +1,98 @@
-export type ChatMessageRole = 'user' | 'assistant' | 'system'
+import type { ChatFlow } from './chat-flow'
 
-export interface ChatParamsLogIdentifierModel {
+export type ChatMessageRole = 'user' | 'assistant' | 'system'
+export type ChatMessageId = string | number
+
+export interface ChatStateIdentifier {
   id: number
   timestamp: string
 }
 
-export type ChatParamsLogIdentifierMap = Map<
-  string,
-  ChatParamsLogIdentifierModel[]
->
+export type ChatStateIdentifierMap = Map<number, ChatStateIdentifier[]>
 
 export interface ChatMessage {
   content: string
   role: ChatMessageRole
-  id?: string | number
+  id?: ChatMessageId
   emotion?: GoEmotionClassifier
   audio?: string | string[]
 }
 
-export interface GoEmotionClassifier {
-  admiration: number
-  amusement: number
-  anger: number
-  annoyance: number
-  approval: number
-  caring: number
-  confusion: number
-  curiosity: number
-  desire: number
-  disappointment: number
-  disapproval: number
-  disgust: number
-  embarrassment: number
-  excitement: number
-  fear: number
-  gratitude: number
-  grief: number
-  joy: number
-  love: number
-  nervousness: number
-  optimism: number
-  pride: number
-  realization: number
-  relief: number
-  remorse: number
-  sadness: number
-  surprise: number
-  neutral: number
+export const GO_EMOTION_CATEGORIES = [
+  'admiration',
+  'amusement',
+  'anger',
+  'annoyance',
+  'approval',
+  'caring',
+  'confusion',
+  'curiosity',
+  'desire',
+  'disappointment',
+  'disapproval',
+  'disgust',
+  'embarrassment',
+  'excitement',
+  'fear',
+  'gratitude',
+  'grief',
+  'joy',
+  'love',
+  'nervousness',
+  'optimism',
+  'pride',
+  'realization',
+  'relief',
+  'remorse',
+  'sadness',
+  'surprise',
+  'neutral',
+] as const
+
+export type GoEmotionCategory = (typeof GO_EMOTION_CATEGORIES)[number]
+export type GoEmotionClassifier = Record<GoEmotionCategory, number>
+
+export interface ChatState extends ChatStateIdentifier {
+  modelEntryId?: number | null
+  chatParams: ChatParams
+  modelEntries?: ModelEntry[]
+  modelChatParams?: ModelChatParams
+  configuration?: ChatStateConfiguration | null
+  messages: ChatMessage[]
 }
 
-export interface ChatParamsLog {
-  chatParams: ChatParams
-  id: number | string
-  timestamp: number | string
+export type ModelChatParams = Partial<Record<number, ChatParams>>
+
+export interface ChatStateConfiguration {
+  featureSlots?: FeatureSlots
+  chatFlow?: ChatFlow
+}
+
+export interface SaveChatStateRequest {
+  modelEntryId: number | null
+  chatParams: ModelChatSettings
+  modelChatParams?: ModelChatParams
+  configuration?: ChatStateConfiguration
+  messages: ChatMessage[]
+}
+
+export type ModelPurpose = 'CHAT' | 'BERT_ENCODER' | 'T5_ENCODER' | 'TTS'
+
+export interface ModelEntryRequest {
+  label: string
+  path: string
+  gpuLayers: number
+  purpose: ModelPurpose
+}
+
+export interface ModelEntry extends ModelEntryRequest {
+  id: number
+}
+
+export interface FeatureSlots {
+  bertModelId: number | null
+  t5ModelId: number | null
+  ttsModelId: number | null
 }
 
 export interface EncoderEmbeddings {
@@ -71,25 +111,6 @@ export interface EncoderResponse {
 
 export interface ClassifierRequest {
   embeddings: number[][]
-}
-
-export interface ApplicationConfig {
-  featureSlots?: {
-    bertEncoderSlot?: number | null
-    t5EncoderSlot?: number | null
-    ttsModelSlot?: number | null
-  } | null
-  ttsDescription?: string | null
-  ttsSettings?: {
-    contextLength?: number | null
-    batchSize?: number | null
-    uBatchSize?: number | null
-    temperature?: number | null
-    topK?: number | null
-    maxTokens?: number | null
-    minP?: number | null
-    rngSeed?: number | null
-  } | null
 }
 
 export interface ChatSettings {
@@ -116,16 +137,37 @@ export interface ChatSettings {
   uBatchSize: number
 }
 
+export interface ModelChatSettings extends ChatSettings {
+  systemMessage: string
+}
+
+export type ChatTextSettings = Pick<
+  ModelChatSettings,
+  'systemMessage' | 'scratchPad'
+>
+
 export interface ChatParams extends ChatSettings {
-  id?: number
+  systemMessage?: string | null
+  ttsDescription?: string | null
+  id?: number | null
+  modelEntryId?: number | null
+}
+
+export interface ChatRequest extends ChatSettings {
+  modelEntryId: number | null
   messages: ChatMessage[]
   embeddings?: number[][]
 }
 
-export interface ChatState extends ChatSettings {
-  applicationConfig: ApplicationConfig | null
+export interface ChatStoreState extends ChatSettings {
+  models: ModelEntry[]
+  selectedModelId: number | null
+  chatStateSettings: {
+    modelChatParams: ModelChatParams
+    configuration: ChatStateConfiguration
+  } | null
   chatList: ChatMessage[]
   currentUserName: string
   systemMessage: string
-  requestPending: number
+  requestPending: boolean
 }

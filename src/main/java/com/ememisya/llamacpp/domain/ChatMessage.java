@@ -1,18 +1,31 @@
 package com.ememisya.llamacpp.domain;
 
 import com.ememisya.llamacpp.ChatMessageRole;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Lob;
+import jakarta.persistence.MapKeyColumn;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 
 /**
- * Represents a single chat message belonging to a {@link ChatParams} instance.
+ * Represents a single chat message belonging to a saved chat state.
  *
  * <p>
  * This entity stores the role and content of a message in a fully relational
@@ -45,14 +58,27 @@ public class ChatMessage {
 
     /**
      * The raw text content of the message.
-     *
-     * <p>
-     * Limited to 4000 characters to avoid excessive row size while still
-     * accommodating typical chat interactions.</p>
      */
     @Lob
     @Column(nullable = false)
     private String content;
+
+    /** Classifier scores associated with this assistant message. */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SELECT)
+    @CollectionTable(name = "chat_message_emotion", joinColumns = @JoinColumn(name = "message_id"))
+    @MapKeyColumn(name = "category", length = 32)
+    @Column(name = "score", nullable = false)
+    private Map<String, Double> emotion = new LinkedHashMap<>();
+
+    /** Generated speech clips in playback order. */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SELECT)
+    @CollectionTable(name = "chat_message_audio", joinColumns = @JoinColumn(name = "message_id"))
+    @OrderColumn(name = "clip_order")
+    @Column(name = "clip", nullable = false)
+    @Lob
+    private List<String> audio = new ArrayList<>();
 
     /**
      * Default constructor required by JPA.
@@ -63,17 +89,48 @@ public class ChatMessage {
     /**
      * Constructs a new chat message entity.
      *
-     * @param chatParams the owning {@link ChatParams} instance
      * @param role the message role
      * @param text the message content
      */
     public ChatMessage(
-            final ChatParams chatParams,
             final ChatMessageRole role,
             final String text
     ) {
         this.role = role;
         this.content = text;
+    }
+
+    /** @param source message to copy without its database ID */
+    public ChatMessage(final ChatMessage source) {
+        this(source.getRole(), source.getContent());
+        setEmotion(source.getEmotion());
+        setAudio(source.getAudio());
+    }
+
+    /** @return classifier scores */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, Double> getEmotion() {
+        return emotion;
+    }
+
+    /** @param emotion replacement classifier scores */
+    public void setEmotion(final Map<String, Double> emotion) {
+        final Map<String, Double> replacement = emotion == null ? Map.of() : new LinkedHashMap<>(emotion);
+        this.emotion.clear();
+        this.emotion.putAll(replacement);
+    }
+
+    /** @return generated clips in playback order */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<String> getAudio() {
+        return audio;
+    }
+
+    /** @param audio replacement generated clips */
+    public void setAudio(final List<String> audio) {
+        final List<String> replacement = audio == null ? List.of() : new ArrayList<>(audio);
+        this.audio.clear();
+        this.audio.addAll(replacement);
     }
 
     /**

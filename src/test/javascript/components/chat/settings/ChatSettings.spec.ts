@@ -2,13 +2,13 @@ import { mount } from '@vue/test-utils'
 import { describe, it, expect } from 'vitest'
 import { VNumberInput } from 'vuetify/components'
 import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
+import ModelChatParams from '@/components/chat/settings/ModelChatParams.vue'
+import type { ModelChatSettings } from '@/types'
 
 describe('ChatSettings.vue', () => {
-  const defaultProps = {
+  const settings: ModelChatSettings = {
     systemMessage: 'Initial System Message',
     scratchPad: '',
-    chatCount: 0,
-    disabled: false,
     contextSize: 2048,
     batchSize: 512,
     uBatchSize: 512,
@@ -31,46 +31,49 @@ describe('ChatSettings.vue', () => {
     temperature: 0.8,
   }
 
-  it('emits update-system-message when textarea value changes', async () => {
-    const wrapper = mount(ChatSettings, {
-      props: defaultProps,
-    })
+  it('updates the system message when a text edit is committed', async () => {
+    const textSettings = {
+      systemMessage: settings.systemMessage,
+      scratchPad: settings.scratchPad,
+    }
+    const wrapper = mount(ChatSettings, { props: { settings: textSettings } })
 
-    const textareas = wrapper.findAll('textarea')
-    await textareas[0].setValue('Updated System Message')
+    const textareas = wrapper.findAll('textarea:not([readonly])')
+    expect(textareas).toHaveLength(2)
+    expect(wrapper.findComponent(VNumberInput).exists()).toBe(false)
+    textareas[0].element.value = 'Updated System Message'
+    await textareas[0].trigger('input')
+    expect(wrapper.emitted('update:settings')).toBeUndefined()
 
-    expect(wrapper.emitted('update-system-message')).toBeTruthy()
-    expect(wrapper.emitted('update-system-message')?.[0]).toEqual([
-      'Updated System Message',
+    await textareas[0].trigger('change')
+    expect(wrapper.emitted('update:settings')).toEqual([
+      [{ ...textSettings, systemMessage: 'Updated System Message' }],
     ])
   })
 
-  it('emits update events for maxTokens, softLimit, and softLimitPenalty', async () => {
-    const wrapper = mount(ChatSettings, {
-      props: defaultProps,
+  it.each([
+    ['maxTokens', 1024],
+    ['softLimit', 500],
+    ['softLimitPenalty', 5.0],
+    ['topK', 25],
+  ] as const)('updates %s through its numeric control', async (key, value) => {
+    const current = { ...settings, [key]: 15 }
+    const wrapper = mount(ModelChatParams, {
+      props: { settings: current, purpose: 'CHAT' },
     })
+    const numberInput = wrapper
+      .findAllComponents(VNumberInput)
+      .find((input) => input.props('modelValue') === 15)!
+      .get('input')
 
-    await wrapper.vm.$emit('update-max-tokens', 1024)
-    await wrapper.vm.$emit('update-soft-limit', 500)
-    await wrapper.vm.$emit('update-soft-limit-penalty', 5.0)
+    await numberInput.trigger('focus')
+    numberInput.element.value = String(value)
+    await numberInput.trigger('input')
+    expect(wrapper.emitted('update:settings')).toBeUndefined()
 
-    expect(wrapper.emitted('update-max-tokens')?.[0]).toEqual([1024])
-    expect(wrapper.emitted('update-soft-limit')?.[0]).toEqual([500])
-    expect(wrapper.emitted('update-soft-limit-penalty')?.[0]).toEqual([5.0])
-  })
-
-  it('exposes the top-k input and emits updates', async () => {
-    const wrapper = mount(ChatSettings, {
-      props: defaultProps,
-    })
-
-    const numberInputs = wrapper.findAllComponents(VNumberInput)
-    expect(numberInputs.length).toBeGreaterThan(0)
-    expect(numberInputs.some((input) => input.props('modelValue') === 50)).toBe(
-      true,
-    )
-    expect(wrapper.text()).toContain('Top K')
-    await wrapper.vm.$emit('update-top-k', 25)
-    expect(wrapper.emitted('update-top-k')?.[0]).toEqual([25])
+    await numberInput.trigger('change')
+    expect(wrapper.emitted('update:settings')).toEqual([
+      [{ ...current, [key]: value }],
+    ])
   })
 })

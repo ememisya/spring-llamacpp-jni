@@ -483,7 +483,7 @@ bool tokenize_selected_prompt(
 /**
  * Prepares input tokens or throws when the request cannot be tokenized.
  * @param env JNI environment
- * @param params Java request
+ * @param javaMessages Java prompt messages
  * @param model loaded model
  * @param ctx active context
  * @param vocab model vocabulary
@@ -495,7 +495,7 @@ bool tokenize_selected_prompt(
  */
 void prepare_prompt_tokens(
         JNIEnv* env,
-        jobject params,
+        jobject javaMessages,
         const llama_model* model,
         llama_context* ctx,
         const llama_vocab* vocab,
@@ -504,7 +504,7 @@ void prepare_prompt_tokens(
         bool appendEos,
         bool thinking,
         std::vector<llama_token>& tokens) {
-    MessageListGuard messages{extract_messages(env, params)};
+    MessageListGuard messages{extract_messages(env, javaMessages)};
     const std::string prompt = select_prompt(model, ctx, messages.value, applyTemplate, thinking);
     if (prompt.empty()) {
         throw std::invalid_argument("Prompt is empty");
@@ -628,7 +628,8 @@ std::string run_chat_completion(
 /**
  * Creates a context, prepares tokens, and generates one response.
  * @param env JNI environment
- * @param params Java request and generation settings
+ * @param params Java generation settings
+ * @param javaMessages Java prompt messages
  * @param model loaded model
  * @param isEncoder whether to run encoder inference
  * @param thinking whether chat-template thinking is enabled
@@ -638,6 +639,7 @@ std::string run_chat_completion(
 std::string generate_with_new_context(
         JNIEnv* env,
         jobject params,
+        jobject javaMessages,
         llama_model* model,
         jboolean isEncoder,
         jboolean thinking,
@@ -647,14 +649,18 @@ std::string generate_with_new_context(
     PendingParlerCrossGuard pending;
     register_pending_embeddings(model, embeddings, pending);
     const auto vocab = llama_model_get_vocab(model);
-    ContextGuard context{create_context(model, get_int_field(env, params, "getContextSize"),
+    const bool parlerModel = is_parler_tts(model);
+    const int requestedContextSize = get_int_field(env, params, "getContextSize");
+    const int trainedContextSize = parlerModel ? llama_model_n_ctx_train(model) : 0;
+    const int contextSize = trainedContextSize > 0
+        ? std::min(requestedContextSize, trainedContextSize) : requestedContextSize;
+    ContextGuard context{create_context(model, contextSize,
         get_int_field(env, params, "getBatchSize"), get_int_field(env, params, "getuBatchSize"))};
     if (!context.value) throw std::runtime_error("Could not create inference context");
     std::vector<llama_token> tokens;
-    const bool parlerModel = is_parler_tts(model);
     const bool rawTokenization = parlerModel;
     const bool applyTemplate = !rawTokenization;
-    prepare_prompt_tokens(env, params, model, context.value, vocab,
+    prepare_prompt_tokens(env, javaMessages, model, context.value, vocab,
         applyTemplate, rawTokenization, parlerModel, thinking == JNI_TRUE, tokens);
     return execute_generation(env, params, context.value, vocab, model, tokens, isEncoder, embeddings);
 }
@@ -662,7 +668,8 @@ std::string generate_with_new_context(
 /**
  * Generates one response with a caller-owned context.
  * @param env JNI environment
- * @param params Java request and generation settings
+ * @param params Java generation settings
+ * @param javaMessages Java prompt messages
  * @param model loaded model
  * @param context caller-owned inference context
  * @param isEncoder whether to run encoder inference
@@ -673,6 +680,7 @@ std::string generate_with_new_context(
 std::string generate_with_context(
         JNIEnv* env,
         jobject params,
+        jobject javaMessages,
         llama_model* model,
         llama_context* context,
         jboolean isEncoder,
@@ -685,33 +693,32 @@ std::string generate_with_context(
     const bool parlerModel = is_parler_tts(model);
     const bool rawTokenization = parlerModel;
     const bool applyTemplate = !rawTokenization;
-    prepare_prompt_tokens(env, params, model, context, vocab,
+    prepare_prompt_tokens(env, javaMessages, model, context, vocab,
         applyTemplate, rawTokenization, parlerModel, thinking == JNI_TRUE, tokens);
     return execute_generation(env, params, context, vocab, model, tokens, isEncoder, embeddings);
 }
 
 /**
- * Loads a GGUF model from a Java path.
+ * Loads a GGUF model from a UTF-8 filesystem path.
  * @param env JNI environment
- * @param modelPath Java path to the GGUF model
+ * @param modelPath UTF-8 path bytes
  * @param gpuLayers number of layers to offload
  * @return loaded model pointer
  */
-llama_model* load_model(JNIEnv* env, jstring modelPath, jint gpuLayers) {
+llama_model* load_model(JNIEnv* env, jbyteArray modelPath, jint gpuLayers) {
     if (!env || !modelPath) throw std::invalid_argument("Model path is required");
-    const char* path = env->GetStringUTFChars(modelPath, nullptr);
-    if (!path) throw std::invalid_argument("Model path could not be read");
-    if (path[0] == '\0') {
-        env->ReleaseStringUTFChars(modelPath, path);
-        throw std::invalid_argument("Model path is empty");
-    }
+    if (gpuLayers < -1) throw std::invalid_argument("GPU layers must be -1 or non-negative");
+    const jsize length = env->GetArrayLength(modelPath);
+    if (length == 0) throw std::invalid_argument("Model path is empty");
+    std::string path(length, '\0');
+    env->GetByteArrayRegion(modelPath, 0, length, reinterpret_cast<jbyte*>(path.data()));
+    llama_jni::check_java_exception(env, "Model path could not be read");
+    if (path.find('\0') != std::string::npos) throw std::invalid_argument("Invalid model path");
     auto params = llama_model_default_params();
     params.n_gpu_layers = gpuLayers;
     params.no_host = true;
-    const std::string path_value(path);
-    llama_model* model = llama_model_load_from_file(path, params);
-    env->ReleaseStringUTFChars(modelPath, path);
-    if (!model) throw std::runtime_error("Could not load model: " + path_value);
+    llama_model* model = llama_model_load_from_file(path.c_str(), params);
+    if (!model) throw std::runtime_error("Could not load model: " + path);
     return model;
 }
 
@@ -720,20 +727,20 @@ llama_model* load_model(JNIEnv* env, jstring modelPath, jint gpuLayers) {
  * @param env JNI environment
  * @param model loaded model
  * @param context active inference context
- * @param params Java request
+ * @param javaMessages Java prompt messages
  * @return token count
  */
 jint count_request_tokens(
         JNIEnv* env,
         llama_model* model,
         llama_context* context,
-        jobject params) {
-    if (!env || !model || !context || !params) {
+        jobject javaMessages) {
+    if (!env || !model || !context || !javaMessages) {
         throw std::invalid_argument("Model, context, and request are required");
     }
     std::vector<llama_token> tokens;
     const bool parlerModel = is_parler_tts(model);
-    prepare_prompt_tokens(env, params, model, context,
+    prepare_prompt_tokens(env, javaMessages, model, context,
         llama_model_get_vocab(model), !parlerModel, parlerModel, parlerModel,
         false, tokens);
     return static_cast<jint>(tokens.size());
@@ -772,8 +779,8 @@ extern "C" {
  * @param gpuLayers number of model layers assigned to the GPU
  * @return native model pointer, or zero if loading failed
  */
-JNIEXPORT jlong JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_loadModel(
-        JNIEnv* env, jobject obj, jstring modelPath, jint gpuLayers) {
+JNIEXPORT jlong JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_loadModelFile(
+        JNIEnv* env, jobject obj, jbyteArray modelPath, jint gpuLayers) {
     (void)obj;
     return llama_jni::call<jlong>(env, 0, [&] {
         return reinterpret_cast<jlong>(load_model(env, modelPath, gpuLayers));
@@ -878,23 +885,23 @@ JNIEXPORT void JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_freeContext(
  * @param obj Java bridge instance
  * @param modelPtr loaded model pointer
  * @param ctxPtr active context pointer
- * @param params chat request to tokenize
+ * @param javaMessages prompt messages
  * @return token count
  */
-JNIEXPORT jint JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_getTokenCount(
-        JNIEnv* env, jobject obj, jlong modelPtr, jlong ctxPtr, jobject params) {
+JNIEXPORT jint JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_countChatTokens(
+        JNIEnv* env, jobject obj, jlong modelPtr, jlong ctxPtr, jobject javaMessages) {
     (void)obj;
     return llama_jni::call<jint>(env, -1, [&] {
         return count_request_tokens(env, reinterpret_cast<llama_model*>(modelPtr),
-            reinterpret_cast<llama_context*>(ctxPtr), params);
+            reinterpret_cast<llama_context*>(ctxPtr), javaMessages);
     });
 }
 
 /**
  * Runs encoder inference and optionally decodes using the same context.
  */
-JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encode(
-        JNIEnv* env, jobject obj, jlong modelPtr, jobject params,
+JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encodeChat(
+        JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject javaMessages,
         jboolean applyTemplate, jboolean withEmbeddings, jboolean decode) {
     (void)obj;
     return llama_jni::call<jstring>(env, nullptr, [&] {
@@ -914,7 +921,7 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encode(
 
         const auto vocab = llama_model_get_vocab(model);
         std::vector<llama_token> tokens;
-        prepare_prompt_tokens(env, params, model, context.value, vocab,
+        prepare_prompt_tokens(env, javaMessages, model, context.value, vocab,
             applyTemplate == JNI_TRUE, false, false, false, tokens);
         return to_jstring_safe(env, run_encoder_inference(
             env, params, context.value, vocab, model, tokens, withEmbeddings == JNI_TRUE, decode == JNI_TRUE));
@@ -927,21 +934,22 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encode(
  * @param env JNI environment for the current call
  * @param obj Java bridge instance
  * @param modelPtr loaded model pointer
- * @param params chat request and sampler settings
+ * @param params context and sampler settings
+ * @param javaMessages prompt messages
  * @param isEncoder whether to use encoder inference
  * @param thinking whether the prompt template should enable thinking
  * @param embeddings optional T5 conditioning vectors
  * @return generated response
  */
-JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generate(
-        JNIEnv* env, jobject obj, jlong modelPtr, jobject params,
+JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateChat(
+        JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject javaMessages,
         jboolean isEncoder, jboolean thinking, jobjectArray embeddings) {
     (void)obj;
     return llama_jni::call<jstring>(env, nullptr, [&] {
         auto* model = reinterpret_cast<llama_model*>(modelPtr);
         if (!model || !params) throw std::invalid_argument("Model and request are required");
         return to_jstring_safe(env, generate_with_new_context(
-            env, params, model, isEncoder, thinking, embeddings));
+            env, params, javaMessages, model, isEncoder, thinking, embeddings));
     });
 }
 
@@ -952,14 +960,15 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generate(
  * @param obj Java bridge instance
  * @param modelPtr loaded model pointer
  * @param ctxPtr existing context pointer
- * @param params chat request and sampler settings
+ * @param params context and sampler settings
+ * @param javaMessages prompt messages
  * @param isEncoder whether to use encoder inference
  * @param thinking whether the prompt template should enable thinking
  * @param embeddings optional T5 conditioning vectors
  * @return generated response
  */
-JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateWithContext(
-        JNIEnv* env, jobject obj, jlong modelPtr, jlong ctxPtr, jobject params,
+JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateChatWithContext(
+        JNIEnv* env, jobject obj, jlong modelPtr, jlong ctxPtr, jobject params, jobject javaMessages,
         jboolean isEncoder, jboolean thinking, jobjectArray embeddings) {
     (void)obj;
     return llama_jni::call<jstring>(env, nullptr, [&] {
@@ -969,7 +978,7 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateWithCo
             throw std::invalid_argument("Model, context, and request are required");
         }
         return to_jstring_safe(env, generate_with_context(
-            env, params, model, context, isEncoder, thinking, embeddings));
+            env, params, javaMessages, model, context, isEncoder, thinking, embeddings));
     });
 }
 

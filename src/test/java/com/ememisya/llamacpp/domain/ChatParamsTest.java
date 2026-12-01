@@ -1,13 +1,10 @@
 package com.ememisya.llamacpp.domain;
 
-import com.ememisya.llamacpp.ChatMessageRole;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Unit tests for {@link ChatParams}.
@@ -28,7 +25,7 @@ class ChatParamsTest {
     void testDefaultValues() {
         ChatParams params = new ChatParams();
 
-        assertNotNull(params.getMessages());
+        assertNull(params.getModelEntryId());
         assertEquals(18432, params.getContextSize());
         assertEquals(4096, params.getBatchSize());
         assertEquals(512, params.getuBatchSize());
@@ -70,9 +67,6 @@ class ChatParamsTest {
         params.setDryPenaltyLastN(256);
         params.setRngSeed(12345);
 
-        ChatMessage msg = new ChatMessage(params, ChatMessageRole.USER, "Test");
-        params.setMessages(List.of(msg));
-
         assertEquals("Draft content", params.getScratchPad());
         assertEquals(2048, params.getContextSize());
         assertEquals(256, params.getBatchSize());
@@ -89,6 +83,5 @@ class ChatParamsTest {
         assertEquals(4, params.getDryAllowedLength());
         assertEquals(256, params.getDryPenaltyLastN());
         assertEquals(12345, params.getRngSeed());
-        assertEquals(1, params.getMessages().size());
     }
 }
