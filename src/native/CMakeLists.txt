@@ -66,6 +66,13 @@ target_link_libraries(llama_jni
     llama
 )
 
+if (APPLE)
+    target_link_libraries(llama_jni
+        ggml
+        ggml-base
+    )
+endif()
+
 if (WIN32)
     target_link_libraries(llama_jni psapi)
 endif()
