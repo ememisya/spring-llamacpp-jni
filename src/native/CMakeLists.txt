@@ -70,6 +70,7 @@ if (APPLE)
     target_link_libraries(llama_jni
         ggml
         ggml-base
+        ggml-cpu
     )
 endif()
 
