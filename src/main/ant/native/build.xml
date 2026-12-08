@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project name="node-tasks" default="compile-llama-cpp" xmlns:unless="ant:unless">
+<project name="native-tasks" default="compile-llama-cpp" xmlns:if="ant:if">
     <target name="check-skip-tests">
         <condition property="skip.tests">
             <and>
@@ -12,57 +12,79 @@
         <echo message="Cleaning native llama.cpp build directory..." />
         <delete dir="${project.basedir}/src/native/llama.cpp/build" />
     </target>
-    <target name="compile-llama-cpp" if="${compileLlamaCpp}">
-        <echo message="Compiling llama.cpp native code..." />
-                                
-        <condition property="native.ext" value="dll">
-            <os family="windows"/>
+    <target name="configure-backend">
+        <property name="compileLlamaCpp" value="cuda"/>
+        <fail message="compileLlamaCpp must be cuda, metal, cpu, true, or false.">
+            <condition>
+                <not><matches string="${compileLlamaCpp}" pattern="^(cuda|metal|cpu|true|false)$"/></not>
+            </condition>
+        </fail>
+        <condition property="host.mac"><os family="mac"/></condition>
+        <condition property="ggml.cuda" value="ON" else="OFF">
+            <or>
+                <equals arg1="${compileLlamaCpp}" arg2="cuda"/>
+                <equals arg1="${compileLlamaCpp}" arg2="true"/>
+            </or>
         </condition>
-
-        <condition property="native.ext" value="so">
-            <os family="unix"/>
+        <condition property="ggml.metal" value="ON" else="OFF">
+            <equals arg1="${compileLlamaCpp}" arg2="metal"/>
         </condition>
-
-        <condition property="native.ext" value="dylib">
-            <os family="mac"/>
+        <fail message="The Metal backend requires macOS.">
+            <condition>
+                <and>
+                    <equals arg1="${ggml.metal}" arg2="ON"/>
+                    <not><isset property="host.mac"/></not>
+                </and>
+            </condition>
+        </fail>
+        <condition property="llama.build" value="build/${compileLlamaCpp}" else="build">
+            <matches string="${compileLlamaCpp}" pattern="^(metal|cpu)$"/>
         </condition>
+        <condition property="llama.compile">
+            <not><equals arg1="${compileLlamaCpp}" arg2="false"/></not>
+        </condition>
+    </target>
+    <target name="compile-llama-cpp" depends="configure-backend" if="llama.compile">
+        <echo message="Compiling llama.cpp (CUDA=${ggml.cuda}, Metal=${ggml.metal})..." />
 
-        <!-- Run cmake .. -->
         <exec dir="${project.basedir}/src/native/llama.cpp"
               executable="cmake" 
               failonerror="true">
-                                
-            <arg value="-B" />
-            <arg value="build" />
-            <arg value="-S" />
-            <arg value="." />
+            <arg value="-B"/>
+            <arg value="${llama.build}"/>
+            <arg value="-S"/>
+            <arg value="."/>
+            <arg value="-DBUILD_SHARED_LIBS=ON"/>
+            <arg value="-DGGML_BACKEND_DL=OFF"/>
+            <arg value="-DGGML_CUDA=${ggml.cuda}"/>
+            <arg value="-DGGML_METAL=${ggml.metal}"/>
+            <arg value="-DGGML_METAL_EMBED_LIBRARY=${ggml.metal}"/>
+            <arg value="-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON"/>
+            <arg value="-DCMAKE_BUILD_RPATH=@loader_path" if:set="host.mac"/>
         </exec>
  
         <exec dir="${project.basedir}/src/native/llama.cpp"
               executable="cmake"
               failonerror="true">
             <arg value="--build" />
-            <arg value="build" />
+            <arg value="${llama.build}" />
             <arg value="--config" />
             <arg value="Release" />
         </exec>              
     </target>
-    <target name="compile-jni" if="${compileJNI}">
+    <target name="compile-jni" depends="configure-backend" if="${compileJNI}">
         <echo message="Compiling JNI native code..." />
                                 
         <condition property="native.ext" value="dll">
             <os family="windows"/>
         </condition>
 
-        <condition property="native.ext" value="so">
-            <os family="unix"/>
-        </condition>
-
         <condition property="native.ext" value="dylib">
-            <os family="mac"/>
+            <isset property="host.mac"/>
         </condition>
 
-                    
+        <property name="native.ext" value="so"/>
+
         <!-- Run cmake .. -->
         <exec dir="${project.basedir}/src/native"
                                       executable="cmake" failonerror="true">
@@ -70,6 +92,8 @@
             <arg value="../../target/native" />
             <arg value="-S" />
             <arg value="." />
+            <arg value="-DLLAMA_LIBRARY_DIR=${project.basedir}/src/native/llama.cpp/${llama.build}/bin"/>
+            <arg value="-DLLAMA_JNI_EXPECT_METAL=${ggml.metal}"/>
         </exec>
  
         <exec dir="${project.basedir}/src/native"
@@ -80,6 +104,12 @@
             <arg value="Release" />
         </exec>
                                 
+        <!-- Clear packaged libraries from any previous backend. -->
+        <delete>
+            <fileset dir="${project.build.outputDirectory}" erroronmissingdir="false"
+                     includes="libllama*.so,libllama*.so.*,libggml*.so,libggml*.so.*,libllama*.dylib,libggml*.dylib,*llama*.dll,*ggml*.dll,dllpath.dll"/>
+        </delete>
+
         <!-- Copy the JNI entrypoint library (llama_jni.*) -->
         <copy todir="${project.build.outputDirectory}" flatten="true" failonerror="false" quiet="true">
             <fileset dir="${project.basedir}/target/native/Release">
@@ -103,9 +133,9 @@
 
         <!-- Copy ALL native dependency libraries -->
         <copy todir="${project.build.outputDirectory}" flatten="true" failonerror="false" quiet="true">
-            <fileset dir="${project.basedir}/src/native/llama.cpp/build/bin">
+            <fileset dir="${project.basedir}/src/native/llama.cpp/${llama.build}/bin">
                 <include name="**/*.dll"/>
-                <include name="**/*.so"/>
+                <include name="**/*.so.*"/>
                 <include name="**/*.dylib"/>
             </fileset>
         </copy>
@@ -127,6 +157,8 @@
               executable="ctest" failonerror="true">
             <arg value="--test-dir" />
             <arg value="target/native" />
+            <arg value="-C" />
+            <arg value="Release" />
             <arg value="--output-on-failure" />
             <arg value="-R" />
             <arg value="^llama_jni_native_tests$" />

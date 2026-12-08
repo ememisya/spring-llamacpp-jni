@@ -9,7 +9,7 @@ The application keeps one model in native memory at a time. Each inference
 request identifies its model by catalog ID, so the chat selection stays
 available while the backend loads encoder or speech models.  This is done to
 keep the application memory footprint small so that it can run on common gaming
-desktops and laptops with CUDA capable NVIDIA cards.
+desktops and laptops with NVIDIA CUDA or Apple Metal support.
 
 Each chat completion, encoder call, and speech generation uses a fresh
 inference context. Prompt token counting uses the model's vocabulary and
@@ -146,9 +146,21 @@ in the corresponding Vite mode's env file. For example, with Spring on port
 
 ### Building
 
+`compileLlamaCpp` defaults to `cuda`. On a machine with the NVIDIA CUDA
+Toolkit, use
+
+```sh
+mvn install -DcompileJNI=true
 ```
-mvn install -DcompileLlamaCpp=true -DcompileJNI=true
+
+On macOS with the Xcode command-line tools and a Metal-capable GPU, use
+
+```sh
+mvn install -DcompileLlamaCpp=metal -DcompileJNI=true
 ```
+
+Set `compileLlamaCpp=cpu` for a CPU-only build. The value `true` is an alias for
+`cuda`, and `false` skips rebuilding llama.cpp.
 
 ### Cleaning
 
@@ -162,7 +174,7 @@ When "all" is set to true, native builds are also removed to skip front-end
 ### Testing
 
 ```
-mvn verify
+mvn verify -DcompileLlamaCpp=cpu -DcompileJNI=true
 ```
 
 to skip front-end tests include *skipFrontend* switch
@@ -173,8 +185,10 @@ Rebuild llama.cpp and the JNI bridge together after updates that change the
 native interface.
 
 ```
-mvn compile -DcompileLlamaCpp=true -DcompileJNI=true
+mvn compile -DcompileJNI=true
 ```
+
+Use `-DcompileLlamaCpp=metal` for the macOS build.
 
 To run the back-end simply execute:
 

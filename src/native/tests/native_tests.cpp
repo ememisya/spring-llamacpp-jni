@@ -387,6 +387,11 @@ void discard_llama_log(enum ggml_log_level, const char*, void*) { }
 int main() {
     llama_log_set(discard_llama_log, nullptr);
     llama_backend_init();
+#ifdef TEST_METAL_BACKEND
+    run_test("Metal backend registration", [] {
+        require(ggml_backend_reg_by_name("MTL"), "Metal must be registered in a Metal build");
+    });
+#endif
     llama_model_params parameters = llama_model_default_params();
     parameters.vocab_only = true;
     llama_model* fixture = llama_model_load_from_file(TEST_VOCAB_GGUF, parameters);

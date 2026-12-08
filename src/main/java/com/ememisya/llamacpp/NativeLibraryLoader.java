@@ -133,6 +133,7 @@ public final class NativeLibraryLoader {
                     .filter(name
                             -> name.endsWith(".dll")
                     || name.endsWith(".so")
+                    || name.contains(".so.")
                     || name.endsWith(".dylib"))
                     .collect(Collectors.toList());
         }

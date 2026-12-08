@@ -1,10 +1,18 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
 project(llama_jni LANGUAGES C CXX)
 
 include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(LLAMA_LIBRARY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/build/bin" CACHE PATH "Directory containing the llama.cpp libraries")
+option(LLAMA_JNI_EXPECT_METAL "Check Metal backend registration in the native unit tests" OFF)
+
+if (APPLE)
+    set(CMAKE_BUILD_RPATH "@loader_path;${LLAMA_LIBRARY_DIR}")
+elseif (UNIX)
+    set(CMAKE_BUILD_RPATH "$ORIGIN;${LLAMA_LIBRARY_DIR}")
+endif()
 
 find_package(JNI REQUIRED)
 find_package(Threads REQUIRED)
@@ -49,7 +57,7 @@ target_include_directories(llama_jni PRIVATE
 )
 
 target_link_directories(llama_jni PRIVATE
-    ${CMAKE_SOURCE_DIR}/llama.cpp/build/bin
+    "${LLAMA_LIBRARY_DIR}"
 )
 
 target_link_libraries(llama_jni
@@ -61,10 +69,6 @@ target_link_libraries(llama_jni
 if (WIN32)
     target_link_libraries(llama_jni psapi)
 endif()
-
-set_target_properties(llama_jni PROPERTIES
-    BUILD_RPATH "${CMAKE_SOURCE_DIR}/llama.cpp/build/bin"
-)
 
 # ---------------------------------------------------------------------------
 # Native unit tests
@@ -85,8 +89,11 @@ if (BUILD_TESTING)
     target_compile_definitions(llama_jni_native_tests PRIVATE
         TEST_VOCAB_GGUF="${CMAKE_SOURCE_DIR}/llama.cpp/models/ggml-vocab-bert-bge.gguf"
     )
+    if (LLAMA_JNI_EXPECT_METAL)
+        target_compile_definitions(llama_jni_native_tests PRIVATE TEST_METAL_BACKEND)
+    endif()
     target_link_directories(llama_jni_native_tests PRIVATE
-        ${CMAKE_SOURCE_DIR}/llama.cpp/build/bin
+        "${LLAMA_LIBRARY_DIR}"
     )
     target_link_libraries(llama_jni_native_tests PRIVATE
         llama_jni
@@ -94,9 +101,6 @@ if (BUILD_TESTING)
         llama
         ggml
         ggml-base
-    )
-    set_target_properties(llama_jni_native_tests PROPERTIES
-        BUILD_RPATH "$ORIGIN;${CMAKE_SOURCE_DIR}/llama.cpp/build/bin"
     )
     add_test(NAME llama_jni_native_tests COMMAND llama_jni_native_tests)
 endif()
