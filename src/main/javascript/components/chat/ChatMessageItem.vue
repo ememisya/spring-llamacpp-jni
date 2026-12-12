@@ -6,11 +6,21 @@
     @touchend.passive="onTouchEnd"
     @touchcancel="cancelSwipe"
   >
-    <template v-if="audioClips.length" #actions>
+    <template v-if="audioClips.length || showSummaryMenu" #actions>
       <AudioTrackButton
+        v-if="audioClips.length"
         class="bubble-action"
         :message-id="message.id ?? rowKey"
         :audio-clips="audioClips"
+      />
+      <MessageSummaryMenu
+        v-if="showSummaryMenu"
+        class="bubble-action"
+        :summary="summary"
+        :summaries="summaries"
+        :disabled="summaryActionsDisabled"
+        @update-summary="emit('update-summary', $event)"
+        @select-summary="emit('select-summary', $event)"
       />
     </template>
 
@@ -76,11 +86,16 @@
   import ChatBubble from './ChatBubble.vue'
   import ChatSentenceEmotion from './ChatSentenceEmotion.vue'
   import GoEmotionClassifier from './GoEmotionClassifier.vue'
+  import MessageSummaryMenu from './MessageSummaryMenu.vue'
+  import type { ChatSummary } from '@/utils/chat-summary'
 
   const props = defineProps<{
     message: ChatMessage
     rowKey: string
     editing: boolean
+    summary: ChatSummary | undefined
+    summaries: ChatSummary[]
+    summaryActionsDisabled: boolean
   }>()
 
   const emit = defineEmits<{
@@ -88,10 +103,15 @@
     done: [id: ChatMessageId]
     delete: [id: ChatMessageId]
     save: [update: { id: ChatMessageId; content: string }]
+    'update-summary': [update: { id: string; content: string }]
+    'select-summary': [id: string | null]
   }>()
 
   const editor = ref<HTMLElement | null>(null)
   const deleting = ref(false)
+  const showSummaryMenu = computed(
+    () => props.message.role !== 'system' && props.summaries.length > 0,
+  )
   const hasContent = computed(() => Boolean(props.message.content?.trim()))
   const editable = computed(() => props.message.id != null && !deleting.value)
   const textParts = computed(() => {

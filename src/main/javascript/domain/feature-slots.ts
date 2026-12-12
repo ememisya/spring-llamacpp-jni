@@ -7,6 +7,7 @@ export interface FeatureSlots {
   encoderScope: SpeechScope
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder
+  summaryModelId: number | null
   bertModelId: number | null
   t5ModelId: number | null
   ttsModelId: number | null

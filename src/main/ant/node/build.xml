@@ -1,26 +1,45 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project name="node-tasks" default="execute-npm-install" xmlns:unless="ant:unless">
-    <!-- Evaluate if either property is true -->
-    <target name="check-skip-tests">
-        <condition property="skip.tests">
-            <or>
-                <istrue value="${skipFrontend}"/>
-                <istrue value="${skipTests}"/> 
-            </or>
+<project name="node-tasks" default="generate-controller-metadata" xmlns:if="ant:if">
+    <target name="install-dependencies" unless="${skipFrontendInstall}">
+        <property name="node.dir" location="${frontend.directory}/node"/>
+        <condition property="node.executable" value="${node.dir}/node.exe" else="${node.dir}/node">
+            <os family="windows"/>
         </condition>
-    </target>
-    <target name="execute-npm-install" unless="${skipFrontend}">
-        <available file="${project.basedir}/node_modules" 
-                   type="dir" 
-                   property="nodeModules.present"/>
-        <exec unless:set="nodeModules.present"
-              dir="${project.basedir}"
-              executable="npm" 
-              failonerror="true">
-            <arg value="install" />
+        <property environment="env"/>
+        <condition property="system.path" value="${env.Path}" else="${env.PATH}">
+            <isset property="env.Path"/>
+        </condition>
+
+        <!-- npm uses stderr for warnings as well as errors. -->
+        <exec dir="${project.basedir}" executable="${node.executable}" failonerror="false"
+              errorproperty="npm.stderr" resultproperty="npm.exit">
+            <env key="PATH" value="${node.dir}${path.separator}${system.path}"/>
+            <arg file="${node.dir}/node_modules/npm/bin/npm-cli.js"/>
+            <arg value="install"/>
+            <arg value="--color=false"/>
         </exec>
+        <loadresource property="npm.warnings" if:set="npm.stderr">
+            <string value="${npm.stderr}"/>
+            <filterchain>
+                <linecontainsregexp regexp="^npm warn\b" casesensitive="false"/>
+            </filterchain>
+        </loadresource>
+        <loadresource property="npm.errors" if:set="npm.stderr">
+            <string value="${npm.stderr}"/>
+            <filterchain>
+                <linecontainsregexp regexp="^npm warn\b" casesensitive="false" negate="true"/>
+            </filterchain>
+        </loadresource>
+        <echo level="warning" message="${npm.warnings}" if:set="npm.warnings"/>
+        <echo level="error" message="${npm.errors}" if:set="npm.errors"/>
+        <fail message="npm install exited with code ${npm.exit}">
+            <condition>
+                <not><equals arg1="${npm.exit}" arg2="0"/></not>
+            </condition>
+        </fail>
     </target>
-    <target name="generate-api" unless="${skipFrontend}">
+
+    <target name="generate-controller-metadata" unless="${skipFrontend}">
         <pathconvert property="controller.classpath" refid="maven.compile.classpath"/>
         <exec dir="${project.basedir}" executable="${java.home}/bin/java" failonerror="true">
             <arg value="--class-path" />
@@ -29,18 +48,6 @@
             <arg value="target/classes" />
             <arg value="com.ememisya.llamacpp.controller" />
             <arg value="target/controller-metadata.json" />
-        </exec>
-        <exec dir="${project.basedir}" executable="node" failonerror="true">
-            <arg value="scripts/generate-api.mjs" />
-        </exec>
-    </target>
-    <target name="run-vite-unit-tests" depends="check-skip-tests" unless="skip.tests">
-        <echo message="Running front-end tests..." />
-        <exec dir="${project.basedir}"
-              executable="npm" 
-              failonerror="true">
-            <arg value="run" />
-            <arg value="test:unit" />
         </exec>
     </target>
     <target name="clean" unless="${skipFrontend}">

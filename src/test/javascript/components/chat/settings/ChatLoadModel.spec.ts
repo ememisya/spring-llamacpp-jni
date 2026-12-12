@@ -3,8 +3,15 @@ import type { Window } from 'happy-dom'
 import { nextTick } from 'vue'
 import { describe, it, expect, vi } from 'vitest'
 import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
+import { DEFAULT_SUMMARY_PARAMS, DEFAULT_TTS_PARAMS } from '@/types'
 import * as catalogApi from '@/api/model-entry'
-import { VAutocomplete, VNumberInput, VSelect } from 'vuetify/components'
+import {
+  VAutocomplete,
+  VCheckbox,
+  VNumberInput,
+  VSelect,
+  VTextarea,
+} from 'vuetify/components'
 import OrderedRuleCard from '@/components/chat/settings/OrderedRuleCard.vue'
 import { patchRuleFixture } from '../../../utils/rule-patch-fixture'
 import MockAdapter from 'axios-mock-adapter'
@@ -200,7 +207,8 @@ describe('ChatLoadModel.vue', () => {
       .spyOn(frontendConfig, 'getMaxSpeechContexts')
       .mockReturnValue(12)
     const parler = defaultProps.models[1]
-    const paramsUrl = `/model-entries/${parler.id}/chat-params`
+    const modelUrl = `/model-entries/${parler.id}`
+    const paramsUrl = modelUrl + '/chat-params'
     const settings = {
       ...chatSettings,
       contextSize: 4096,
@@ -209,6 +217,7 @@ describe('ChatLoadModel.vue', () => {
     const api = new MockAdapter(request)
     api.onGet(paramsUrl).reply(200, settings)
     api.onPatch(paramsUrl).reply(200, settings)
+    api.onPatch(modelUrl).reply(200, parler)
     const wrapper = mount(ChatLoadModel, {
       props: defaultProps,
       global: { stubs: { Teleport: true } },
@@ -248,7 +257,7 @@ describe('ChatLoadModel.vue', () => {
       await flushPromises()
       expect(JSON.parse(api.history.patch[1].data)).toEqual(
         expect.arrayContaining([
-          { op: 'replace', path: '/concurrentContexts', value: 1 },
+          { op: 'replace', path: '/ttsParams/concurrentContexts', value: 1 },
         ]),
       )
 
@@ -263,7 +272,7 @@ describe('ChatLoadModel.vue', () => {
       expect(wrapper.text()).not.toContain('up to 8')
       expect(JSON.parse(api.history.patch[2].data)).toEqual(
         expect.arrayContaining([
-          { op: 'replace', path: '/gpuMemoryBudgetMiB', value: 4096 },
+          { op: 'replace', path: '/ttsParams/gpuMemoryBudgetMiB', value: 4096 },
         ]),
       )
       const budget = wrapper
@@ -273,7 +282,7 @@ describe('ChatLoadModel.vue', () => {
       await flushPromises()
       expect(JSON.parse(api.history.patch[3].data)).toEqual(
         expect.arrayContaining([
-          { op: 'replace', path: '/gpuMemoryBudgetMiB', value: 7885 },
+          { op: 'replace', path: '/ttsParams/gpuMemoryBudgetMiB', value: 7885 },
         ]),
       )
       expect(concurrent.exists()).toBe(false)
@@ -284,7 +293,7 @@ describe('ChatLoadModel.vue', () => {
       expect(wrapper.text()).toContain('play_steps')
       expect(JSON.parse(api.history.patch[4].data)).toEqual(
         expect.arrayContaining([
-          { op: 'replace', path: '/streamGeneration', value: true },
+          { op: 'replace', path: '/ttsParams/streamGeneration', value: true },
         ]),
       )
 
@@ -298,7 +307,7 @@ describe('ChatLoadModel.vue', () => {
       await flushPromises()
       expect(JSON.parse(api.history.patch[6].data)).toEqual(
         expect.arrayContaining([
-          { op: 'replace', path: '/gpuMemoryBudgetMiB', value: null },
+          { op: 'replace', path: '/ttsParams/gpuMemoryBudgetMiB', value: null },
         ]),
       )
       expect(wrapper.emitted('entry-saved')).toBeUndefined()
@@ -309,20 +318,117 @@ describe('ChatLoadModel.vue', () => {
     }
   })
 
+  it('saves the final user message and compaction percentages on the summary model profile', async () => {
+    const summary = {
+      ...defaultProps.models[0],
+      id: 91,
+      label: 'Summarizer',
+      purpose: 'SUMMARY' as const,
+      summaryParams: {
+        ...DEFAULT_SUMMARY_PARAMS,
+        triggerPercent: 68,
+        batchPercent: 22,
+        lastUserMessage: 'Summarize the decisions.',
+      },
+    }
+    const modelUrl = `/model-entries/${summary.id}`
+    const api = new MockAdapter(request)
+    api.onGet(modelUrl + '/chat-params').reply(200, chatSettings)
+    api.onPatch(modelUrl).reply(200, summary)
+    const wrapper = mount(ChatLoadModel, {
+      props: { ...defaultProps, models: [...defaultProps.models, summary] },
+      global: { stubs: { Teleport: true } },
+    })
+
+    try {
+      const button = (label: string) =>
+        wrapper.findAll('button').find((item) => item.text() === label)!
+      await button('Registered models').trigger('click')
+      await wrapper
+        .getComponent(VAutocomplete)
+        .vm.$emit('update:modelValue', summary.id)
+      await button('Model parameters').trigger('click')
+      await flushPromises()
+
+      const [systemMessage, lastUserMessage] =
+        wrapper.findAllComponents(VTextarea)
+      expect(systemMessage.props('label')).toBe('Summary system message')
+      expect(lastUserMessage.props('label')).toBe('Last user message')
+      expect(lastUserMessage.get('textarea').element.value).toBe(
+        'Summarize the decisions.',
+      )
+      await lastUserMessage.get('textarea').setValue('Summarize the timeline.')
+      await flushPromises()
+
+      const numberField = (label: string) =>
+        wrapper
+          .findAllComponents(VNumberInput)
+          .find((input) => input.props('label') === label)!
+      const threshold = numberField('Summarize at context usage')
+      const batch = numberField('Context share to summarize')
+      expect(threshold.props('modelValue')).toBe(68)
+      expect(batch.props('modelValue')).toBe(22)
+      await threshold.vm.$emit('update:modelValue', 70)
+      await flushPromises()
+      await batch.vm.$emit('update:modelValue', 28)
+      await flushPromises()
+      await wrapper.getComponent(VCheckbox).get('input').setValue(false)
+      await flushPromises()
+
+      expect(
+        api.history.patch.map(({ url, data }) => [url, JSON.parse(data)]),
+      ).toEqual([
+        [
+          modelUrl,
+          [
+            {
+              op: 'replace',
+              path: '/summaryParams/lastUserMessage',
+              value: 'Summarize the timeline.',
+            },
+          ],
+        ],
+        [
+          modelUrl,
+          [{ op: 'replace', path: '/summaryParams/triggerPercent', value: 70 }],
+        ],
+        [
+          modelUrl,
+          [{ op: 'replace', path: '/summaryParams/batchPercent', value: 28 }],
+        ],
+        [
+          modelUrl,
+          [
+            {
+              op: 'replace',
+              path: '/summaryParams/includePrevious',
+              value: false,
+            },
+          ],
+        ],
+      ])
+    } finally {
+      wrapper.unmount()
+      api.restore()
+    }
+  })
+
   it('shows the stream settings of the selected profile', async () => {
-    const parler = defaultProps.models[1]
+    const parler = {
+      ...defaultProps.models[1],
+      ttsParams: {
+        ...DEFAULT_TTS_PARAMS,
+        streamGeneration: true,
+        playSteps: 96,
+        stride: 8192,
+      },
+    }
     const api = new MockAdapter(request)
     api
       .onGet(`/model-entries/${parler.id}/chat-params`)
       .reply(200, chatSettings)
-    api.onGet(`/model-entries/${parler.id}/chat-params`).reply(200, {
-      ...chatSettings,
-      streamGeneration: true,
-      playSteps: 96,
-      stride: 8192,
-    })
     const wrapper = mount(ChatLoadModel, {
-      props: defaultProps,
+      props: { ...defaultProps, models: [defaultProps.models[0], parler] },
       global: { stubs: { Teleport: true } },
     })
 

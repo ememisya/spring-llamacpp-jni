@@ -1,6 +1,7 @@
-import type { useChatStore } from '@/store/chatStore'
+import type { SummaryPause, useChatStore } from '@/store/chatStore'
 import type { useModelCatalogStore } from '@/store/modelCatalogStore'
 import type { ChatMessage, ModelChatSettings } from '@/types'
+import type { ChatSummary } from '@/utils/chat-summary'
 import {
   isFiniteNumber,
   isRecord,
@@ -12,6 +13,8 @@ const storageKey = 'spring-llamacpp-jni'
 
 interface StoredChat extends Partial<ModelChatSettings> {
   chatList?: ChatMessage[]
+  summaries?: ChatSummary[]
+  summaryPause?: SummaryPause | null
   selectedModelId?: number | null
 }
 
@@ -51,6 +54,38 @@ export function persistChatStores(
     if (isRecord(saved)) {
       if (Array.isArray(saved.chatList))
         chat.messages = saved.chatList.filter(isChatMessage)
+      if (Array.isArray(saved.summaries)) {
+        for (const entry of saved.summaries as unknown[]) {
+          if (!isRecord(entry)) continue
+          const { id, content, messageIds } = entry
+          if (
+            typeof id !== 'string' ||
+            typeof content !== 'string' ||
+            !content.trim() ||
+            !Array.isArray(messageIds)
+          )
+            continue
+          chat.addSummary({
+            id,
+            content,
+            messageIds: messageIds.filter(
+              (item: unknown) =>
+                typeof item === 'string' || isSafeInteger(item),
+            ),
+          })
+        }
+      }
+      const pause = saved.summaryPause
+      if (
+        isRecord(pause) &&
+        isSafeInteger(pause.modelId) &&
+        isSafeInteger(pause.triggerPercent)
+      ) {
+        chat.summaryPause = {
+          modelId: pause.modelId,
+          triggerPercent: pause.triggerPercent,
+        }
+      }
       if (
         saved.selectedModelId === null ||
         isSafeInteger(saved.selectedModelId)
@@ -82,6 +117,8 @@ export function persistChatStores(
       ...catalog.modelSettings,
       selectedModelId: catalog.selectedModelId,
       chatList,
+      summaries: chat.summaries,
+      summaryPause: chat.summaryPause,
     }
     try {
       localStorage.setItem(storageKey, JSON.stringify(snapshot))

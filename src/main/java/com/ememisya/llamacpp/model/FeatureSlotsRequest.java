@@ -14,9 +14,11 @@ import org.jspecify.annotations.Nullable;
  * @param encoderScope scope of GoEmotion classification
  * @param ttsScope scope of T5 voice conditioning and Parler synthesis
  * @param loadOrder model residency policy
+ * @param summaryModelId optional summary model ID
  */
 public record FeatureSlotsRequest(@Patchable @Nullable Long bertModelId, @Patchable @Nullable Long t5ModelId,
         @Patchable @Nullable Long ttsModelId, @Patchable SpeechScope encoderScope, @Patchable SpeechScope ttsScope,
-        @Patchable FeatureLoadOrder loadOrder) {
+        @Patchable FeatureLoadOrder loadOrder,
+        @Patchable @Nullable Long summaryModelId) {
 
 }

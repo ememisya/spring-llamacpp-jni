@@ -39,8 +39,13 @@ const packages = new Map(
 function typeImports(node, folder, ownName) {
   const imports = new Set()
   function visit(child) {
-    if (ts.isTypeReferenceNode(child)) {
-      const name = child.typeName.getText(source)
+    const reference = ts.isTypeReferenceNode(child)
+      ? child.typeName
+      : ts.isExpressionWithTypeArguments(child)
+        ? child.expression
+        : undefined
+    if (reference) {
+      const name = reference.getText(source)
       if (packages.has(name) && name !== ownName) imports.add(name)
     }
     ts.forEachChild(child, visit)

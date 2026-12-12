@@ -409,9 +409,11 @@ struct ParlerSettings {
  * @param params Java request containing sampling values
  * @param model Parler model containing generation metadata
  * @param settings destination decoder settings
+ * @param repeat_penalty repetition penalty for audio codebook tokens
  */
 void read_parler_settings(
-        JNIEnv* env, jobject params, const llama_model_parler_tts* model, ParlerSettings& settings) {
+        JNIEnv* env, jobject params, const llama_model_parler_tts* model, ParlerSettings& settings,
+        float repeat_penalty) {
     settings.n_codebooks = model->codebooks.size();
     settings.head_vocab_size = model->head_vocab_size;
     settings.audio_vocab_size = model->audio_vocab_size;
@@ -420,7 +422,7 @@ void read_parler_settings(
     settings.temperature = get_float_field(env, params, "getTemperature");
     settings.min_p = get_float_field(env, params, "getMinP");
     settings.top_k = std::max(1, get_int_field(env, params, "getTopK"));
-    settings.repeat_penalty = get_float_field(env, params, "getTtsRepeatPenalty");
+    settings.repeat_penalty = repeat_penalty;
     settings.repeat_window = std::max(0, get_int_field(env, params, "getPenaltyLastN"));
     const int32_t seed = get_int_field(env, params, "getRngSeed");
     settings.rng_state = seed ? static_cast<uint64_t>(seed) * 2685821657736338717ULL
@@ -639,6 +641,7 @@ bool flatten_valid_frames(
  * @param ctx active Parler decoder context
  * @param model loaded Parler model
  * @param text_tokens tokenized spoken text
+ * @param repeat_penalty repetition penalty for audio codebook tokens
  * @return decoded floating-point PCM
  */
 std::vector<float> ParlerCodebookGenerator::generate_pcm(
@@ -648,16 +651,20 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
     const llama_model* model,
     const std::vector<llama_token>& text_tokens,
     const InferenceCheckpoint& checkpoint,
+    float repeat_penalty,
     ParlerCodecStreamOptions stream) {
     if (!env || !params || !ctx || !model) {
         throw std::invalid_argument("Invalid Parler generation inputs");
+    }
+    if (!std::isfinite(repeat_penalty) || repeat_penalty < 1.0f) {
+        throw std::invalid_argument("Parler repetition penalty must be finite and at least 1");
     }
     if (!is_parler_tts(model)) throw std::invalid_argument("Expected a Parler TTS model");
     const auto* parler = static_cast<const llama_model_parler_tts*>(model);
     const int32_t width = llama_model_n_embd(model);
 
     ParlerSettings settings{};
-    read_parler_settings(env, params, parler, settings);
+    read_parler_settings(env, params, parler, settings, repeat_penalty);
     if (text_tokens.empty()) throw std::invalid_argument("Parler spoken text is empty");
     const auto context_limit = std::min<int64_t>(llama_n_ctx_seq(ctx), parler->positional_embed->ne[1]);
     const auto available_steps = context_limit - static_cast<int64_t>(text_tokens.size());

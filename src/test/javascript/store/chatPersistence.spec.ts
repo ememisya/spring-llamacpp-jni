@@ -17,6 +17,10 @@ it('restores a Vuex-era browser snapshot and keeps transient data out of Pinia s
     JSON.stringify({
       chatList: [scoredReply, { role: 'assistant', content: 123 }],
       selectedModelId: 12,
+      summaries: [
+        { id: 'draft', content: 'Unassigned summary', messageIds: [] },
+      ],
+      summaryPause: { modelId: 25, triggerPercent: 75 },
       uBatchSize: 256,
       batchSize: 'invalid',
       systemMessage: 'Keep replies short.',
@@ -30,6 +34,10 @@ it('restores a Vuex-era browser snapshot and keeps transient data out of Pinia s
     const chat = useChatStore(pinia)
     const catalog = useModelCatalogStore(pinia)
     expect(chat.messages).toEqual([scoredReply])
+    expect(chat.summaries).toEqual([
+      { id: 'draft', content: 'Unassigned summary', messageIds: [] },
+    ])
+    expect(chat.summaryPause).toEqual({ modelId: 25, triggerPercent: 75 })
     expect(chat.requestPending).toBe(false)
     expect(catalog.models).toEqual([])
     expect(catalog.selectedModelId).toBe(12)
@@ -48,6 +56,8 @@ it('restores a Vuex-era browser snapshot and keeps transient data out of Pinia s
       selectedModelId: 12,
       uBatchSize: 256,
       scratchPad: 'A note.',
+      summaries: chat.summaries,
+      summaryPause: chat.summaryPause,
     })
     expect(saved.chatList[0]).not.toHaveProperty('audio')
     expect(saved).not.toHaveProperty('requestPending')

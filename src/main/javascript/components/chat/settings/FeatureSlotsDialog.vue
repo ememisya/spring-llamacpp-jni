@@ -10,6 +10,7 @@
   <v-dialog
     v-model="open"
     persistent
+    scrollable
     max-width="580"
     :content-props="menuProps.contentProps"
   >
@@ -93,6 +94,23 @@
                 </template>
               </v-card-text>
             </v-card>
+            <v-card :title="t('summaryFeatureTitle')" variant="outlined">
+              <v-card-text>
+                <v-select
+                  :model-value="draft.summaryModelId"
+                  :label="t('summaryModelPurpose')"
+                  :items="summaryModels"
+                  :placeholder="t('featureSlotsOff')"
+                  item-title="label"
+                  item-value="id"
+                  clearable
+                  persistent-placeholder
+                  :disabled="saving"
+                  :menu-props="menuProps"
+                  @update:model-value="updateSetting('summaryModelId', $event)"
+                />
+              </v-card-text>
+            </v-card>
           </v-window-item>
           <v-window-item value="order">
             <v-radio-group
@@ -157,8 +175,12 @@
     models: ModelEntry[]
     disabled?: boolean
   }>()
+  const emit = defineEmits<{ 'summary-selected': [id: number | null] }>()
 
   const { t } = useI18n()
+  const summaryModels = computed(() =>
+    props.models.filter(({ purpose }) => purpose === 'SUMMARY'),
+  )
   const menuProps = { contentProps: { 'data-drawer-overlay': '' } }
   const open = ref(false)
   const tab = ref('configuration')
@@ -281,6 +303,9 @@
       draft.value = {
         ...DEFAULT_FEATURE_SLOT_OPTIONS,
         ...(await patchFeatureSlots(replaceFields(changes))),
+      }
+      if (field === 'summaryModelId') {
+        emit('summary-selected', draft.value.summaryModelId)
       }
     } catch (failure: unknown) {
       draft.value = previous

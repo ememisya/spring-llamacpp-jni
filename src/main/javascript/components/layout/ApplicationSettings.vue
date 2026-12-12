@@ -62,7 +62,11 @@
     </div>
 
     <div key="settings" class="d-flex">
-      <v-menu :close-on-content-click="false" location="bottom end">
+      <v-menu
+        v-model="settingsOpen"
+        :close-on-content-click="false"
+        location="bottom end"
+      >
         <template #activator="{ props }">
           <v-btn
             v-bind="props"
@@ -85,6 +89,40 @@
             density="compact"
             hide-details
           />
+          <v-divider class="my-2" />
+          <v-btn
+            block
+            class="justify-start"
+            variant="text"
+            prepend-icon="mdi-text-box-multiple-outline"
+            @click="manageSummaries"
+          >
+            {{ t('manageSummariesTitle') }}
+          </v-btn>
+          <v-menu location="bottom end">
+            <template #activator="{ props: download }">
+              <v-btn
+                v-bind="download"
+                block
+                class="justify-start"
+                variant="text"
+                prepend-icon="mdi-download"
+                :disabled="!!downloadDisabled"
+              >
+                {{ t('downloadMessagesTitle') }}
+              </v-btn>
+            </template>
+            <v-list density="compact">
+              <v-list-item
+                title="JSON (.json)"
+                @click="downloadMessages('json')"
+              />
+              <v-list-item
+                :title="t('plainTextDownload')"
+                @click="downloadMessages('txt')"
+              />
+            </v-list>
+          </v-menu>
         </v-card>
       </v-menu>
     </div>
@@ -96,21 +134,26 @@
   import { useI18n } from 'vue-i18n'
   import { useTheme } from 'vuetify'
   import { useAudio } from '@/composables/useAudio'
+  import type { TranscriptFormat } from '@/utils/transcript-download'
   import AudioVolumeSlider from './AudioVolumeSlider.vue'
 
   defineProps<{
     saveDisabled?: boolean
+    downloadDisabled?: boolean
   }>()
 
   const emit = defineEmits<{
     'save-state': []
     'clear-chat': []
+    'manage-summaries': []
+    'download-messages': [format: TranscriptFormat]
   }>()
 
   const { locale, t } = useI18n()
   const theme = useTheme()
   const { audioVolume } = useAudio()
   const actionsOpen = ref(false)
+  const settingsOpen = ref(false)
 
   const isDarkTheme = computed({
     get: () => theme.global.current.value.dark,
@@ -137,5 +180,17 @@
   function clearChat() {
     actionsOpen.value = false
     emit('clear-chat')
+  }
+
+  function manageSummaries() {
+    settingsOpen.value = false
+    actionsOpen.value = false
+    emit('manage-summaries')
+  }
+
+  function downloadMessages(format: TranscriptFormat) {
+    settingsOpen.value = false
+    actionsOpen.value = false
+    emit('download-messages', format)
   }
 </script>

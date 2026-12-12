@@ -667,6 +667,7 @@ int estimate_parler_concurrency(JNIEnv* env, jobject params, const llama_model_p
  * @param model loaded model
  * @param javaEmbeddings optional T5 embedding matrix
  * @param on_piece optional receiver for generated text
+ * @param repeatPenalty repetition penalty for audio codebook tokens
  * @return generated text or base64-encoded audio
  */
 std::string generate_with_new_context(
@@ -675,7 +676,7 @@ std::string generate_with_new_context(
         jobject javaMessages,
         llama_model* model,
         jobjectArray javaEmbeddings,
-        const TokenPieceCallback& on_piece, const InferenceCheckpoint& checkpoint) {
+        const TokenPieceCallback& on_piece, const InferenceCheckpoint& checkpoint, float repeatPenalty) {
     checkpoint();
     const bool parlerModel = is_parler_tts(model);
     Flattened2DEmbeddings embeddings(env, javaEmbeddings);
@@ -698,7 +699,7 @@ std::string generate_with_new_context(
     if (!context.value) throw std::runtime_error("Could not create inference context");
 
     if (parlerModel) {
-        return run_parler_tts_generation(env, params, context.value, model, tokens, checkpoint);
+        return run_parler_tts_generation(env, params, context.value, model, tokens, checkpoint, repeatPenalty);
     }
     return run_chat_completion(env, params, context.value, vocab, model, tokens, on_piece, checkpoint);
 }
@@ -904,24 +905,25 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encodeChat(
  * @param javaMessages prompt messages
  * @param embeddings optional T5 conditioning vectors
  * @param consumer optional receiver of generated chat bytes
+ * @param repeatPenalty repetition penalty for audio codebook tokens
  * @return generated response bytes
  */
 JNIEXPORT jbyteArray JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateReply(
         JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject javaMessages,
-        jobjectArray embeddings, jobject consumer) {
+        jobjectArray embeddings, jobject consumer, jfloat repeatPenalty) {
     (void)obj;
     return call_with_memory_diagnostics<jbyteArray>(env, nullptr, [&] {
         auto* model = reinterpret_cast<llama_model*>(modelPtr);
         if (!model || !params) throw std::invalid_argument("Model and request are required");
         return to_java_bytes(env, generate_with_new_context(env, params, javaMessages, model, embeddings,
-            token_piece_callback(env, consumer), inference_checkpoint(env)));
+            token_piece_callback(env, consumer), inference_checkpoint(env), repeatPenalty));
     });
 }
 
 /** Runs a single clip of a server-assembled reply. */
 JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateParlerClip(
         JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject messages, jobjectArray embeddings,
-        jint playSteps, jint stride) {
+        jint playSteps, jint stride, jfloat repeatPenalty) {
     (void)obj;
     return call_with_memory_diagnostics<jstring>(env, nullptr, [&] {
         auto* model = reinterpret_cast<llama_model*>(modelPtr);
@@ -937,7 +939,7 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateParler
         ContextGuard context{env, create_parler_context(env, params, model, tokens.size())};
         if (!context.value) throw std::runtime_error("Could not create Parler stream context");
         auto pcm = ParlerCodebookGenerator::generate_pcm(
-            env, params, context.value, model, tokens, checkpoint, {playSteps, stride});
+            env, params, context.value, model, tokens, checkpoint, repeatPenalty, {playSteps, stride});
         checkpoint();
         trim_parler_clip_silence(pcm);
         return to_jstring_safe(env, pcm_f32_to_base64_s16le(pcm.data(), pcm.size()));

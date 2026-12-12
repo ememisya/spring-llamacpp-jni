@@ -146,21 +146,19 @@ in the corresponding Vite mode's env file. For example, with Spring on port
 
 ### Building
 
-`compileLlamaCpp` defaults to `cuda`. On a machine with the NVIDIA CUDA
-Toolkit, use
+Maven downloads Node.js 24 and npm into `target/frontend` for the frontend
+build. Running npm commands directly requires a compatible Node.js on your PATH.
+
+`-DcompileLlamaCpp=true` builds llama.cpp with Metal on macOS and CUDA on
+other platforms. Install the Xcode command-line tools on macOS or the NVIDIA CUDA
+Toolkit on Linux and Windows.
 
 ```sh
-mvn install -DcompileJNI=true
+mvn install -DcompileLlamaCpp=true -DcompileJNI=true
 ```
 
-On macOS with the Xcode command-line tools and a Metal-capable GPU, use
-
-```sh
-mvn install -DcompileLlamaCpp=metal -DcompileJNI=true
-```
-
-Set `compileLlamaCpp=cpu` for a CPU-only build. The value `true` is an alias for
-`cuda`, and `false` skips rebuilding llama.cpp.
+The default, `-DcompileLlamaCpp=false`, reuses existing llama.cpp libraries
+when building the JNI bridge.
 
 ### Cleaning
 
@@ -174,7 +172,7 @@ When "all" is set to true, native builds are also removed to skip front-end
 ### Testing
 
 ```
-mvn verify -DcompileLlamaCpp=cpu -DcompileJNI=true
+mvn verify -DcompileLlamaCpp=true -DcompileJNI=true
 ```
 
 to skip front-end tests include *skipFrontend* switch
@@ -185,10 +183,8 @@ Rebuild llama.cpp and the JNI bridge together after updates that change the
 native interface.
 
 ```
-mvn compile -DcompileJNI=true
+mvn compile -DcompileLlamaCpp=true -DcompileJNI=true
 ```
-
-Use `-DcompileLlamaCpp=metal` for the macOS build.
 
 To run the back-end simply execute:
 

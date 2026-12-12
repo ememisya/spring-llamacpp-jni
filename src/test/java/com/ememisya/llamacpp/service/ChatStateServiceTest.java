@@ -51,7 +51,7 @@ class ChatStateServiceTest {
         when(catalog.getFeatureSlots()).thenReturn(new FeatureSlots(null, null, null));
         when(catalog.list()).thenReturn(List.of());
         when(flow.list()).thenReturn(List.of());
-        final var saved = service.save(new SaveChatStateRequest(null, new ChatParams(), List.of()));
+        final var saved = service.save(new SaveChatStateRequest(null, new ChatParams(), List.of(), List.of()));
         assertEquals("", saved.chatParams().getScratchPad());
     }
 }

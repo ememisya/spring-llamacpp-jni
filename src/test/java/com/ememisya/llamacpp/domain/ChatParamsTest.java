@@ -7,35 +7,11 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Unit tests for {@link ChatParams}.
  */
 class ChatParamsTest {
-
-    /** Stream settings accept their boundary values and reject invalid sizes or penalties. */
-    @Test
-    void validatesAndCopiesParlerSettings() {
-        final var settings = new ChatParams();
-        assertThrows(IllegalArgumentException.class, () -> settings.setPlaySteps(0));
-        assertThrows(IllegalArgumentException.class, () -> settings.setStride(-1));
-        assertThrows(IllegalArgumentException.class,
-                () -> settings.setTtsRepeatPenalty(Float.NaN));
-        assertThrows(IllegalArgumentException.class,
-                () -> settings.setTtsRepeatPenalty(0.9f));
-        assertThrows(IllegalArgumentException.class,
-                () -> settings.setGpuMemoryBudgetMiB(0));
-        settings.setPlaySteps(1);
-        settings.setStride(0);
-        settings.setTtsRepeatPenalty(1.25f);
-        settings.setGpuMemoryBudgetMiB(7885);
-        final var copy = new ChatParams(settings);
-        assertEquals(1, copy.getPlaySteps());
-        assertEquals(0, copy.getStride());
-        assertEquals(1.25f, copy.getTtsRepeatPenalty());
-        assertEquals(7885, copy.getGpuMemoryBudgetMiB());
-    }
 
     /** A replacement phrase list skips blank rows, and null clears it. */
     @Test

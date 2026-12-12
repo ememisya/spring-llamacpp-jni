@@ -2,8 +2,10 @@ package com.ememisya.llamacpp.domain;
 
 import com.ememisya.llamacpp.patch.Patchable;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -20,6 +22,9 @@ import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
 import java.util.List;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import org.jspecify.annotations.Nullable;
 
 /** Catalog entry for a GGUF file and its model-loading configuration. */
 @Entity
@@ -48,6 +53,7 @@ public class ModelEntry {
 
     /** Feature this model serves. */
     @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(nullable = false)
     @Patchable
     @NotNull
@@ -57,6 +63,14 @@ public class ModelEntry {
     @JsonIgnore
     @OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL, orphanRemoval = true)
     private ChatParams defaultChatParams;
+
+    /** Settings available to summary registrations. */
+    @Embedded
+    private SummaryParams summaryParams;
+
+    /** Settings available to speech registrations. */
+    @Embedded
+    private TtsParams ttsParams;
 
     /** Speech descriptions in priority order, including on snapshot copies. */
     @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
@@ -142,6 +156,24 @@ public class ModelEntry {
     /** @param defaults reusable settings */
     public void setDefaultChatParams(final ChatParams defaults) {
         this.defaultChatParams = defaults;
+    }
+
+    /** @return summary settings when the model is registered for summaries */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public @Nullable SummaryParams getSummaryParams() {
+        return purpose != ModelPurpose.SUMMARY ? null : summaryParams == null ? SummaryParams.DEFAULTS : summaryParams;
+    }
+
+    /** @return speech settings when the model is registered for TTS */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public @Nullable TtsParams getTtsParams() {
+        return purpose != ModelPurpose.TTS ? null : ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
+    }
+
+    /** @param source registration whose purpose-specific settings should be copied */
+    public void copyModelParams(final ModelEntry source) {
+        summaryParams = source.getSummaryParams();
+        ttsParams = source.getTtsParams();
     }
 
     /** @return speech-description rules in evaluation order */

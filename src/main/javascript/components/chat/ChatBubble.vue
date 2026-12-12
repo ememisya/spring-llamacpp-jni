@@ -23,8 +23,10 @@
         <path d="M14 0V18L0 9L14 0Z" fill="var(--bubble-color)" />
       </svg>
       <v-card class="chat-bubble" elevation="2" rounded="lg">
-        <slot name="actions" />
-        <v-card-text :class="{ 'has-actions': $slots.actions, 'pa-0': flush }">
+        <div v-if="$slots.actions" class="bubble-actions">
+          <slot name="actions" />
+        </div>
+        <v-card-text :class="flush ? 'pa-0' : 'px-5'">
           <slot />
         </v-card-text>
       </v-card>
@@ -96,19 +98,22 @@
     background-color: var(--bubble-color) !important;
   }
 
-  .has-actions {
-    z-index: 0;
+  .bubble-actions {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
   }
 
   :slotted(.bubble-action) {
-    position: absolute;
-    top: 5px;
-    right: 5px;
-    z-index: 1;
-    width: 10px;
-    height: 10px;
-    min-width: 10px;
-    min-height: 10px;
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
     padding: 0;
   }
 

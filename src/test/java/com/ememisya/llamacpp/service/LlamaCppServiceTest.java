@@ -11,7 +11,10 @@ import com.ememisya.llamacpp.jni.LlamaCpp;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
+import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
+import com.ememisya.llamacpp.model.TtsClipRequest;
+import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.model.TtsStreamClip;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -90,11 +93,11 @@ class LlamaCppServiceTest {
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
 
         service.selectModel(selectedChat.getId());
-        final ChatRequest speech = prompt(parler.getId());
+        final TtsClipRequest speech = speechPrompt(parler.getId());
         speech.getChatParams().setContextSize(2048);
         speech.getChatParams().setMaxTokens(0);
         service.generateTts(speech);
-        verify(bridge).generateChat(90L, speech.getChatParams(), speech.getMessages(), null);
+        verify(bridge).generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f);
 
         final ChatRequest request = prompt(parler.getId());
         final ChatParams settings = request.getChatParams();
@@ -106,6 +109,45 @@ class LlamaCppServiceTest {
         order.verify(bridge).freeModel(90L);
         order.verify(bridge).loadModel(selectedChat.getPath(), 0);
         order.verify(bridge).generateChatWithPreview(eq(20L), eq(settings), eq(request.getMessages()), any());
+    }
+
+    /** @param outOfMemory whether summary context allocation fails */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void swapsChatAndSummaryModelsWithoutOverlappingWeights(final boolean outOfMemory) {
+        final ModelEntry chat = model(10L, ModelPurpose.CHAT);
+        final ModelEntry summary = model(20L, ModelPurpose.SUMMARY);
+        when(catalog.requireModel(chat.getId())).thenReturn(chat);
+        when(catalog.requireModel(summary.getId())).thenReturn(summary);
+        when(bridge.loadModel(chat.getPath(), 0)).thenReturn(10L, 11L);
+        when(bridge.loadModel(summary.getPath(), 0)).thenReturn(20L);
+        final var prompt = prompt(summary.getId());
+        final var request = new SummaryRequest(summary.getId(), chat.getId(), prompt.getChatParams(),
+                prompt.getMessages());
+        final var generation = when(bridge.generateChat(20L, request.chatParams(), request.messages(), null));
+        if (outOfMemory) {
+            generation.thenThrow(new NativeMemoryException("Could not allocate summary context"));
+        } else {
+            generation.thenReturn("Summary");
+        }
+
+        final var order = inOrder(bridge);
+        service.selectModel(chat.getId());
+        order.verify(bridge).loadModel(chat.getPath(), 0);
+        if (outOfMemory) {
+            final var error = assertThrows(ModelMemoryException.class, () -> service.summarize(request));
+            assertEquals(summary.getId(), error.getModelId());
+        } else {
+            assertEquals("Summary", service.summarize(request));
+        }
+        order.verify(bridge).freeModel(10L);
+        order.verify(bridge).loadModel(summary.getPath(), 0);
+        order.verify(bridge).generateChat(20L, request.chatParams(), request.messages(), null);
+        order.verify(bridge).freeModel(20L);
+        order.verify(bridge).loadModel(chat.getPath(), 0);
+        service.generate(prompt(chat.getId()), ignored -> { });
+        verify(bridge, times(2)).loadModel(chat.getPath(), 0);
+        order.verify(bridge).generateChatWithPreview(eq(11L), any(), any(), any());
     }
 
     /** Reuses the tokenizer without reloading inference weights. */
@@ -136,7 +178,7 @@ class LlamaCppServiceTest {
     void countsChatTokensDuringSpeech() throws Exception {
         final ModelEntry chat = model(20L, ModelPurpose.CHAT);
         final ModelEntry parler = model(90L, ModelPurpose.TTS);
-        final ChatRequest speech = prompt(parler.getId());
+        final TtsClipRequest speech = speechPrompt(parler.getId());
         final ChatRequest request = prompt(chat.getId());
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch finish = new CountDownLatch(1);
@@ -145,7 +187,7 @@ class LlamaCppServiceTest {
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         when(bridge.loadTokenizer(chat.getPath())).thenReturn(21L);
         when(bridge.countChatTokens(21L, request.getMessages())).thenReturn(6);
-        when(bridge.generateChat(90L, speech.getChatParams(), speech.getMessages(), null)).thenAnswer(invocation -> {
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(invocation -> {
             started.countDown();
             finish.await();
             return "speech";
@@ -169,14 +211,14 @@ class LlamaCppServiceTest {
     void pinsOneModelAcrossConcurrentClips() throws Exception {
         final ModelEntry parler = model(90L, ModelPurpose.TTS);
         final ModelEntry chat = model(20L, ModelPurpose.CHAT);
-        final ChatRequest speech = prompt(parler.getId());
+        final TtsClipRequest speech = speechPrompt(parler.getId());
         final CountDownLatch started = new CountDownLatch(2);
         final CountDownLatch finish = new CountDownLatch(1);
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(catalog.requireModel(chat.getId())).thenReturn(chat);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         when(bridge.loadModel(chat.getPath(), 0)).thenReturn(20L);
-        when(bridge.generateChat(90L, speech.getChatParams(), speech.getMessages(), null)).thenAnswer(invocation -> {
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(invocation -> {
             started.countDown();
             finish.await();
             return "clip";
@@ -209,13 +251,13 @@ class LlamaCppServiceTest {
     @ValueSource(ints = {0, -1, 12})
     void rejectsConcurrentSpeechWhenOneContextIsRequested(final int gpuLayers) throws Exception {
         final ModelEntry parler = model(90L, ModelPurpose.TTS, gpuLayers);
-        final ChatRequest speech = prompt(parler.getId());
-        speech.getChatParams().setConcurrentContexts(1);
+        final TtsClipRequest speech = speechPrompt(parler.getId());
+        speech.setTtsParams(new TtsParams(1, false, null, null, 1.0f, null));
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch finish = new CountDownLatch(1);
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateChat(90L, speech.getChatParams(), speech.getMessages(), null))
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f))
                 .thenAnswer(invocation -> {
                     started.countDown();
                     finish.await();
@@ -248,13 +290,13 @@ class LlamaCppServiceTest {
                 new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
         final UUID turnId = UUID.randomUUID();
         final ModelEntry parler = model(90L, ModelPurpose.TTS, gpuLayers);
-        final ChatRequest speech = prompt(parler.getId());
-        speech.getChatParams().setConcurrentContexts(count);
+        final TtsClipRequest speech = speechPrompt(parler.getId());
+        speech.setTtsParams(new TtsParams(count, false, null, null, 1.0f, null));
         final CountDownLatch started = new CountDownLatch(count);
         final CountDownLatch finish = new CountDownLatch(1);
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateChat(90L, speech.getChatParams(), speech.getMessages(), null))
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f))
                 .thenAnswer(invocation -> {
                     started.countDown();
                     finish.await();
@@ -304,7 +346,7 @@ class LlamaCppServiceTest {
                 : new SpeechModels(bert.getId(), t5.getId(), concurrent ? parler.getId() : null);
         final ChatRequest bertRequest = prompt(bert.getId());
         final ChatRequest t5Request = prompt(t5.getId());
-        final ChatRequest speechRequest = prompt(parler.getId());
+        final TtsClipRequest speechRequest = speechPrompt(parler.getId());
         bertRequest.setSpeechModels(encoders);
         t5Request.setSpeechModels(encoders);
         speechRequest.setSpeechModels(concurrent ? encoders : null);
@@ -331,8 +373,8 @@ class LlamaCppServiceTest {
                 verify(bridge, never()).freeModel(bert.getId());
                 verify(bridge, never()).freeModel(t5.getId());
             }
-            order.verify(bridge).generateChat(parler.getId(), speechRequest.getChatParams(),
-                    speechRequest.getMessages(), null);
+            order.verify(bridge).generateSpeech(parler.getId(), speechRequest.getChatParams(),
+                    speechRequest.getMessages(), null, 1.0f);
             for (final ModelEntry model : List.of(bert, t5, parler)) {
                 verify(bridge).loadModel(model.getPath(), 0);
             }
@@ -399,10 +441,10 @@ class LlamaCppServiceTest {
     @Test
     void reportsSpeechContextAllocationFailure() {
         final ModelEntry parler = model(90L, ModelPurpose.TTS);
-        final ChatRequest request = prompt(parler.getId());
+        final TtsClipRequest request = speechPrompt(parler.getId());
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(parler.getId());
-        when(bridge.generateChat(parler.getId(), request.getChatParams(), request.getMessages(), null))
+        when(bridge.generateSpeech(parler.getId(), request.getChatParams(), request.getMessages(), null, 1.0f))
                 .thenThrow(new NativeMemoryException("Out of memory"));
 
         final ModelMemoryException error = assertThrows(ModelMemoryException.class, () -> service.generateTts(request));
@@ -433,22 +475,20 @@ class LlamaCppServiceTest {
     void assemblesStreamClipsInOrderAndReusesVoiceEmbeddings() {
         final ModelEntry parler = model(90L, ModelPurpose.TTS, -1);
         final var settings = new ChatParams();
-        settings.setConcurrentContexts(2);
-        settings.setGpuMemoryBudgetMiB(4000);
         final float[][] voice = {{0.5f}};
         final var request = new TtsStreamRequest(90L, settings, null,
                 List.of(new TtsStreamClip("First.", 0), new TtsStreamClip("Second.", null)),
-                Collections.singletonList(voice), null, null);
+                Collections.singletonList(voice), new TtsParams(2, true, null, null, 1.0f, 4000));
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), -1)).thenReturn(90L);
         when(bridge.estimateParlerConcurrency(90L, settings, 4000, 2, 10, -1)).thenReturn(1);
-        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1)))
+        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1), eq(1.0f)))
                 .thenAnswer(call -> {
                     final List<ChatMessage> messages = call.getArgument(2);
                     assertEquals("First.", messages.get(0).getContent());
                     return "AQI=";
                 });
-        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), isNull(), eq(10), eq(-1)))
+        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), isNull(), eq(10), eq(-1), eq(1.0f)))
                 .thenAnswer(call -> {
                     final List<ChatMessage> messages = call.getArgument(2);
                     assertEquals("Second.", messages.get(0).getContent());
@@ -466,7 +506,7 @@ class LlamaCppServiceTest {
             assertEquals(4, header.getInt(40));
             assertArrayEquals(new byte[] {1, 2, 3, 4}, Arrays.copyOfRange(wav, 44, wav.length));
             verify(bridge).loadModel(parler.getPath(), -1);
-            verify(bridge).generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1));
+            verify(bridge).generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1), eq(1.0f));
         } finally {
             turns.shutdown();
             service.shutdown();
@@ -485,10 +525,9 @@ class LlamaCppServiceTest {
         service.setMaxSpeechContexts(serverLimit);
         assertEquals(serverLimit, service.getMaxSpeechContexts());
         final var model = model(90L, ModelPurpose.TTS, -1);
-        final var request = prompt(90L);
+        final var request = speechPrompt(90L);
         final var params = request.getChatParams();
-        params.setConcurrentContexts(12);
-        params.setGpuMemoryBudgetMiB(7885);
+        request.setTtsParams(new TtsParams(12, false, null, null, 1.0f, 7885));
         final int estimateLimit = serverLimit == 0 ? 12 : serverLimit;
         final var started = new CountDownLatch(admitted);
         final var finish = new CountDownLatch(1);
@@ -496,7 +535,7 @@ class LlamaCppServiceTest {
         when(catalog.requireModel(90L)).thenReturn(model);
         when(bridge.loadModel(model.getPath(), -1)).thenReturn(90L);
         when(bridge.estimateParlerConcurrency(90L, params, 7885, estimateLimit, 0, -1)).thenReturn(admitted);
-        when(bridge.generateChat(90L, params, request.getMessages(), null)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, params, request.getMessages(), null, 1.0f)).thenAnswer(call -> {
             started.countDown();
             assertTrue(finish.await(10, TimeUnit.SECONDS));
             return "AQI=";
@@ -530,19 +569,17 @@ class LlamaCppServiceTest {
         final var params = new ChatParams();
         final var clip = List.of(new TtsStreamClip("Hello", null));
         return Stream.of(
-                new TtsStreamRequest(null, params, null, clip, null, null, null),
-                new TtsStreamRequest(90L, null, null, clip, null, null, null),
-                new TtsStreamRequest(90L, params, null, null, null, null, null),
-                new TtsStreamRequest(90L, params, null, List.of(), null, null, null),
-                new TtsStreamRequest(90L, params, null, Arrays.asList((TtsStreamClip) null), null, null, null),
-                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip(null, null)), null, null, null),
-                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip(" ", null)), null, null, null),
-                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip("Hello", -1)), null, null, null),
-                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip("Hello", 0)), null, null, null),
+                new TtsStreamRequest(null, params, null, clip, null, null),
+                new TtsStreamRequest(90L, null, null, clip, null, null),
+                new TtsStreamRequest(90L, params, null, null, null, null),
+                new TtsStreamRequest(90L, params, null, List.of(), null, null),
+                new TtsStreamRequest(90L, params, null, Arrays.asList((TtsStreamClip) null), null, null),
+                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip(null, null)), null, null),
+                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip(" ", null)), null, null),
+                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip("Hello", -1)), null, null),
+                new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip("Hello", 0)), null, null),
                 new TtsStreamRequest(90L, params, null, List.of(new TtsStreamClip("Hello", 0)),
-                        Collections.singletonList(null), null, null),
-                new TtsStreamRequest(90L, params, null, clip, null, 0, null),
-                new TtsStreamRequest(90L, params, null, clip, null, 16, -1));
+                        Collections.singletonList(null), null));
     }
 
     /** @param request invalid stream submitted by a client */
@@ -561,10 +598,10 @@ class LlamaCppServiceTest {
         final var turns = new ChatTurnService(new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateParlerClip(eq(90L), eq(params), any(), isNull(), eq(32), eq(0))).thenReturn("AQI=");
+        when(bridge.generateParlerClip(eq(90L), eq(params), any(), isNull(), eq(32), eq(0), eq(1.25f))).thenReturn("AQI=");
         try {
             final var request = new TtsStreamRequest(90L, params, null,
-                    List.of(new TtsStreamClip("Hello.", null)), null, 32, 0);
+                    List.of(new TtsStreamClip("Hello.", null)), null, new TtsParams(2, true, 32, 0, 1.25f, null));
             assertEquals(46, Base64.getDecoder().decode(service.generateTtsStream(request, UUID.randomUUID(), turns)).length);
         } finally {
             turns.shutdown();
@@ -694,7 +731,7 @@ class LlamaCppServiceTest {
     void rejectsInterruptedRequestsBeforeLoading() {
         Thread.currentThread().interrupt();
         try {
-            assertThrows(CancellationException.class, () -> service.generateTts(prompt(90L)));
+            assertThrows(CancellationException.class, () -> service.generateTts(speechPrompt(90L)));
             verifyNoInteractions(catalog, bridge);
         } finally {
             Thread.interrupted();
@@ -710,13 +747,12 @@ class LlamaCppServiceTest {
     @CsvSource({"0, 3", "-1, 1"})
     void skipsGpuEstimatesWhenTheyCannotIncreaseParallelism(final int gpuLayers, final int contexts) {
         final var model = model(90L, ModelPurpose.TTS, gpuLayers);
-        final var request = prompt(90L);
+        final var request = speechPrompt(90L);
         final var settings = request.getChatParams();
-        settings.setGpuMemoryBudgetMiB(512);
-        settings.setConcurrentContexts(contexts);
+        request.setTtsParams(new TtsParams(contexts, false, null, null, 1.0f, 512));
         when(catalog.requireModel(90L)).thenReturn(model);
         when(bridge.loadModel(model.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateChat(90L, settings, request.getMessages(), null)).thenReturn("audio");
+        when(bridge.generateSpeech(90L, settings, request.getMessages(), null, 1.0f)).thenReturn("audio");
         try {
             assertEquals("audio", service.generateTts(request));
             verify(bridge, never()).estimateParlerConcurrency(90L, settings, 512, contexts, 0, -1);
@@ -735,12 +771,12 @@ class LlamaCppServiceTest {
         when(catalog.requireModel(91L)).thenReturn(other);
         when(catalog.requireModel(40L)).thenReturn(encoder);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        final var first = prompt(90L);
-        final var companion = prompt(90L);
+        final var first = speechPrompt(90L);
+        final var companion = speechPrompt(90L);
         companion.setSpeechModels(new SpeechModels(null, 40L, null));
         final var started = new CountDownLatch(1);
         final var finish = new CountDownLatch(1);
-        when(bridge.generateChat(90L, first.getChatParams(), first.getMessages(), null)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, first.getChatParams(), first.getMessages(), null, 1.0f)).thenAnswer(call -> {
             started.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return "audio";
@@ -749,7 +785,7 @@ class LlamaCppServiceTest {
         try {
             final var active = executor.submit(() -> service.generateTts(first));
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            for (final ChatRequest waiting : List.of(companion, prompt(91L))) {
+            for (final TtsClipRequest waiting : List.of(companion, speechPrompt(91L))) {
                 assertThrows(SpeechCapacityException.class, () -> service.generateTts(waiting));
             }
             verify(bridge, never()).loadModel(encoder.getPath(), 0);
@@ -767,9 +803,9 @@ class LlamaCppServiceTest {
     @Test
     void waitsForAnActiveClipBeforeStartingAStream() throws Exception {
         final var parler = model(90L, ModelPurpose.TTS);
-        final var request = prompt(90L);
+        final var request = speechPrompt(90L);
         final var stream = new TtsStreamRequest(90L, new ChatParams(), null,
-                List.of(new TtsStreamClip("Waiting.", null)), null, null, null);
+                List.of(new TtsStreamClip("Waiting.", null)), null, null);
         service.setMaxSpeechContexts(1);
         final var active = new CountDownLatch(1);
         final var waiting = new CountDownLatch(1);
@@ -779,12 +815,12 @@ class LlamaCppServiceTest {
             return parler;
         });
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateChat(90L, request.getChatParams(), request.getMessages(), null)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenAnswer(call -> {
             active.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return "AQI=";
         });
-        when(bridge.generateParlerClip(eq(90L), eq(stream.chatParams()), any(), isNull(), eq(10), eq(-1)))
+        when(bridge.generateParlerClip(eq(90L), eq(stream.chatParams()), any(), isNull(), eq(10), eq(-1), eq(1.0f)))
                 .thenReturn("AwQ=");
 
         final var turns = new ChatTurnService(new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
@@ -812,12 +848,12 @@ class LlamaCppServiceTest {
     @Test
     void interruptsCompletionWhileItWaitsForActiveSpeech() throws Exception {
         final var parler = model(90L, ModelPurpose.TTS);
-        final var speech = prompt(90L);
+        final var speech = speechPrompt(90L);
         final var speechStarted = new CountDownLatch(1);
         final var finishSpeech = new CountDownLatch(1);
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateChat(90L, speech.getChatParams(), speech.getMessages(), null)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(call -> {
             speechStarted.countDown();
             assertTrue(finishSpeech.await(5, TimeUnit.SECONDS));
             return "audio";
@@ -869,6 +905,15 @@ class LlamaCppServiceTest {
         final ModelEntry entry = new ModelEntry("Model " + id, "/models/" + id + ".gguf", gpuLayers, purpose);
         ReflectionTestUtils.setField(entry, "id", id);
         return entry;
+    }
+
+    /** @param modelId selected speech registration
+     * @return clip request with shared generation defaults */
+    private TtsClipRequest speechPrompt(final Long modelId) {
+        final var request = new TtsClipRequest();
+        request.setMessages(List.of(new ChatMessage(ChatMessageRole.USER, "Hello")));
+        request.setModelEntryId(modelId);
+        return request;
     }
 
     /**

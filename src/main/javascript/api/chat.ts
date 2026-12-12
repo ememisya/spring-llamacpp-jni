@@ -4,6 +4,8 @@ import { sendRequest, type RequestOptions } from '@/utils/api-transport'
 import type { ChatRequest } from '@/model/chat-request'
 import type { ChatTurnPreview } from '@/model/chat-turn-preview'
 import type { ClassifierRequest } from '@/model/classifier-request'
+import type { SummaryRequest } from '@/model/summary-request'
+import type { TtsClipRequest } from '@/model/tts-clip-request'
 import type { TtsStreamRequest } from '@/model/tts-stream-request'
 
 /**
@@ -163,7 +165,7 @@ export function getTts(
 export function postTts(
   turnId: string,
   step: number,
-  requestBody: ChatRequest,
+  requestBody: TtsClipRequest,
   serverId: string,
   options?: RequestOptions,
 ): Promise<string> {
@@ -186,7 +188,7 @@ export function postTts(
 export function admitTts(
   turnId: string,
   step: number,
-  requestBody: ChatRequest,
+  requestBody: TtsClipRequest,
   serverId: string,
   options?: RequestOptions,
 ): Promise<void> {
@@ -215,6 +217,28 @@ export function postTtsStream(
     {
       method: 'POST',
       url: `/v1/chat/turns/${encodeURIComponent(turnId)}/speech-stream`,
+      data: requestBody,
+      headers: { 'X-Chat-Server': serverId },
+      responseType: 'text',
+    },
+    options,
+  )
+}
+
+/**
+ * HTTP POST /v1/chat/turns/{turnId}/summary
+ * Java method: com.ememisya.llamacpp.controller.ChatController.postSummary
+ */
+export function postSummary(
+  turnId: string,
+  requestBody: SummaryRequest,
+  serverId: string,
+  options?: RequestOptions,
+): Promise<string> {
+  return sendRequest<string>(
+    {
+      method: 'POST',
+      url: `/v1/chat/turns/${encodeURIComponent(turnId)}/summary`,
       data: requestBody,
       headers: { 'X-Chat-Server': serverId },
       responseType: 'text',

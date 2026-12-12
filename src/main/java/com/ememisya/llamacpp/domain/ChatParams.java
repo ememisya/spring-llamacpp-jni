@@ -71,32 +71,6 @@ public class ChatParams {
     @Patchable(ops = {REPLACE, REMOVE, ADD})
     private String systemMessage;
 
-    /** Number of Parler clips that may generate simultaneously. */
-    @Column(nullable = false, columnDefinition = "integer default 2")
-    @Patchable
-    private int concurrentContexts = 2;
-
-    /** Whether to generate speech using Parler codec chunks. */
-    @Patchable
-    private Boolean streamGeneration;
-
-    /** Decoder steps between codec chunks. */
-    @Patchable
-    private Integer playSteps;
-
-    /** Codec overlap in PCM samples, or null for automatic overlap. */
-    @Patchable
-    private Integer stride;
-
-    /** Repetition penalty for Parler codebook tokens. */
-    @Column(nullable = false, columnDefinition = "real default 1")
-    @Patchable
-    private float ttsRepeatPenalty = 1.0f;
-
-    /** Optional target for total CUDA device usage, in MiB. */
-    @Patchable
-    private Integer gpuMemoryBudgetMiB;
-
     /**
      * Llama.cpp context size (n_ctx).
      */
@@ -251,12 +225,6 @@ public class ChatParams {
     public void applySettings(final ChatParams source) {
         scratchPad = source.getScratchPad();
         systemMessage = source.getSystemMessage();
-        concurrentContexts = source.getConcurrentContexts();
-        streamGeneration = source.getStreamGeneration();
-        playSteps = source.getPlaySteps();
-        stride = source.getStride();
-        ttsRepeatPenalty = source.getTtsRepeatPenalty();
-        gpuMemoryBudgetMiB = source.getGpuMemoryBudgetMiB();
         contextSize = source.getContextSize();
         batchSize = source.getBatchSize();
         uBatchSize = source.getuBatchSize();
@@ -318,87 +286,6 @@ public class ChatParams {
     /** @param systemMessage system prompt for this model */
     public void setSystemMessage(final String systemMessage) {
         this.systemMessage = systemMessage;
-    }
-
-    /** @return the number of Parler clips that may generate simultaneously */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public int getConcurrentContexts() {
-        return concurrentContexts;
-    }
-
-    /** @param concurrentContexts number of Parler clips that may generate simultaneously */
-    public void setConcurrentContexts(final int concurrentContexts) {
-        if (concurrentContexts < 1) {
-            throw new IllegalArgumentException("Concurrent contexts must be positive");
-        }
-        this.concurrentContexts = concurrentContexts;
-    }
-
-    /** @return whether to assemble the reply's audio on the server */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public boolean getStreamGeneration() {
-        return Boolean.TRUE.equals(streamGeneration);
-    }
-
-    /** @param enabled whether to assemble the reply's audio on the server */
-    public void setStreamGeneration(final Boolean enabled) {
-        streamGeneration = enabled;
-    }
-
-    /** @return steps between codec chunks, or null for the default */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public @Nullable Integer getPlaySteps() {
-        return playSteps;
-    }
-
-    /** @param steps positive decoder steps between chunks */
-    public void setPlaySteps(final Integer steps) {
-        if (steps != null && steps < 1) {
-            throw new IllegalArgumentException("Parler play_steps must be a positive integer");
-        }
-        playSteps = steps;
-    }
-
-    /** @return overlap in PCM samples, or null for automatic overlap */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public @Nullable Integer getStride() {
-        return stride;
-    }
-
-    /** @param samples number of PCM samples held at a boundary */
-    public void setStride(final Integer samples) {
-        if (samples != null && samples < 0) {
-            throw new IllegalArgumentException("Parler stride must be a nonnegative integer");
-        }
-        stride = samples;
-    }
-
-    /** @return repetition penalty applied to recent Parler codebook tokens */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public float getTtsRepeatPenalty() {
-        return ttsRepeatPenalty;
-    }
-
-    /** @param penalty repetition penalty, where 1 disables penalization */
-    public void setTtsRepeatPenalty(final float penalty) {
-        if (!Float.isFinite(penalty) || penalty < 1.0f) {
-            throw new IllegalArgumentException("Parler repetition penalty must be finite and at least 1");
-        }
-        ttsRepeatPenalty = penalty;
-    }
-
-    /** @return target CUDA memory usage in MiB, or null when automatic sizing is off */
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    public @Nullable Integer getGpuMemoryBudgetMiB() {
-        return gpuMemoryBudgetMiB;
-    }
-
-    /** @param budget optional positive CUDA memory target in MiB */
-    public void setGpuMemoryBudgetMiB(final Integer budget) {
-        if (budget != null && budget < 1) {
-            throw new IllegalArgumentException("GPU memory target must be positive");
-        }
-        gpuMemoryBudgetMiB = budget;
     }
 
     /**

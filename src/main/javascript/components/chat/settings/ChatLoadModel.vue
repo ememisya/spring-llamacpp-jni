@@ -156,9 +156,15 @@
                   class="mt-4"
                   :model-id="editingEntry.id"
                   :settings="profile"
+                  :summary-params="modelParams.summaryParams"
+                  :tts-params="modelParams.ttsParams"
                   :purpose="editingEntry.purpose"
-                  :disabled="busy || parametersDisabled"
+                  :disabled="busy || parametersDisabled || savingModelParams"
                   @update:settings="updateProfile"
+                  @update:summary-params="
+                    updateModelParams('summaryParams', $event)
+                  "
+                  @update:tts-params="updateModelParams('ttsParams', $event)"
                 />
               </template>
             </template>
@@ -221,6 +227,7 @@
   import type { ModelEntryRequest } from '@/model'
   import { replaceFields } from '@/utils/json-patch'
   import { getRequestErrorMessage } from '@/utils/request'
+  import { DEFAULT_SUMMARY_PARAMS, DEFAULT_TTS_PARAMS } from '@/types'
   import ModelChatParams from './ModelChatParams.vue'
 
   const props = withDefaults(
@@ -247,6 +254,7 @@
   const emit = defineEmits<{
     (e: 'model-selected', value: number): void
     (e: 'entry-saved', entry: ModelEntry): void
+    (e: 'params-saved', entry: ModelEntry): void
     (e: 'entry-deleted', id: number): void
   }>()
 
@@ -292,6 +300,11 @@
   const loadingParams = ref(false)
   const profile = ref<ChatParams | null>(null)
   const savingProfiles = ref(0)
+  const savingModelParams = ref(false)
+  const modelParams = ref({
+    summaryParams: DEFAULT_SUMMARY_PARAMS,
+    ttsParams: DEFAULT_TTS_PARAMS,
+  })
   let closeAfterSave = false
   let paramsRequest = 0
   const draft = ref<ModelEntryRequest>({
@@ -303,6 +316,7 @@
 
   const purposes = computed(() => [
     { title: t('chatModelLabel'), value: 'CHAT' },
+    { title: t('summaryModelPurpose'), value: 'SUMMARY' },
     { title: t('bertModelPurpose'), value: 'BERT_ENCODER' },
     { title: t('t5ModelPurpose'), value: 'T5_ENCODER' },
     { title: t('ttsModelPurpose'), value: 'TTS' },
@@ -353,6 +367,10 @@
     editingId.value = id
     editorError.value = ''
     const entry = editingEntry.value
+    modelParams.value = {
+      summaryParams: entry?.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
+      ttsParams: entry?.ttsParams ?? DEFAULT_TTS_PARAMS,
+    }
     draft.value = entry
       ? {
           label: entry.label,
@@ -397,17 +415,6 @@
       ),
     )
     if (!Object.keys(changes).length) return
-    // Editing an inherited stream option makes the stream settings explicit for this model.
-    if (
-      'streamGeneration' in changes ||
-      'playSteps' in changes ||
-      'stride' in changes
-    ) {
-      changes.streamGeneration = settings.streamGeneration ?? false
-      changes.playSteps = settings.playSteps ?? null
-      changes.stride = settings.stride ?? null
-    }
-
     const request = ++paramsRequest
     profile.value = settings
     editorError.value = ''
@@ -422,6 +429,49 @@
         t('saveModelDefaultsFailed'),
       )
     } finally {
+      savingProfiles.value--
+    }
+  }
+
+  async function updateModelParams<K extends keyof typeof modelParams.value>(
+    field: K,
+    settings: (typeof modelParams.value)[K],
+  ) {
+    const id = editingId.value
+    if (
+      id === null ||
+      busy.value ||
+      parametersDisabled.value ||
+      savingModelParams.value
+    )
+      return
+    const previous = modelParams.value[field]
+    const changes = Object.fromEntries(
+      Object.entries(settings).filter(
+        ([key, value]) =>
+          !Object.is(previous[key as keyof typeof previous], value),
+      ),
+    )
+    if (!Object.keys(changes).length) return
+    editorError.value = ''
+    savingModelParams.value = true
+    savingProfiles.value++
+    try {
+      const updated = await patchModelEntry(
+        id,
+        replaceFields(changes, `/${field}`),
+      )
+      if (editingId.value === id) modelParams.value[field] = settings
+      emit('params-saved', updated)
+    } catch (error) {
+      if (editingId.value === id) {
+        editorError.value = getRequestErrorMessage(
+          error,
+          t('saveModelDefaultsFailed'),
+        )
+      }
+    } finally {
+      savingModelParams.value = false
       savingProfiles.value--
     }
   }
@@ -450,6 +500,10 @@
       if (field === 'purpose') {
         showParams.value = false
         profile.value = null
+        modelParams.value = {
+          summaryParams: updated.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
+          ttsParams: updated.ttsParams ?? DEFAULT_TTS_PARAMS,
+        }
       }
       emit('entry-saved', updated)
     } catch (error: unknown) {

@@ -1,6 +1,12 @@
 import axios from 'axios'
 import * as api from '@/api/chat'
-import type { ChatRequest, ClassifierRequest, TtsStreamRequest } from '@/model'
+import type {
+  ChatRequest,
+  ClassifierRequest,
+  SummaryRequest,
+  TtsClipRequest,
+  TtsStreamRequest,
+} from '@/model'
 import type { EncoderEmbeddings, GoEmotionClassifier } from '@/types'
 import { GO_EMOTION_CATEGORIES } from '@/types/go-emotion'
 import { extractEncoderEmbeddings } from './encoder'
@@ -76,7 +82,7 @@ export async function classifyEmotion(
 }
 
 export async function synthesizeSpeechClip(
-  data: ChatRequest,
+  data: TtsClipRequest,
   { id, index = 0, serverId, signal }: ChatTurnStep,
   admitted?: () => void,
 ): Promise<string> {
@@ -105,4 +111,12 @@ export async function completeChat(
 ): Promise<string> {
   const response = await api.postCompletions(id, data, serverId, { signal })
   return getTextResponse(response, 'Completion')
+}
+
+export async function summarizeChat(
+  data: SummaryRequest,
+  { id, serverId, signal }: ChatTurnStep,
+): Promise<string> {
+  const response = await api.postSummary(id, data, serverId, { signal })
+  return getTextResponse(response, 'Summary')
 }

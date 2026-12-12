@@ -61,4 +61,32 @@ describe('ApplicationSettings.vue', () => {
       wrapper.unmount()
     }
   })
+
+  it.each([
+    ['Manage summaries', 'manage-summaries'],
+    ['Download messages', 'download-messages'],
+  ])('opens %s from the settings menu', async (label, event) => {
+    const wrapper = mount(ApplicationSettings, {
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      await toolbarButton(wrapper, 'mdi-menu-open').trigger('click')
+      await toolbarButton(wrapper, 'mdi-cog').trigger('click')
+      const button = wrapper
+        .findAll('button')
+        .find((item) => item.text() === label)!
+      await button.trigger('click')
+      if (event === 'download-messages') {
+        const format = wrapper
+          .findAll('.v-list-item')
+          .find((item) => item.text() === 'Plain text (.txt)')!
+        await format.trigger('click')
+      }
+      expect(wrapper.emitted(event)).toEqual(
+        event === 'download-messages' ? [['txt']] : [[]],
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

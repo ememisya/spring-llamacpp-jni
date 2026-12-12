@@ -9,7 +9,9 @@ import com.ememisya.llamacpp.service.SpeechCapacityException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ChatStateView;
 import com.ememisya.llamacpp.model.SaveChatStateRequest;
+import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
+import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.model.TtsStreamClip;
 import com.ememisya.llamacpp.model.ChatStateIdentifier;
 import com.ememisya.llamacpp.model.ChatStateConfiguration;
@@ -264,11 +266,12 @@ class ChatControllerTest {
         settings.setScratchPad("New Entry ScratchPad");
         ChatMessage message = new ChatMessage(ChatMessageRole.USER, "Hello model");
         when(states.save(any(SaveChatStateRequest.class))).thenReturn(new ChatStateView(1L, LocalDateTime.now(),
-                null, settings, Map.of(), List.of(), null, List.of(message)));
+                null, settings, Map.of(), List.of(), null, List.of(message), List.of()));
 
         mockMvc.perform(post("/v1/chat-states")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new SaveChatStateRequest(null, settings, List.of(message)))))
+                .content(objectMapper.writeValueAsString(
+                        new SaveChatStateRequest(null, settings, List.of(message), List.of()))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.chatParams.scratchPad").value("New Entry ScratchPad"))
                 .andExpect(jsonPath("$.messages[0].content").value("Hello model"));
@@ -279,9 +282,9 @@ class ChatControllerTest {
     void resetsNativeSelectionAfterRestoringTheCatalog() throws Exception {
         final Long modelId = 47L;
         final ChatStateConfiguration configuration = new ChatStateConfiguration(
-                new FeatureSlotsRequest(null, null, null, null, null, null), List.of());
+                new FeatureSlotsRequest(null, null, null, null, null, null, null), List.of());
         when(states.restore(3L)).thenReturn(new ChatStateView(3L, LocalDateTime.now(), modelId,
-                new ChatParams(), Map.of(), List.of(), configuration, List.of()));
+                new ChatParams(), Map.of(), List.of(), configuration, List.of(), List.of()));
 
         mockMvc.perform(post("/v1/chat-states/3/restore")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.modelEntryId").value(modelId));
@@ -318,11 +321,33 @@ class ChatControllerTest {
         assertEquals("How are you?", request.getMessages().get(0).getContent());
     }
 
+    /** @throws Exception if posting a summary request fails */
+    @Test
+    void receivesBothModelIdsForSummary() throws Exception {
+        when(llamaCppService.summarize(any(SummaryRequest.class))).thenReturn("Conversation summary");
+
+        mockMvc.perform(turnPost("summary").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"modelEntryId":51,"chatModelId":47,"chatParams":{"contextSize":512},
+                        "messages":[{"role":"user","content":"Earlier message"}]}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(content().string("Conversation summary"));
+
+        final ArgumentCaptor<SummaryRequest> captor = ArgumentCaptor.forClass(SummaryRequest.class);
+        verify(llamaCppService).summarize(captor.capture());
+        final SummaryRequest request = captor.getValue();
+        assertEquals(51L, request.modelEntryId());
+        assertEquals(47L, request.chatModelId());
+        assertEquals(512, request.chatParams().getContextSize());
+        assertEquals("Earlier message", request.messages().get(0).getContent());
+    }
+
     /** @throws Exception if a resumable request fails */
     @Test
     void reattachesToTheSameInferenceStepUntilTheTurnIsReleased() throws Exception {
         final String turn = UUID.randomUUID().toString();
-        when(llamaCppService.generateTts(any(ChatRequest.class))).thenReturn("first clip", "second clip", "new clip");
+        when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenReturn("first clip", "second clip", "new clip");
 
         mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/0", turn)
                 .header("X-Chat-Server", turns.getServerId())
@@ -367,9 +392,9 @@ class ChatControllerTest {
         final CountDownLatch started = new CountDownLatch(2);
         final CountDownLatch finish = new CountDownLatch(1);
         final var clients = Executors.newFixedThreadPool(2);
-        when(llamaCppService.generateTts(any(ChatRequest.class))).thenAnswer(invocation -> {
-            final ChatRequest request = invocation.getArgument(0);
-            assertEquals(2, request.getChatParams().getConcurrentContexts());
+        when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenAnswer(invocation -> {
+            final TtsClipRequest request = invocation.getArgument(0);
+            assertEquals(2, request.getTtsParams().concurrentContexts());
             started.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return request.getMessages().get(0).getContent();
@@ -379,14 +404,14 @@ class ChatControllerTest {
                     .header("X-Chat-Server", turns.getServerId())
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("""
-                            {"chatParams":{"concurrentContexts":2},"messages":[{"role":"user","content":"first clip"}]}
+                            {"ttsParams":{"concurrentContexts":2,"streamGeneration":false,"repeatPenalty":1},"messages":[{"role":"user","content":"first clip"}]}
                             """))
                     .andExpect(status().isOk()).andExpect(content().string("first clip")));
             final var second = clients.submit(() -> mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/1", turn)
                     .header("X-Chat-Server", turns.getServerId())
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("""
-                            {"chatParams":{"concurrentContexts":2},"messages":[{"role":"user","content":"second clip"}]}
+                            {"ttsParams":{"concurrentContexts":2,"streamGeneration":false,"repeatPenalty":1},"messages":[{"role":"user","content":"second clip"}]}
                             """))
                     .andExpect(status().isOk()).andExpect(content().string("second clip")));
             assertTrue(started.await(5, TimeUnit.SECONDS));
@@ -397,7 +422,7 @@ class ChatControllerTest {
                     .header("X-Chat-Server", turns.getServerId())
                     .contentType(MediaType.APPLICATION_JSON).content("{}"))
                     .andExpect(status().isOk()).andExpect(content().string("second clip"));
-            verify(llamaCppService, times(2)).generateTts(any(ChatRequest.class));
+            verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class));
         } finally {
             finish.countDown();
             clients.shutdownNow();
@@ -408,7 +433,7 @@ class ChatControllerTest {
     @Test
     void declinesBusyContextsWithoutCachingTheFailure() throws Exception {
         final UUID turn = UUID.randomUUID();
-        when(llamaCppService.generateTts(any(ChatRequest.class)))
+        when(llamaCppService.generateTts(any(TtsClipRequest.class)))
                 .thenThrow(new SpeechCapacityException()).thenReturn("AQI=");
         final var request = post("/v1/chat/turns/{id}/speech-clips/0", turn).header("X-Chat-Server", turns.getServerId())
                 .contentType(MediaType.APPLICATION_JSON).content("{}");
@@ -418,7 +443,7 @@ class ChatControllerTest {
                 .andExpect(jsonPath("$.code").value("SPEECH_CAPACITY_REACHED"));
         mockMvc.perform(request).andExpect(status().isOk()).andExpect(content().string("AQI="));
         mockMvc.perform(request).andExpect(status().isOk()).andExpect(content().string("AQI="));
-        verify(llamaCppService, times(2)).generateTts(any(ChatRequest.class));
+        verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class));
     }
 
     /** @throws Exception if admission or result retrieval fails */
@@ -426,7 +451,7 @@ class ChatControllerTest {
     void acknowledgesAdmissionBeforeAudioAndLetsRefusedClipsRetry() throws Exception {
         final UUID turn = UUID.randomUUID();
         final CountDownLatch finishAudio = new CountDownLatch(1);
-        when(llamaCppService.generateTts(any(ChatRequest.class), any(Runnable.class)))
+        when(llamaCppService.generateTts(any(TtsClipRequest.class), any(Runnable.class)))
                 .thenThrow(new SpeechCapacityException())
                 .thenAnswer(invocation -> {
                     invocation.getArgument(1, Runnable.class).run();
@@ -448,7 +473,7 @@ class ChatControllerTest {
         mockMvc.perform(get("/v1/chat/turns/{id}/speech-clips/0", turn)
                 .header("X-Chat-Server", turns.getServerId()))
                 .andExpect(status().isOk()).andExpect(content().string("AQI="));
-        verify(llamaCppService, times(2)).generateTts(any(ChatRequest.class), any(Runnable.class));
+        verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class), any(Runnable.class));
     }
 
     /** @throws Exception if either client fails to receive the shared result */
@@ -577,27 +602,28 @@ class ChatControllerTest {
     @Test
     @DisplayName("POST chat turn speech-clips/0 - Generates audio with optional embeddings")
     void testTtsSuccess() throws Exception {
-        when(llamaCppService.generateTts(any(ChatRequest.class))).thenReturn("AQI=");
+        when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenReturn("AQI=");
 
         mockMvc.perform(turnPost("speech-clips/0")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"modelEntryId":83,"chatParams":{"contextSize":8192,"batchSize":256,
-                        "uBatchSize":64,"concurrentContexts":1},
+                        "uBatchSize":64},"ttsParams":{"concurrentContexts":1,"streamGeneration":false,"repeatPenalty":1.2},
                         "messages":[{"role":"user","content":"Speak this text."}],
                         "embeddings":[[0.25,0.75]]}
                         """))
                 .andExpect(status().isOk())
                 .andExpect(content().string("AQI="));
 
-        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
+        final var captor = ArgumentCaptor.forClass(TtsClipRequest.class);
         verify(llamaCppService).generateTts(captor.capture());
-        ChatRequest request = captor.getValue();
+        final TtsClipRequest request = captor.getValue();
         assertEquals(83L, request.getModelEntryId());
         assertEquals(8192, request.getChatParams().getContextSize());
         assertEquals(256, request.getChatParams().getBatchSize());
         assertEquals(64, request.getChatParams().getuBatchSize());
-        assertEquals(1, request.getChatParams().getConcurrentContexts());
+        assertEquals(1, request.getTtsParams().concurrentContexts());
+        assertEquals(1.2f, request.getTtsParams().repeatPenalty());
         assertEquals(0.75F, request.getEmbeddings()[0][1]);
     }
 
@@ -608,7 +634,8 @@ class ChatControllerTest {
         final String payload = """
                 {"modelEntryId":90,"chatParams":{"contextSize":512},"clips":[
                     {"text":"First clip.","embeddingIndex":0},{"text":"Second clip."}
-                ],"embeddings":[[[0.5,0.6]]],"playSteps":96,"stride":8192}
+                ],"embeddings":[[[0.5,0.6]]],
+                "ttsParams":{"concurrentContexts":2,"streamGeneration":true,"repeatPenalty":1,"playSteps":96,"stride":8192}}
                 """;
         final var captured = ArgumentCaptor.forClass(TtsStreamRequest.class);
         turns.complete(turn, preview -> "First sentence. Second sentence.");
@@ -625,8 +652,8 @@ class ChatControllerTest {
         verify(llamaCppService).generateTtsStream(captured.capture(), eq(turn), eq(turns));
         final TtsStreamRequest request = captured.getValue();
         assertEquals(512, request.chatParams().getContextSize());
-        assertEquals(96, request.playSteps());
-        assertEquals(8192, request.stride());
+        assertEquals(96, request.ttsParams().playSteps());
+        assertEquals(8192, request.ttsParams().stride());
         assertEquals(List.of(new TtsStreamClip("First clip.", 0),
                 new TtsStreamClip("Second clip.", null)), request.clips());
         assertEquals(0.5f, request.embeddings().get(0)[0][0]);
@@ -662,7 +689,7 @@ class ChatControllerTest {
     @DisplayName("POST chat turn speech-clips/0 - Handles IllegalStateException")
     void testTtsException() throws Exception {
         ChatParams requestParams = new ChatParams();
-        when(llamaCppService.generateTts(any(ChatRequest.class)))
+        when(llamaCppService.generateTts(any(TtsClipRequest.class)))
                 .thenThrow(new IllegalStateException("Failed"));
 
         mockMvc.perform(turnPost("speech-clips/0")

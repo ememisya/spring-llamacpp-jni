@@ -291,6 +291,7 @@ llama_sampler* create_banned_phrase_sampler(
  * @param ctx active Parler model context
  * @param model loaded Parler model
  * @param text_tokens tokenized spoken text
+ * @param repeat_penalty repetition penalty for audio codebook tokens
  * @return base64 signed 16-bit PCM
  */
 std::string run_parler_tts_generation(
@@ -299,7 +300,8 @@ std::string run_parler_tts_generation(
     llama_context* ctx,
     const struct llama_model* model,
     const std::vector<llama_token>& text_tokens,
-    const InferenceCheckpoint& checkpoint = {}
+    const InferenceCheckpoint& checkpoint,
+    float repeat_penalty
 );
 
 /** Builds one DAC upsampling layer. A null backend selects direct convolution. */

@@ -1,5 +1,74 @@
 <template>
   <div>
+    <template v-if="purpose === 'SUMMARY'">
+      <ChatSettingsTextarea
+        :model-value="settings.systemMessage ?? ''"
+        :label="$t('summaryPromptTitle')"
+        :placeholder="$t('defaultSummaryPrompt')"
+        :hint="
+          $t('summaryPromptHint', { placeholder: pastSummariesPlaceholder })
+        "
+        :disabled="!!disabled"
+        density="compact"
+        rows="3"
+        auto-grow
+        persistent-hint
+        @update:model-value="updateSetting('systemMessage', $event)"
+      />
+      <ChatSettingsTextarea
+        :model-value="summaryParams.lastUserMessage ?? ''"
+        :label="$t('summaryLastUserMessageTitle')"
+        :hint="
+          $t('summaryPromptHint', { placeholder: pastSummariesPlaceholder })
+        "
+        persistent-hint
+        :disabled="!!disabled"
+        density="compact"
+        rows="3"
+        auto-grow
+        @update:model-value="updateSummaryParam('lastUserMessage', $event)"
+      />
+      <v-select
+        :model-value="summaryParams.role"
+        :label="$t('summaryRoleTitle')"
+        :items="['user', 'assistant', 'system']"
+        :item-title="(role) => $t(`summaryRole_${role}`)"
+        :disabled="!!disabled"
+        density="compact"
+        @update:model-value="updateSummaryParam('role', $event)"
+      />
+      <v-checkbox
+        :model-value="summaryParams.includePrevious"
+        :label="$t('summaryIncludePrevious')"
+        :disabled="!!disabled"
+        density="compact"
+        @update:model-value="
+          updateSummaryParam('includePrevious', $event === true)
+        "
+      />
+      <ChatSettingsNumberInput
+        :model-value="summaryParams.triggerPercent"
+        :label="$t('summaryTriggerPercent')"
+        :min="1"
+        :max="100"
+        :precision="0"
+        suffix="%"
+        density="compact"
+        :disabled="!!disabled"
+        @update:model-value="updateSummaryParam('triggerPercent', $event)"
+      />
+      <ChatSettingsNumberInput
+        :model-value="summaryParams.batchPercent"
+        :label="$t('summaryBatchPercent')"
+        :min="1"
+        :max="100"
+        :precision="0"
+        suffix="%"
+        density="compact"
+        :disabled="!!disabled"
+        @update:model-value="updateSummaryParam('batchPercent', $event)"
+      />
+    </template>
     <template v-if="purpose === 'TTS'">
       <v-radio-group
         v-model="streamGeneration"
@@ -27,9 +96,7 @@
         </v-radio-group>
         <ChatSettingsNumberInput
           v-if="capacityMode === 'count'"
-          :model-value="
-            settings.concurrentContexts ?? DEFAULT_TTS_CONCURRENT_CONTEXTS
-          "
+          :model-value="ttsParams.concurrentContexts"
           :label="$t('ttsContextCount')"
           :hint="$t('concurrentContextsHint')"
           :min="1"
@@ -38,12 +105,12 @@
           density="compact"
           persistent-hint
           :disabled="!!disabled"
-          @update:model-value="updateSetting('concurrentContexts', $event)"
+          @update:model-value="updateTtsParam('concurrentContexts', $event)"
         />
         <ChatSettingsNumberInput
           v-else
           :model-value="
-            settings.gpuMemoryBudgetMiB ?? DEFAULT_GPU_MEMORY_TARGET_MIB
+            ttsParams.gpuMemoryBudgetMiB ?? DEFAULT_GPU_MEMORY_TARGET_MIB
           "
           :label="$t('ttsGpuMemoryBudgetTitle')"
           :hint="
@@ -57,7 +124,7 @@
           :disabled="!!disabled"
           density="compact"
           persistent-hint
-          @update:model-value="updateSetting('gpuMemoryBudgetMiB', $event)"
+          @update:model-value="updateTtsParam('gpuMemoryBudgetMiB', $event)"
         />
       </div>
       <p v-if="streamGeneration" class="text-caption mt-1 ms-4">
@@ -95,7 +162,7 @@
         </v-col>
       </v-row>
       <ChatSettingsNumberInput
-        :model-value="settings.ttsRepeatPenalty ?? 1"
+        :model-value="ttsParams.repeatPenalty"
         :label="$t('repeatPenaltyTitle')"
         :hint="$t('ttsRepeatPenaltyHint')"
         :min="1"
@@ -104,7 +171,7 @@
         :disabled="!!disabled"
         density="compact"
         persistent-hint
-        @update:model-value="updateSetting('ttsRepeatPenalty', $event)"
+        @update:model-value="updateTtsParam('repeatPenalty', $event)"
       />
     </template>
     <div v-for="field in visibleFields" :key="field.key">
@@ -150,17 +217,24 @@
   import { computed } from 'vue'
   import { getMaxSpeechContexts } from '@/utils/frontend-config'
   import type { ChatSettings } from '@/types'
-  import type { ChatParams, ModelPurpose } from '@/domain'
-  import {
-    DEFAULT_PARLER_PLAY_STEPS,
-    DEFAULT_TTS_CONCURRENT_CONTEXTS,
-  } from '@/types'
+  import type {
+    ChatParams,
+    ModelPurpose,
+    SummaryParams,
+    TtsParams,
+  } from '@/domain'
+  import { DEFAULT_PARLER_PLAY_STEPS } from '@/types'
   import ChatSettingsNumberInput from './ChatSettingsNumberInput.vue'
   import ChatSettingsTextarea from './ChatSettingsTextarea.vue'
   import TtsDescriptionRulesDialog from './TtsDescriptionRulesDialog.vue'
 
   const maxSpeechContexts = computed(getMaxSpeechContexts)
   const settings = defineModel<ChatParams>('settings', { required: true })
+  const summaryParams = defineModel<SummaryParams>('summaryParams', {
+    required: true,
+  })
+  const ttsParams = defineModel<TtsParams>('ttsParams', { required: true })
+  const pastSummariesPlaceholder = '${pastSummaries}'
   const props = defineProps<{
     modelId: number
     purpose: ModelPurpose
@@ -241,7 +315,8 @@
 
   const visibleFields = computed(() => {
     const contextFields = ['contextSize', 'batchSize', 'uBatchSize']
-    if (props.purpose === 'CHAT') return generationFields
+    if (props.purpose === 'CHAT' || props.purpose === 'SUMMARY')
+      return generationFields
     const supported =
       props.purpose === 'TTS'
         ? [
@@ -257,27 +332,27 @@
   })
 
   const streamGeneration = computed({
-    get: () => settings.value.streamGeneration ?? false,
-    set: (value) => updateSetting('streamGeneration', value),
+    get: () => ttsParams.value.streamGeneration ?? false,
+    set: (value) => updateTtsParam('streamGeneration', value),
   })
   const DEFAULT_GPU_MEMORY_TARGET_MIB = 4096
   const capacityMode = computed({
-    get: () => (settings.value.gpuMemoryBudgetMiB == null ? 'count' : 'memory'),
+    get: () =>
+      ttsParams.value.gpuMemoryBudgetMiB == null ? 'count' : 'memory',
     set: (value) => {
-      settings.value = {
-        ...settings.value,
-        gpuMemoryBudgetMiB:
-          value === 'memory' ? DEFAULT_GPU_MEMORY_TARGET_MIB : null,
-      }
+      updateTtsParam(
+        'gpuMemoryBudgetMiB',
+        value === 'memory' ? DEFAULT_GPU_MEMORY_TARGET_MIB : null,
+      )
     },
   })
   const playSteps = computed({
-    get: () => settings.value.playSteps ?? DEFAULT_PARLER_PLAY_STEPS,
-    set: (value: number) => updateSetting('playSteps', value),
+    get: () => ttsParams.value.playSteps ?? DEFAULT_PARLER_PLAY_STEPS,
+    set: (value: number) => updateTtsParam('playSteps', value),
   })
   const stride = computed({
-    get: () => settings.value.stride ?? null,
-    set: (value: number | null) => updateSetting('stride', value),
+    get: () => ttsParams.value.stride ?? null,
+    set: (value: number | null) => updateTtsParam('stride', value),
   })
 
   const bannedPhrasesText = computed({
@@ -292,6 +367,20 @@
       )
     },
   })
+
+  function updateSummaryParam<K extends keyof SummaryParams>(
+    key: K,
+    value: SummaryParams[K],
+  ) {
+    summaryParams.value = { ...summaryParams.value, [key]: value }
+  }
+
+  function updateTtsParam<K extends keyof TtsParams>(
+    key: K,
+    value: TtsParams[K],
+  ) {
+    ttsParams.value = { ...ttsParams.value, [key]: value }
+  }
 
   function updateSetting<K extends keyof ChatParams>(
     key: K,

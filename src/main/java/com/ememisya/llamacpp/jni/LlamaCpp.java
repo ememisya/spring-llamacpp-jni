@@ -118,7 +118,21 @@ public class LlamaCpp {
      */
     public String generateChat(final long modelPtr, final ChatParams params,
             final List<ChatMessage> messages, final float[][] embeddings) {
-        return new String(generateReply(modelPtr, params, messages, embeddings, null), StandardCharsets.UTF_8);
+        return new String(generateReply(modelPtr, params, messages, embeddings, null, 1.0f), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * @param modelPtr loaded speech model
+     * @param params context and sampler settings
+     * @param messages spoken text
+     * @param embeddings optional T5 conditioning
+     * @param repeatPenalty repetition penalty for audio codebook tokens
+     * @return base64-encoded signed 16-bit PCM
+     */
+    public String generateSpeech(final long modelPtr, final ChatParams params,
+            final List<ChatMessage> messages, final float[][] embeddings, final float repeatPenalty) {
+        return new String(generateReply(modelPtr, params, messages, embeddings, null, repeatPenalty),
+                StandardCharsets.UTF_8);
     }
 
     /**
@@ -130,11 +144,12 @@ public class LlamaCpp {
      * @param embeddings optional conditioning for this clip
      * @param playSteps decoder steps between codec chunks
      * @param stride overlap in PCM samples, or -1 to calculate it automatically
+     * @param repeatPenalty repetition penalty for audio codebook tokens
      * @return base64-encoded signed 16-bit PCM
      */
     public native String generateParlerClip(final long modelPtr, final ChatParams params,
             final List<ChatMessage> messages, final float[][] embeddings,
-            final int playSteps, final int stride);
+            final int playSteps, final int stride, final float repeatPenalty);
 
     /**
      * @param modelPtr resident Parler model
@@ -159,7 +174,7 @@ public class LlamaCpp {
      */
     public String generateChatWithPreview(final long modelPtr, final ChatParams params,
             final List<ChatMessage> messages, final Consumer<byte[]> onPiece) {
-        return new String(generateReply(modelPtr, params, messages, null, onPiece), StandardCharsets.UTF_8);
+        return new String(generateReply(modelPtr, params, messages, null, onPiece, 1.0f), StandardCharsets.UTF_8);
     }
 
     /**
@@ -169,10 +184,12 @@ public class LlamaCpp {
      * @param messages prompt messages
      * @param embeddings optional speech conditioning
      * @param onPiece optional callback for generated text bytes
+     * @param repeatPenalty repetition penalty for audio codebook tokens
      * @return full response bytes
      */
     private native byte[] generateReply(final long modelPtr, final ChatParams params,
-            final List<ChatMessage> messages, final float[][] embeddings, final Consumer<byte[]> onPiece);
+            final List<ChatMessage> messages, final float[][] embeddings, final Consumer<byte[]> onPiece,
+            final float repeatPenalty);
 
     /**
      * Counts the tokens in a formatted prompt using the loaded model's vocabulary.

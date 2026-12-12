@@ -1,7 +1,9 @@
 // Generated from Java during Maven process-classes.
 
 import type { ModelPurpose } from '@/domain/model-purpose'
+import type { SummaryParams } from '@/domain/summary-params'
 import type { TtsDescriptionRuleSettings } from './tts-description-rule-settings'
+import type { TtsParams } from '@/domain/tts-params'
 
 export interface ModelRegistration {
   id: number
@@ -10,4 +12,6 @@ export interface ModelRegistration {
   gpuLayers: number
   purpose: ModelPurpose
   ttsDescriptionRules: TtsDescriptionRuleSettings[]
+  summaryParams?: SummaryParams | null
+  ttsParams?: TtsParams | null
 }

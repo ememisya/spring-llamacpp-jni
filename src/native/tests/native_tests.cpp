@@ -88,7 +88,7 @@ void test_native_argument_validation() {
         run_generation_loop(nullptr, nullptr, nullptr, {}, 0, 0, 0.0f);
     }, "text generation should reject missing inputs");
     require_throws<std::invalid_argument>([] {
-        run_parler_tts_generation(nullptr, nullptr, nullptr, nullptr, {});
+        run_parler_tts_generation(nullptr, nullptr, nullptr, nullptr, {}, {}, 1.0f);
     }, "Parler generation should reject missing request inputs");
 }
 

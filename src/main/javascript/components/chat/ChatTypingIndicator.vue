@@ -14,7 +14,7 @@
     </template>
     <button
       class="typing-toggle"
-      :class="{ 'pr-6': turnId }"
+      :class="{ 'pr-7': turnId }"
       type="button"
       :aria-expanded="expanded"
       :title="t(expanded ? 'hideGeneratedText' : 'showGeneratedText')"
@@ -196,7 +196,7 @@
   .typing-toggle {
     display: block;
     width: 100%;
-    padding: 16px;
+    padding: 16px 20px;
     text-align: start;
     cursor: pointer;
   }

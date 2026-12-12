@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.model;
 
 import com.ememisya.llamacpp.domain.ChatParams;
+import com.ememisya.llamacpp.domain.TtsParams;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -13,13 +14,15 @@ import org.jspecify.annotations.Nullable;
  * @param speechModels optional companions kept loaded during synthesis
  * @param clips spoken text and conditioning in playback order
  * @param embeddings unique T5 embedding matrices used by the clips
- * @param playSteps decoder steps between codec chunks
- * @param stride overlap in PCM samples, or null for automatic overlap
+ * @param ttsParams speech settings shared by all clips
  */
 public record TtsStreamRequest(Long modelEntryId, ChatParams chatParams,
         @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable SpeechModels speechModels,
         List<TtsStreamClip> clips, List<float[][]> embeddings,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Integer playSteps,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Integer stride) {
+        TtsParams ttsParams) {
 
+    /** Supplies defaults for omitted speech settings. */
+    public TtsStreamRequest {
+        ttsParams = ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
+    }
 }
