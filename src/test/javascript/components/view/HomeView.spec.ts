@@ -17,7 +17,12 @@ import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
 import * as chatApi from '@/utils/chat-inference'
 import * as modelApi from '@/api/model-entry'
 import * as memoryApi from '@/utils/memory-usage'
-import type { ChatTextSettings } from '@/types'
+import {
+  DEFAULT_SUMMARY_PARAMS,
+  DEFAULT_TTS_PARAMS,
+  type ChatMessage,
+  type ChatTextSettings,
+} from '@/types'
 import type { ModelEntry, FeatureSlots } from '@/domain'
 import type { ChatFlowRuleSettings } from '@/model'
 import { disposePinia, type Pinia } from 'pinia'
@@ -95,6 +100,7 @@ const ttsModel: ModelEntry = {
   path: '/models/tts.gguf',
   gpuLayers: 0,
   purpose: 'TTS',
+  ttsParams: DEFAULT_TTS_PARAMS,
 }
 
 const alternateTtsModel: ModelEntry = {
@@ -107,6 +113,7 @@ const disabledSpeech: FeatureSlots = {
   bertModelId: null,
   t5ModelId: null,
   ttsModelId: null,
+  summaryModelId: null,
 }
 const fullFeatureSlots: FeatureSlots = {
   bertModelId: bertModel.id,
@@ -214,6 +221,209 @@ describe('HomeView.vue', () => {
     mountedView = wrapper
     return wrapper
   }
+
+  it.each([true, false])(
+    'compacts the oldest unsummarized messages with includePrevious=%s',
+    async (includePrevious) => {
+      const summaryModel: ModelEntry = {
+        ...chatModel,
+        id: 51,
+        purpose: 'SUMMARY',
+        summaryParams: {
+          ...DEFAULT_SUMMARY_PARAMS,
+          role: 'assistant',
+          lastUserMessage:
+            'Preserve dates and decisions. Use ${pastSummaries}.',
+          triggerPercent: 68,
+          batchPercent: 22,
+          includePrevious,
+        },
+      }
+      mockAxios.onGet('/model-entries').reply(200, [chatModel, summaryModel])
+      mockAxios.onGet('/feature-slots').reply(200, {
+        ...disabledSpeech,
+        summaryModelId: summaryModel.id,
+      })
+      mockAxios.onGet(`/model-entries/${chatModel.id}/chat-params`).reply(200, {
+        ...settings,
+        contextSize: 100,
+      })
+      mockAxios
+        .onGet(`/model-entries/${summaryModel.id}/chat-params`)
+        .reply(200, {
+          ...settings,
+          systemMessage: 'Summarize this conversation.',
+        })
+      chat.messages = [
+        { id: 1, role: 'user', content: 'Already summarized' },
+        { id: 2, role: 'assistant', content: 'Also summarized' },
+        { id: 3, role: 'user', content: 'First new original' },
+        { id: 4, role: 'assistant', content: 'Second new original' },
+        { id: 5, role: 'user', content: 'Still outside the compacted span' },
+      ]
+      chat.addSummary({
+        id: 'earlier',
+        content: 'Earlier summary',
+        messageIds: [1],
+      })
+      chat.addSummary({
+        id: 'second-earlier',
+        content: 'Second earlier summary',
+        messageIds: [2],
+      })
+      mockAxios.onPost('/chat/token-count').reply(({ data }) => {
+        const { messages: prompt } = JSON.parse(data)
+        return [200, prompt[0]?.role === 'system' ? 68 : prompt.length * 12]
+      })
+      mockAxios
+        .onPost(/^\/chat\/turns\/[^/]+\/summary$/)
+        .reply(200, 'New summary')
+      const wrapper = mountHomeView(undefined, { Teleport: true })
+      await flushPromises()
+      await wrapper
+        .getComponent(ChatInput)
+        .vm.$emit('send-message', 'Next turn')
+      await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+
+      const summaryRequest = mockAxios.history.post.find(({ url }) =>
+        url?.endsWith('/summary'),
+      )!
+      const compacting = JSON.parse(summaryRequest.data)
+      expect(compacting.modelEntryId).toBe(summaryModel.id)
+      expect(compacting.chatModelId).toBe(chatModel.id)
+      expect(compacting.messages).toEqual([
+        { role: 'system', content: 'Summarize this conversation.' },
+        ...(includePrevious
+          ? [
+              { role: 'user', content: 'Earlier summary' },
+              { role: 'user', content: 'Second earlier summary' },
+            ]
+          : []),
+        { role: 'user', content: 'First new original' },
+        { role: 'assistant', content: 'Second new original' },
+        {
+          role: 'user',
+          content: includePrevious
+            ? 'Preserve dates and decisions. Use Earlier summary\n\nSecond earlier summary.'
+            : 'Preserve dates and decisions. Use .',
+        },
+      ])
+      expect(
+        vi.mocked(chatApi.completeChat).mock.calls[0]?.[0].messages.slice(1),
+      ).toEqual([
+        ...(includePrevious
+          ? []
+          : [
+              { role: 'assistant', content: 'Earlier summary' },
+              { role: 'assistant', content: 'Second earlier summary' },
+            ]),
+        { role: 'assistant', content: 'New summary' },
+        { role: 'user', content: 'Still outside the compacted span' },
+        { role: 'user', content: 'Next turn' },
+      ])
+      const compactedPrompt = vi.mocked(chatApi.completeChat).mock.calls[0]?.[0]
+        .messages
+      expect(
+        mockAxios.history.post.some(
+          ({ url, data }) =>
+            url === '/chat/token-count' &&
+            JSON.stringify(JSON.parse(data).messages) ===
+              JSON.stringify(compactedPrompt),
+        ),
+      ).toBe(true)
+      expect(chat.summaries.map(({ messageIds }) => messageIds)).toEqual(
+        includePrevious ? [[], [], [1, 2, 3, 4]] : [[1], [2], [3, 4]],
+      )
+      expect(chat.messages.slice(0, 5).map(({ id }) => id)).toEqual([
+        1, 2, 3, 4, 5,
+      ])
+      const indicator = wrapper.get('[aria-label="Edit message group summary"]')
+      await indicator.trigger('click')
+      const editor = wrapper.get('[role="dialog"] textarea')
+      await editor.setValue('Updated summary')
+      const edited = chat.summaries.find(({ messageIds }) =>
+        messageIds.includes(1),
+      )
+      expect(edited?.content).toBe('Updated summary')
+      chat.updateMessage(1, 'Edited original')
+      expect(edited?.content).toBe('Updated summary')
+      chat.deleteMessage(1)
+      expect(
+        chat.summaries.map(({ content, messageIds }) => ({
+          content,
+          messageIds,
+        })),
+      ).toEqual(
+        includePrevious
+          ? [
+              { content: 'Earlier summary', messageIds: [] },
+              { content: 'Second earlier summary', messageIds: [] },
+              { content: 'Updated summary', messageIds: [2, 3, 4] },
+            ]
+          : [
+              { content: 'Second earlier summary', messageIds: [2] },
+              { content: 'New summary', messageIds: [3, 4] },
+            ],
+      )
+    },
+  )
+
+  it('pauses compaction at the threshold until its setting changes', async () => {
+    const summaryModel: ModelEntry = {
+      ...chatModel,
+      id: 51,
+      purpose: 'SUMMARY',
+      summaryParams: { ...DEFAULT_SUMMARY_PARAMS, triggerPercent: 70 },
+    }
+    mockAxios.onGet('/model-entries').reply(200, [chatModel, summaryModel])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      summaryModelId: summaryModel.id,
+    })
+    mockAxios.onGet('/model-entries/10/chat-params').reply(200, {
+      ...settings,
+      contextSize: 100,
+    })
+    mockAxios.onGet('/model-entries/51/chat-params').reply(200, settings)
+    mockAxios.onPost('/chat/token-count').reply(({ data }) => {
+      const { messages: prompt } = JSON.parse(data)
+      if (prompt[0]?.role !== 'system') return [200, 30]
+      return [
+        200,
+        prompt.some(({ content }: ChatMessage) => content === 'Compact summary')
+          ? 70
+          : 80,
+      ]
+    })
+    mockAxios
+      .onPost(/^\/chat\/turns\/[^/]+\/summary$/)
+      .reply(200, 'Compact summary')
+    chat.addMessage({ id: 1, role: 'user', content: 'Earlier text' })
+    const wrapper = mountHomeView()
+    await flushPromises()
+
+    const summaryCalls = () =>
+      mockAxios.history.post.filter(({ url }) => url?.endsWith('/summary'))
+    const send = async (text: string) => {
+      await wrapper.getComponent(ChatInput).vm.$emit('send-message', text)
+      await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+    }
+    await send('First turn')
+    expect(summaryCalls()).toHaveLength(1)
+    expect(chat.summaryPause).toEqual({
+      modelId: summaryModel.id,
+      triggerPercent: 70,
+    })
+    await send('Second turn')
+    expect(summaryCalls()).toHaveLength(1)
+
+    catalog.onParamsSaved({
+      ...summaryModel,
+      summaryParams: { ...DEFAULT_SUMMARY_PARAMS, triggerPercent: 65 },
+    })
+    await send('Third turn')
+    expect(summaryCalls()).toHaveLength(2)
+  })
 
   it.each([
     ['Truncate encoder input', 'BERT', 20],
@@ -417,23 +627,23 @@ describe('HomeView.vue', () => {
   ])(
     'offers $action when concurrent speech runs out of memory (GPU target: $usingMemoryTarget)',
     async ({ action, usingMemoryTarget }) => {
-      mockAxios
-        .onGet('/model-entries')
-        .reply(200, [chatModel, { ...ttsModel, gpuLayers: -1 }])
+      const speech = {
+        ...ttsModel,
+        gpuLayers: -1,
+        ttsParams: {
+          ...DEFAULT_TTS_PARAMS,
+          concurrentContexts: usingMemoryTarget ? 1 : 6,
+          gpuMemoryBudgetMiB: usingMemoryTarget ? 7885 : null,
+        },
+      }
+      mockAxios.onGet('/model-entries').reply(200, [chatModel, speech])
       mockAxios.onGet('/feature-slots').reply(200, {
         ...disabledSpeech,
         ttsModelId: ttsModel.id,
       })
-      const profileUrl = `/model-entries/${ttsModel.id}/chat-params`
-      mockAxios.onGet(profileUrl).reply(200, {
-        ...settings,
-        concurrentContexts: usingMemoryTarget ? 1 : 6,
-        gpuMemoryBudgetMiB: usingMemoryTarget ? 7885 : null,
-      })
-      mockAxios.onPatch(profileUrl).reply(200, {
-        ...settings,
-        concurrentContexts: 2,
-        gpuMemoryBudgetMiB: null,
+      mockAxios.onPatch(`/model-entries/${ttsModel.id}`).reply(200, {
+        ...speech,
+        ttsParams: DEFAULT_TTS_PARAMS,
       })
       const clipCount = usingMemoryTarget ? 12 : 6
       const reply = Array.from(
@@ -450,7 +660,7 @@ describe('HomeView.vue', () => {
       mockAxios.onPost(inferenceRoute('/chat/completions')).reply(200, reply)
       mockAxios.onPost(inferenceRoute('/chat/tts')).reply(({ data, url }) => {
         const { index } = turnRequest(url)
-        const contexts = JSON.parse(data).chatParams.concurrentContexts
+        const contexts = JSON.parse(data).ttsParams.concurrentContexts
         if (contexts === clipCount && index === 1) {
           return [500, JSON.stringify(memoryFailure)]
         }
@@ -489,8 +699,8 @@ describe('HomeView.vue', () => {
       expect(
         before.every(
           ([request]) =>
-            request.chatParams.concurrentContexts === clipCount &&
-            request.chatParams.gpuMemoryBudgetMiB ===
+            request.ttsParams.concurrentContexts === clipCount &&
+            request.ttsParams.gpuMemoryBudgetMiB ===
               (usingMemoryTarget ? 7885 : null),
         ),
       ).toBe(true)
@@ -506,12 +716,12 @@ describe('HomeView.vue', () => {
       const calls = vi.mocked(chatApi.synthesizeSpeechClip).mock.calls
       if (action === 'Retry with lower limit') {
         expect(patchedFields(mockAxios.history.patch[0].data)).toEqual({
-          concurrentContexts: 2,
-          gpuMemoryBudgetMiB: null,
+          'ttsParams/concurrentContexts': 2,
+          'ttsParams/gpuMemoryBudgetMiB': null,
         })
         expect(calls).toHaveLength(clipCount + 1)
         expect(calls.at(-1)?.[0]).toMatchObject({
-          chatParams: { concurrentContexts: 2, gpuMemoryBudgetMiB: null },
+          ttsParams: { concurrentContexts: 2, gpuMemoryBudgetMiB: null },
         })
         expect(calls.at(-1)?.[1]).toMatchObject({ id: turn.id, index: 1 })
         expect(chat.messages.at(-1)).toMatchObject({
@@ -539,10 +749,6 @@ describe('HomeView.vue', () => {
       ...disabledSpeech,
       ttsModelId: ttsModel.id,
       ttsScope: 'PER_SENTENCE',
-    })
-    mockAxios.onGet(`/model-entries/${ttsModel.id}/chat-params`).reply(200, {
-      ...settings,
-      concurrentContexts: 2,
     })
     const reply = 'First sentence. Second sentence.'
     const clips = [deferred<[number, string]>(), deferred<[number, string]>()]
@@ -578,16 +784,17 @@ describe('HomeView.vue', () => {
   })
 
   it('admits one clip at a time and pauses after a single refusal', async () => {
-    mockAxios
-      .onGet('/model-entries')
-      .reply(200, [chatModel, { ...ttsModel, gpuLayers: -1 }])
+    mockAxios.onGet('/model-entries').reply(200, [
+      chatModel,
+      {
+        ...ttsModel,
+        gpuLayers: -1,
+        ttsParams: { ...DEFAULT_TTS_PARAMS, gpuMemoryBudgetMiB: 7885 },
+      },
+    ])
     mockAxios.onGet('/feature-slots').reply(200, {
       ...disabledSpeech,
       ttsModelId: ttsModel.id,
-    })
-    mockAxios.onGet(`/model-entries/${ttsModel.id}/chat-params`).reply(200, {
-      ...settings,
-      gpuMemoryBudgetMiB: 7885,
     })
     const reply =
       'First sentence. Second sentence. Third sentence. Fourth sentence.'
@@ -682,23 +889,26 @@ describe('HomeView.vue', () => {
       const bySentence = ttsScope === 'PER_SENTENCE'
       const reply =
         'First sentence. Second sentence. Third sentence. Fourth sentence.'
+      const speech = {
+        ...ttsModel,
+        ttsParams: {
+          ...DEFAULT_TTS_PARAMS,
+          streamGeneration: true,
+          concurrentContexts: 5,
+          gpuMemoryBudgetMiB: 7885,
+          playSteps: 96,
+          stride: 8192,
+          repeatPenalty: 1.15,
+        },
+      }
       mockAxios
         .onGet('/model-entries')
-        .reply(200, [chatModel, bertModel, t5Model, ttsModel])
+        .reply(200, [chatModel, bertModel, t5Model, speech])
       mockAxios.onGet('/feature-slots').reply(200, {
         ...fullFeatureSlots,
         encoderScope: bySentence ? 'PER_RESPONSE' : 'PER_SENTENCE',
         ttsScope,
         loadOrder: 'CONCURRENT',
-      })
-      mockAxios.onGet(`/model-entries/${ttsModel.id}/chat-params`).reply(200, {
-        ...settings,
-        streamGeneration: true,
-        concurrentContexts: 5,
-        gpuMemoryBudgetMiB: 7885,
-        playSteps: 96,
-        stride: 8192,
-        ttsRepeatPenalty: 1.15,
       })
       mockAxios
         .onGet(`/model-entries/${ttsModel.id}/tts-description-rules`)
@@ -770,10 +980,18 @@ describe('HomeView.vue', () => {
       expect(stream).toHaveLength(1)
       expect(JSON.parse(stream[0].data)).toMatchObject({
         modelEntryId: ttsModel.id,
-        playSteps: 96,
-        stride: 8192,
-        speechModels: fullFeatureSlots,
-        chatParams: { concurrentContexts: 1, gpuMemoryBudgetMiB: null },
+        speechModels: {
+          bertModelId: bertModel.id,
+          t5ModelId: t5Model.id,
+          ttsModelId: ttsModel.id,
+        },
+        ttsParams: {
+          concurrentContexts: 1,
+          gpuMemoryBudgetMiB: null,
+          playSteps: 96,
+          stride: 8192,
+          repeatPenalty: 1.15,
+        },
         embeddings: bySentence ? [[[1]]] : [],
         clips: bySentence
           ? [
@@ -809,9 +1027,7 @@ describe('HomeView.vue', () => {
     try {
       const cancel = wrapper
         .getComponent(ChatMessages)
-        .get(
-          '.chat-bubble > button.bubble-action[aria-label="Stop generation"]',
-        )
+        .get('button.bubble-action[aria-label="Stop generation"]')
       expect(cancel.find('.mdi-close-circle-outline').exists()).toBe(true)
       await cancel.trigger('click')
       expect(readChatTurn()).toBeNull()
@@ -955,7 +1171,9 @@ describe('HomeView.vue', () => {
         .trigger('click')
       await flushPromises()
       const overlay = document.querySelector('[data-drawer-overlay]')!
-      expect(overlay.textContent).toContain('Configuration')
+      expect(overlay.querySelector('[role="tablist"]')?.textContent).toContain(
+        'Model load order',
+      )
       overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
       overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -2182,17 +2400,19 @@ describe('HomeView.vue', () => {
             return response
           })
       }
-      mockAxios
-        .onGet('/model-entries')
-        .reply(200, [chatModel, bertModel, t5Model, ttsModel])
+      mockAxios.onGet('/model-entries').reply(200, [
+        chatModel,
+        bertModel,
+        t5Model,
+        {
+          ...ttsModel,
+          ttsParams: { ...DEFAULT_TTS_PARAMS, streamGeneration: streaming },
+        },
+      ])
       mockAxios.onGet('/feature-slots').reply(200, {
         ...fullFeatureSlots,
         encoderScope: 'PER_SENTENCE',
       })
-
-      mockAxios
-        .onGet(`/model-entries/${ttsModel.id}/chat-params`)
-        .reply(200, { ...settings, streamGeneration: streaming })
 
       try {
         const first = mountHomeView()
@@ -2275,7 +2495,7 @@ describe('HomeView.vue', () => {
             vi
               .mocked(chatApi.synthesizeSpeechClip)
               .mock.calls.every(
-                ([request]) => request.chatParams.concurrentContexts === 2,
+                ([request]) => request.ttsParams.concurrentContexts === 2,
               ),
           ).toBe(true)
         }

@@ -10,4 +10,5 @@ export interface FeatureSlotsRequest {
   encoderScope: SpeechScope
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder
+  summaryModelId: number | null
 }

@@ -1,0 +1,96 @@
+import type { ChatMessage, ChatMessageId } from '@/types'
+import type { ChatRequest, ChatSummaryGroup } from '@/model'
+
+export interface ChatSummary {
+  id: string
+  content: string
+  messageIds: ChatMessageId[]
+}
+
+type Prompt = ChatRequest['messages']
+
+export function summaryLabel({ content }: ChatSummary): string {
+  const firstLine = content.trim().split('\n', 1)[0] ?? ''
+  return firstLine.length > 90 ? firstLine.slice(0, 89) + '…' : firstLine
+}
+
+export function summariesByMessage(summaries: readonly ChatSummary[]) {
+  return new Map(
+    summaries.flatMap((summary) =>
+      summary.messageIds.map((id) => [id, summary] as const),
+    ),
+  )
+}
+
+export function chatPrompt(
+  system: string,
+  messages: readonly ChatMessage[],
+  summaries: readonly ChatSummary[],
+  summaryRole: ChatMessage['role'] = 'user',
+): Prompt {
+  const summarized = summariesByMessage(summaries)
+  const context = summaries.flatMap(({ content, messageIds }) =>
+    messageIds.length ? [content] : [],
+  )
+  // Some chat templates support a single system message.
+  const systemText =
+    summaryRole === 'system'
+      ? [system, ...context].filter(Boolean).join('\n\n')
+      : system
+  return [
+    { role: 'system', content: systemText },
+    ...(summaryRole === 'system'
+      ? []
+      : context.map((content) => ({ role: summaryRole, content }))),
+    ...messages
+      .filter(({ id }) => id == null || !summarized.has(id))
+      .map(({ role, content }) => ({ role, content })),
+  ]
+}
+
+export function summaryPrompt(
+  system: string,
+  previous: readonly ChatSummary[],
+  messages: Prompt,
+  lastUserMessage?: string | null,
+): Prompt {
+  const placeholder = /\$?\{pastSummaries\}/g
+  const priorText = previous.map(({ content }) => content).join('\n\n')
+  const systemMessage = system.replace(placeholder, () => priorText)
+  const finalMessage = lastUserMessage?.replace(placeholder, () => priorText)
+  return [
+    { role: 'system', content: systemMessage },
+    ...previous.map(({ content }) => ({ role: 'user' as const, content })),
+    ...messages,
+    ...(finalMessage?.trim()
+      ? [{ role: 'user' as const, content: finalMessage }]
+      : []),
+  ]
+}
+
+/** Find the first prefix whose complete messages reach the token budget. */
+export async function summaryPrefix<T>(
+  messages: readonly T[],
+  budget: number,
+  countTokens: (messages: readonly T[]) => Promise<number>,
+): Promise<T[]> {
+  let start = 1
+  let end = messages.length
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2)
+    if ((await countTokens(messages.slice(0, middle))) >= budget) end = middle
+    else start = middle + 1
+  }
+  return messages.slice(0, end)
+}
+
+export function describeSummaries(
+  messages: readonly ChatMessage[],
+  summaries: readonly ChatSummary[],
+): ChatSummaryGroup[] {
+  const positions = new Map(messages.map(({ id }, index) => [id, index]))
+  return summaries.map(({ content, messageIds }) => ({
+    content,
+    messageIndexes: messageIds.map((id) => positions.get(id)!),
+  }))
+}

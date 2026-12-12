@@ -1,0 +1,57 @@
+package com.ememisya.llamacpp.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.Lob;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import java.util.ArrayList;
+import java.util.List;
+
+/** An editable summary and the original messages it represents in a snapshot. */
+@Entity
+@Table(name = "chat_summary")
+public class ChatSummary {
+
+    /** Identifier owned by the snapshot. */
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    /** Text used in subsequent inference prompts. */
+    @Lob
+    @Column(nullable = false)
+    private String content;
+
+    /** References the original transcript entries without owning them. */
+    @OneToMany
+    @JoinTable(name = "chat_summary_messages", joinColumns = @JoinColumn(name = "summary_id"),
+            inverseJoinColumns = @JoinColumn(name = "message_id"))
+    private List<ChatMessage> messages = new ArrayList<>();
+
+    /** Constructor for JPA. */
+    protected ChatSummary() {
+    }
+
+    /** @param content generated or edited summary
+     * @param messages messages belonging to this group */
+    public ChatSummary(final String content, final List<ChatMessage> messages) {
+        this.content = content;
+        this.messages.addAll(messages);
+    }
+
+    /** @return stored summary text */
+    public String getContent() {
+        return content;
+    }
+
+    /** @return original messages covered by this summary */
+    public List<ChatMessage> getMessages() {
+        return messages;
+    }
+}

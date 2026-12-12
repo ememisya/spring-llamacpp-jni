@@ -9,5 +9,7 @@ public enum ModelPurpose {
     /** Speech description encoder. */
     T5_ENCODER,
     /** Parler speech decoder. */
-    TTS
+    TTS,
+    /** Conversation compaction. */
+    SUMMARY
 }

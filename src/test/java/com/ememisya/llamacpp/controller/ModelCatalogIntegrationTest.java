@@ -212,28 +212,27 @@ class ModelCatalogIntegrationTest {
     @DirtiesContext
     void savesSpeechConcurrencyWithoutAMachineSpecificCap() throws Exception {
         final long parler = registerModel("Concurrent Parler", "concurrent-parler", "TTS");
-        final String profile = "/v1/model-entries/" + parler + "/chat-params";
-        mvc.perform(patchSettings(profile, """
-                {"concurrentContexts":24,"contextSize":2048,"streamGeneration":true,
-                 "playSteps":96,"stride":8192,"ttsRepeatPenalty":1.15,"gpuMemoryBudgetMiB":7885}
-                """)).andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(24));
-        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":12}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(12));
-        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":0}"))
-                .andExpect(status().isBadRequest());
-        mvc.perform(get(profile)).andExpect(status().isOk())
+        final String model = "/v1/model-entries/" + parler;
+        mvc.perform(patchSettings(model + "/chat-params", "{\"contextSize\":2048}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.contextSize").value(2048))
-                .andExpect(jsonPath("$.concurrentContexts").value(12))
-                .andExpect(jsonPath("$.streamGeneration").value(true))
-                .andExpect(jsonPath("$.playSteps").value(96))
-                .andExpect(jsonPath("$.stride").value(8192))
-                .andExpect(jsonPath("$.gpuMemoryBudgetMiB").value(7885))
-                .andExpect(jsonPath("$.ttsRepeatPenalty").value(1.15));
-        mvc.perform(patchSettings(profile, "{\"concurrentContexts\":2,\"gpuMemoryBudgetMiB\":null}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.concurrentContexts").value(2));
-        mvc.perform(get(profile)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.concurrentContexts").value(2))
-                .andExpect(jsonPath("$.gpuMemoryBudgetMiB").doesNotExist());
+                .andExpect(jsonPath("$.concurrentContexts").doesNotExist());
+        mvc.perform(patchSettings(model, "/ttsParams", """
+                {"concurrentContexts":24,"streamGeneration":true,
+                 "playSteps":96,"stride":8192,"repeatPenalty":1.15,"gpuMemoryBudgetMiB":7885}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.ttsParams.concurrentContexts").value(24));
+        mvc.perform(patchSettings(model, "/ttsParams", "{\"concurrentContexts\":12}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ttsParams.concurrentContexts").value(12))
+                .andExpect(jsonPath("$.ttsParams.streamGeneration").value(true))
+                .andExpect(jsonPath("$.ttsParams.playSteps").value(96))
+                .andExpect(jsonPath("$.ttsParams.stride").value(8192))
+                .andExpect(jsonPath("$.ttsParams.gpuMemoryBudgetMiB").value(7885))
+                .andExpect(jsonPath("$.ttsParams.repeatPenalty").value(1.15));
+        mvc.perform(patchSettings(model, "/ttsParams", "{\"concurrentContexts\":0}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(model, "/ttsParams", "{\"concurrentContexts\":2,\"gpuMemoryBudgetMiB\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ttsParams.concurrentContexts").value(2))
+                .andExpect(jsonPath("$.ttsParams.gpuMemoryBudgetMiB").isEmpty());
     }
 
     /** @throws Exception if an HTTP request fails */
@@ -279,8 +278,7 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.contextSize").value(512));
         mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.contextSize").value(4096))
-                .andExpect(jsonPath("$.maxTokens").value(0))
-                .andExpect(jsonPath("$.concurrentContexts").value(2));
+                .andExpect(jsonPath("$.maxTokens").value(0));
         mvc.perform(get(speechRulesUrl)).andExpect(status().isOk()).andExpect(jsonPath("$.rules.length()").value(0));
         mvc.perform(patchSettings(bertParamsUrl, """
                 {"contextSize":512,"batchSize":256,"uBatchSize":64}
@@ -289,7 +287,10 @@ class ModelCatalogIntegrationTest {
                 {"contextSize":256,"batchSize":128,"uBatchSize":32}
                 """)).andExpect(status().isOk());
         mvc.perform(patchSettings(parlerParamsUrl, """
-                {"contextSize":2048,"maxTokens":0,"concurrentContexts":3,"streamGeneration":true,"playSteps":96,"stride":8192}
+                {"contextSize":2048,"maxTokens":0}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings("/v1/model-entries/" + parler, "/ttsParams", """
+                {"concurrentContexts":3,"streamGeneration":true,"playSteps":96,"stride":8192}
                 """)).andExpect(status().isOk());
         mvc.perform(patchSettings(modelParamsUrl, """
                 {"temperature":0.3,"systemMessage":"Second prompt 1","scratchPad":"Second notes 1",
@@ -331,7 +332,10 @@ class ModelCatalogIntegrationTest {
                 {"contextSize":512,"batchSize":256,"uBatchSize":128}
                 """)).andExpect(status().isOk());
         mvc.perform(patchSettings(parlerParamsUrl, """
-                {"contextSize":1024,"maxTokens":300,"concurrentContexts":1,"streamGeneration":false}
+                {"contextSize":1024,"maxTokens":300}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings("/v1/model-entries/" + parler, "/ttsParams", """
+                {"concurrentContexts":1,"streamGeneration":false}
                 """)).andExpect(status().isOk());
         mvc.perform(patchSettings(slotsUrl, """
                 {"bertModelId":null,"t5ModelId":null,"ttsModelId":null,
@@ -393,6 +397,7 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.modelEntries[0].path").value("/models/first-chat.gguf"))
                 .andExpect(jsonPath("$.modelEntries[0].gpuLayers").value(0))
                 .andExpect(jsonPath("$.modelEntries[1].label").value("Second chat"))
+                .andExpect(jsonPath("$.modelEntries[4].ttsParams.concurrentContexts").value(3))
                 .andExpect(jsonPath("$.messages[1].emotion.anger").value(42.5))
                 .andExpect(jsonPath("$.messages[1].audio").doesNotExist())
                 .andReturn().getResponse().getContentAsString());
@@ -411,8 +416,7 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.uBatchSize").value(32));
         mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.contextSize").value(2048))
-                .andExpect(jsonPath("$.maxTokens").value(0))
-                .andExpect(jsonPath("$.concurrentContexts").value(3));
+                .andExpect(jsonPath("$.maxTokens").value(0));
         mvc.perform(get(speechRulesUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.rules[0].description").value(animated.description()))
                 .andExpect(jsonPath("$.rules[0].emotions[1].join").value("OR"))
@@ -432,7 +436,8 @@ class ModelCatalogIntegrationTest {
         mvc.perform(post(secondPath + "/restore")).andExpect(status().isOk())
                 .andExpect(jsonPath(firstProfile + ".systemMessage").value("First prompt 2"))
                 .andExpect(jsonPath("$.configuration.featureSlots.ttsModelId").isEmpty())
-                .andExpect(jsonPath("$.modelEntries[1].id").value(restoredSecond));
+                .andExpect(jsonPath("$.modelEntries[1].id").value(restoredSecond))
+                .andExpect(jsonPath("$.modelEntries[4].ttsParams.concurrentContexts").value(1));
         mvc.perform(get(bertParamsUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.contextSize").value(384))
                 .andExpect(jsonPath("$.batchSize").value(192))
@@ -443,8 +448,7 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.uBatchSize").value(128));
         mvc.perform(get(parlerParamsUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.contextSize").value(1024))
-                .andExpect(jsonPath("$.maxTokens").value(300))
-                .andExpect(jsonPath("$.concurrentContexts").value(1));
+                .andExpect(jsonPath("$.maxTokens").value(300));
         mvc.perform(get(speechRulesUrl)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.rules[0].description").value(calm.description()))
                 .andExpect(jsonPath("$.rules[1].description").value(quieter.description()));
@@ -470,6 +474,60 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.messages[0].sentenceEmotions[1].end").value(26))
                 .andExpect(jsonPath("$.messages[0].sentenceEmotions[1].scores.sadness").value(95.0));
         mvc.perform(delete(path)).andExpect(status().isNoContent());
+    }
+
+    /** @throws Exception if summary configuration or transcript groups fail to round-trip */
+    @Test
+    @DirtiesContext
+    void restoresSummarySettingsAndOriginalMessageGroups() throws Exception {
+        final long chat = registerModel("Main chat", "summary-test-chat", "CHAT");
+        final long summary = registerModel("Summarizer", "summary-test-model", "SUMMARY");
+        final String summaryModel = "/v1/model-entries/" + summary;
+        final String mediaType = PatchOperation.MEDIA_TYPE;
+        mvc.perform(patchSettings(summaryModel, "/summaryParams", """
+                {"role":"assistant","triggerPercent":68,"batchPercent":22,"includePrevious":false,
+                 "lastUserMessage":"Preserve dates"}
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summaryParams.triggerPercent").value(68))
+                .andExpect(jsonPath("$.summaryParams.batchPercent").value(22))
+                .andExpect(jsonPath("$.summaryParams.lastUserMessage").value("Preserve dates"));
+        mvc.perform(patch("/v1/feature-slots").contentType(mediaType).content("""
+                [{"op":"replace","path":"/summaryModelId","value":%d},
+                  {"op":"replace","path":"/loadOrder","value":"ENCODERS_FIRST"}]
+                """.formatted(summary)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.summaryModelId").value(summary));
+
+        final JsonNode state = saveState("""
+                {"modelEntryId":%d,"chatParams":{},
+                  "messages":[{"role":"system","content":"System prompt"},
+                    {"role":"user","content":"Original one"},{"role":"assistant","content":"Original two"},
+                    {"role":"user","content":"Recent"}],
+                  "summaries":[{"content":"Edited summary","messageIndexes":[1,2]},
+                    {"content":"Unassigned summary","messageIndexes":[]}]}
+                """.formatted(chat));
+        final String path = "/v1/chat-states/" + state.get("id").asLong();
+        mvc.perform(patchSettings(summaryModel, "/summaryParams", """
+                {"triggerPercent":80,"batchPercent":30,"lastUserMessage":""}
+                """)).andExpect(status().isOk());
+        mvc.perform(post(path + "/restore")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.chatParams.summaryRole").doesNotExist())
+                .andExpect(jsonPath("$.configuration.featureSlots.summaryModelId").value(summary))
+                .andExpect(jsonPath("$.configuration.featureSlots.loadOrder").value("ENCODERS_FIRST"))
+                .andExpect(jsonPath("$.modelEntries[1].summaryParams.role").value("assistant"))
+                .andExpect(jsonPath("$.modelEntries[1].summaryParams.includePrevious").value(false))
+                .andExpect(jsonPath("$.modelEntries[1].summaryParams.triggerPercent").value(68))
+                .andExpect(jsonPath("$.modelEntries[1].summaryParams.batchPercent").value(22))
+                .andExpect(jsonPath("$.modelEntries[1].summaryParams.lastUserMessage").value("Preserve dates"))
+                .andExpect(jsonPath("$.summaries[0].content").value("Edited summary"))
+                .andExpect(jsonPath("$.summaries[0].messageIndexes[0]").value(1))
+                .andExpect(jsonPath("$.summaries[0].messageIndexes[1]").value(2))
+                .andExpect(jsonPath("$.summaries[1].content").value("Unassigned summary"))
+                .andExpect(jsonPath("$.summaries[1].messageIndexes").isEmpty())
+                .andExpect(jsonPath("$.messages[2].content").value("Original two"));
+        mvc.perform(delete(path)).andExpect(status().isNoContent());
+        mvc.perform(delete("/v1/model-entries/" + summary)).andExpect(status().isNoContent());
+        mvc.perform(get("/v1/feature-slots")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summaryModelId").isEmpty());
     }
 
     /**
@@ -536,13 +594,24 @@ class ModelCatalogIntegrationTest {
      * @throws Exception if fixture JSON is invalid
      */
     private MockHttpServletRequestBuilder patchSettings(final String url, final String body) throws Exception {
+        return patchSettings(url, "", body);
+    }
+
+    /** @param url resource endpoint
+     * @param base pointer to the nested object being edited
+     * @param body updated fields
+     * @return JSON Patch request
+     * @throws Exception if constructing the patch fails */
+    private MockHttpServletRequestBuilder patchSettings(final String url, final String base, final String body)
+            throws Exception {
         final JsonNode value = json.readTree(body);
         final var operations = json.createArrayNode();
         if (value.isArray()) {
             patchRuleList(url, value, operations);
         } else {
             value.properties().forEach(field ->
-                    operations.addObject().put("op", "replace").put("path", "/" + field.getKey()).set("value", field.getValue()));
+                    operations.addObject().put("op", "replace").put("path", base + "/" + field.getKey())
+                            .set("value", field.getValue()));
         }
         return patch(url).contentType(PatchOperation.MEDIA_TYPE).content(json.writeValueAsString(operations));
     }

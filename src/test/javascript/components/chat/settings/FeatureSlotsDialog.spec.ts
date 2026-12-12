@@ -14,7 +14,7 @@ import * as catalogApi from '@/api/model-entry'
 import type { PatchOperation } from '@/model/patch-operation'
 import type { FeatureSlots, ModelEntry } from '@/domain'
 
-it('saves feature selections and the two independent scopes on change across both tabs', async () => {
+it('shows model load order on its own tab and saves feature settings on change', async () => {
   const bert: ModelEntry = {
     id: 5,
     label: 'BERT',
@@ -31,6 +31,12 @@ it('saves feature selections and the two independent scopes on change across bot
     purpose: 'TTS',
   }
   const alternate: ModelEntry = { ...parler, id: 12, label: 'Alternate Parler' }
+  const summary: ModelEntry = {
+    ...parler,
+    id: 17,
+    label: 'Summarizer',
+    purpose: 'SUMMARY',
+  }
   const expected = {
     bertModelId: null,
     t5ModelId: t5.id,
@@ -38,6 +44,7 @@ it('saves feature selections and the two independent scopes on change across bot
     encoderScope: 'PER_RESPONSE',
     ttsScope: 'PER_SENTENCE',
     loadOrder: 'ENCODERS_FIRST',
+    summaryModelId: summary.id,
   } as const
   let slots: FeatureSlots = {
     bertModelId: bert.id,
@@ -46,6 +53,7 @@ it('saves feature selections and the two independent scopes on change across bot
     encoderScope: 'PER_SENTENCE',
     ttsScope: 'PER_RESPONSE',
     loadOrder: 'SEQUENTIAL',
+    summaryModelId: null,
   }
   const getFlow = vi
     .spyOn(slotsApi, 'getFeatureSlots')
@@ -68,18 +76,24 @@ it('saves feature selections and the two independent scopes on change across bot
     })
     .mockResolvedValue({ rules: [] })
   const wrapper = mount(FeatureSlotsDialog, {
-    props: { models: [bert, t5, parler, alternate] },
+    props: { models: [bert, t5, parler, alternate, summary] },
     global: { stubs: { Teleport: true } },
   })
 
   try {
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    const [bertSelect, t5Select, ttsSelect] = wrapper.findAllComponents(VSelect)
+    const [configurationTab, orderTab] = wrapper.findAllComponents(VTab)
+    expect(configurationTab.text()).toBe('Configuration')
+    expect(orderTab.text()).toBe('Model load order')
+    expect(wrapper.find('input[value="SEQUENTIAL"]').exists()).toBe(false)
+    const [bertSelect, t5Select, ttsSelect, summarySelect] =
+      wrapper.findAllComponents(VSelect)
     expect(bertSelect.props('items')).toEqual([bert])
     expect(t5Select.props('items')).toEqual([t5])
     expect(ttsSelect.props('items')).toEqual([parler, alternate])
     expect(ttsSelect.props('modelValue')).toBe(parler.id)
+    expect(summarySelect.props('items')).toEqual([summary])
     expect(wrapper.text()).toContain(
       'average GoEmotion scores across sentences',
     )
@@ -102,10 +116,14 @@ it('saves feature selections and the two independent scopes on change across bot
     expect(wrapper.getComponent(VAlert).text()).toContain(
       'no Speech Description Rules',
     )
-    const [configurationTab, orderTab] = wrapper.findAllComponents(VTab)
-    expect(configurationTab.text()).toBe('Configuration')
-    expect(orderTab.text()).toBe('Order')
+    await summarySelect.vm.$emit('update:modelValue', summary.id)
+    await flushPromises()
+    expect(wrapper.emitted('summary-selected')).toEqual([[summary.id]])
     await orderTab.trigger('click')
+    expect(
+      wrapper.get<HTMLInputElement>('input[value="SEQUENTIAL"]').element
+        .checked,
+    ).toBe(true)
     await wrapper.get('input[value="ENCODERS_FIRST"]').setValue(true)
     await flushPromises()
     expect(saveFlow.mock.calls).toEqual([
@@ -113,6 +131,7 @@ it('saves feature selections and the two independent scopes on change across bot
       [[{ op: 'replace', path: '/ttsModelId', value: alternate.id }]],
       [[{ op: 'replace', path: '/encoderScope', value: 'PER_RESPONSE' }]],
       [[{ op: 'replace', path: '/ttsScope', value: 'PER_SENTENCE' }]],
+      [[{ op: 'replace', path: '/summaryModelId', value: summary.id }]],
       [[{ op: 'replace', path: '/loadOrder', value: 'ENCODERS_FIRST' }]],
     ])
     expect(slots).toEqual(expected)

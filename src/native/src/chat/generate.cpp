@@ -378,13 +378,15 @@ void trim_parler_clip_silence(std::vector<float>& pcm) {
  * @param ctx active Parler model context
  * @param model loaded Parler model
  * @param text_tokens tokenized spoken text
+ * @param repeat_penalty repetition penalty for audio codebook tokens
  * @return base64 signed 16-bit PCM
  */
 std::string run_parler_tts_generation(
         JNIEnv* env, jobject params, llama_context* ctx,
         const llama_model* model, const std::vector<llama_token>& text_tokens,
-        const InferenceCheckpoint& checkpoint) {
-    const auto pcm = ParlerCodebookGenerator::generate_pcm(env, params, ctx, model, text_tokens, checkpoint);
+        const InferenceCheckpoint& checkpoint, float repeat_penalty) {
+    const auto pcm = ParlerCodebookGenerator::generate_pcm(env, params, ctx, model, text_tokens, checkpoint,
+        repeat_penalty);
     if (pcm.empty()) throw std::runtime_error("Parler audio generation returned no samples");
     return pcm_f32_to_base64_s16le(pcm.data(), pcm.size());
 }

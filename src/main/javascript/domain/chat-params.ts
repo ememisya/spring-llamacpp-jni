@@ -4,12 +4,6 @@ export interface ChatParams {
   id?: number | null
   scratchPad: string
   systemMessage?: string | null
-  concurrentContexts?: number
-  streamGeneration?: boolean
-  playSteps?: number | null
-  stride?: number | null
-  ttsRepeatPenalty?: number
-  gpuMemoryBudgetMiB?: number | null
   contextSize: number
   batchSize: number
   uBatchSize: number

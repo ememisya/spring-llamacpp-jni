@@ -41,6 +41,11 @@ public class FeatureSlots {
     @JoinColumn(name = "tts_model_id")
     private ModelEntry ttsModel;
 
+    /** The model used to compact the transcript. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "summary_model_id")
+    private ModelEntry summaryModel;
+
     /** SpeechScope of GoEmotion classification. */
     @Enumerated(EnumType.STRING)
     private SpeechScope encoderScope;
@@ -132,5 +137,21 @@ public class FeatureSlots {
     /** @return model residency policy */
     public FeatureLoadOrder getLoadOrder() {
         return loadOrder == null ? FeatureLoadOrder.SEQUENTIAL : loadOrder;
+    }
+
+    /** @return selected summary registration ID */
+    public @Nullable Long getSummaryModelId() {
+        return summaryModel == null ? null : summaryModel.getId();
+    }
+
+    /** @return assigned summary model for snapshot remapping */
+    @JsonIgnore
+    public ModelEntry getSummaryModel() {
+        return summaryModel;
+    }
+
+    /** @param model selected model from the owning catalog */
+    public void setSummaryModel(final ModelEntry model) {
+        summaryModel = model;
     }
 }

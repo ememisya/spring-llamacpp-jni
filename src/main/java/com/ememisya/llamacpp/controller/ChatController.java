@@ -1,9 +1,11 @@
 package com.ememisya.llamacpp.controller;
 
 import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
 import com.ememisya.llamacpp.model.ClassifierRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
+import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.service.ChatTurnService;
 import com.ememisya.llamacpp.service.LlamaCppService;
 import java.util.Optional;
@@ -70,6 +72,20 @@ public class ChatController {
         turns.requireServer(serverId);
         final LlamaCppService backend = requireBackend();
         return turns.complete(turnId, onPiece -> backend.generate(requestBody, onPiece));
+    }
+
+    /**
+     * @param requestBody prompt for the dedicated summary model
+     * @param turnId resumable turn identifier
+     * @param serverId instance that owns the browser turn
+     * @return summary of the selected messages
+     */
+    @CrossOrigin
+    @PostMapping(value = "/turns/{turnId}/summary", produces = MediaType.TEXT_PLAIN_VALUE)
+    public String postSummary(@RequestBody final SummaryRequest requestBody, @PathVariable final UUID turnId,
+            @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
+        turns.requireServer(serverId);
+        return turns.run(turnId, "summary", 0, () -> requireBackend().summarize(requestBody));
     }
 
     /**
@@ -140,12 +156,12 @@ public class ChatController {
      */
     @CrossOrigin(exposedHeaders = HttpHeaders.RETRY_AFTER)
     @PostMapping(value = "/turns/{turnId}/speech-clips/{step}", produces = MediaType.TEXT_PLAIN_VALUE)
-    public String postTts(@RequestBody final ChatRequest requestBody,
+    public String postTts(@RequestBody final TtsClipRequest requestBody,
             @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId,
             @PathVariable final int step) {
         turns.requireServer(serverId);
-        return turns.runSpeech(turnId, step, requestBody.getChatParams().getConcurrentContexts(),
+        return turns.runSpeech(turnId, step, requestBody.getTtsParams().concurrentContexts(),
                 () -> requireBackend().generateTts(requestBody));
     }
 
@@ -158,10 +174,10 @@ public class ChatController {
     @CrossOrigin(exposedHeaders = HttpHeaders.RETRY_AFTER)
     @PostMapping("/turns/{turnId}/speech-clips/{step}/admission")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void admitTts(@RequestBody final ChatRequest requestBody, @PathVariable final UUID turnId,
+    public void admitTts(@RequestBody final TtsClipRequest requestBody, @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId, @PathVariable final int step) {
         turns.requireServer(serverId);
-        turns.admitSpeech(turnId, step, requestBody.getChatParams().getConcurrentContexts(),
+        turns.admitSpeech(turnId, step, requestBody.getTtsParams().concurrentContexts(),
                 admitted -> requireBackend().generateTts(requestBody, admitted));
     }
 
@@ -194,7 +210,7 @@ public class ChatController {
         if (requestBody.chatParams() == null) {
             throw new IllegalArgumentException("Parler generation settings are required");
         }
-        return turns.runSpeechStream(turnId, requestBody.chatParams().getConcurrentContexts(),
+        return turns.runSpeechStream(turnId, requestBody.ttsParams().concurrentContexts(),
                 () -> requireBackend().generateTtsStream(requestBody, turnId, turns));
     }
 

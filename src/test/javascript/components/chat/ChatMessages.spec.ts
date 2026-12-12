@@ -5,6 +5,7 @@ import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
 import * as chatApi from '@/api/chat'
 import type { ChatMessage } from '@/types'
 import { saveExpandedChatTurn } from '@/utils/chat-turn'
+import { VSelect } from 'vuetify/components'
 
 class MockAudio {
   paused = true
@@ -439,7 +440,7 @@ describe('ChatMessages.vue', () => {
     }
   })
 
-  it('moves the audio button between play and pause states', async () => {
+  it('places the summary below play and pause and shows it alone for a user message', async () => {
     vi.stubGlobal(
       'Audio',
       class extends MockAudio {
@@ -452,6 +453,7 @@ describe('ChatMessages.vue', () => {
       props: {
         typing: false,
         messages: [
+          { id: 3, role: 'user', content: 'Hi' },
           {
             id: 4,
             role: 'assistant',
@@ -459,12 +461,22 @@ describe('ChatMessages.vue', () => {
             audio: ['data:audio/wav;base64,AQI='],
           },
         ],
+        summaries: [{ id: 'summary', content: 'Greeting', messageIds: [3, 4] }],
         editing: [],
       },
     })
-    const audioButton = wrapper.get(
-      '.chat-bubble > button.bubble-action[aria-label="Play assistant audio"]',
+    const [audioButton, summaryButton] = wrapper
+      .get('.assistant .bubble-actions')
+      .findAll('button')
+    expect(summaryButton.attributes('aria-label')).toBe(
+      'Edit message group summary',
     )
+    expect(
+      wrapper
+        .get('.user .bubble-actions')
+        .findAll('button')
+        .map((button) => button.attributes('aria-label')),
+    ).toEqual(['Edit message group summary'])
 
     expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
     await expect(
@@ -476,5 +488,51 @@ describe('ChatMessages.vue', () => {
     await audioButton.trigger('click')
     expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
     wrapper.unmount()
+  })
+
+  it('offers association and disassociation from the message popover', async () => {
+    const message: ChatMessage = { id: 5, role: 'user', content: 'Original' }
+    const summary = { id: 'first', content: 'First summary', messageIds: [5] }
+    const second = { id: 'second', content: 'Second summary', messageIds: [] }
+    const wrapper = mount(ChatMessages, {
+      props: {
+        typing: false,
+        messages: [message],
+        summaries: [summary, second],
+        editing: [],
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      const button = (label: string) =>
+        wrapper
+          .get('[role="dialog"]')
+          .findAll('button')
+          .find((item) => item.text() === label)!
+      await wrapper
+        .get('[aria-label="Edit message group summary"]')
+        .trigger('click')
+      await button('Remove from summary').trigger('click')
+      expect(wrapper.emitted('set-message-summary')).toEqual([[message, null]])
+
+      await wrapper.setProps({
+        summaries: [{ ...summary, messageIds: [] }, second],
+      })
+      await wrapper
+        .get('[aria-label="Associate with summary"]')
+        .trigger('click')
+      const picker = wrapper.getComponent(VSelect)
+      await picker.vm.$emit('update:modelValue', second.id)
+      expect(picker.props('modelValue')).toBe(second.id)
+      const associate = button('Associate with summary')
+      expect(associate.attributes('disabled')).toBeUndefined()
+      await associate.trigger('click')
+      expect(wrapper.emitted('set-message-summary')).toEqual([
+        [message, null],
+        [message, second.id],
+      ])
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

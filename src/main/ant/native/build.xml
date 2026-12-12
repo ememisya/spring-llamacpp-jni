@@ -13,38 +13,24 @@
         <delete dir="${project.basedir}/src/native/llama.cpp/build" />
     </target>
     <target name="configure-backend">
-        <property name="compileLlamaCpp" value="cuda"/>
-        <fail message="compileLlamaCpp must be cuda, metal, cpu, true, or false.">
+        <property name="compileLlamaCpp" value="false"/>
+        <fail message="compileLlamaCpp must be true or false.">
             <condition>
-                <not><matches string="${compileLlamaCpp}" pattern="^(cuda|metal|cpu|true|false)$"/></not>
+                <not><matches string="${compileLlamaCpp}" pattern="^(true|false)$"/></not>
             </condition>
         </fail>
         <condition property="host.mac"><os family="mac"/></condition>
-        <condition property="ggml.cuda" value="ON" else="OFF">
-            <or>
-                <equals arg1="${compileLlamaCpp}" arg2="cuda"/>
-                <equals arg1="${compileLlamaCpp}" arg2="true"/>
-            </or>
+        <condition property="ggml.cuda" value="OFF" else="ON">
+            <isset property="host.mac"/>
         </condition>
         <condition property="ggml.metal" value="ON" else="OFF">
-            <equals arg1="${compileLlamaCpp}" arg2="metal"/>
+            <isset property="host.mac"/>
         </condition>
-        <fail message="The Metal backend requires macOS.">
-            <condition>
-                <and>
-                    <equals arg1="${ggml.metal}" arg2="ON"/>
-                    <not><isset property="host.mac"/></not>
-                </and>
-            </condition>
-        </fail>
-        <condition property="llama.build" value="build/${compileLlamaCpp}" else="build">
-            <matches string="${compileLlamaCpp}" pattern="^(metal|cpu)$"/>
-        </condition>
-        <condition property="llama.compile">
-            <not><equals arg1="${compileLlamaCpp}" arg2="false"/></not>
+        <condition property="llama.build" value="build/metal" else="build">
+            <isset property="host.mac"/>
         </condition>
     </target>
-    <target name="compile-llama-cpp" depends="configure-backend" if="llama.compile">
+    <target name="compile-llama-cpp" depends="configure-backend" if="${compileLlamaCpp}">
         <echo message="Compiling llama.cpp (CUDA=${ggml.cuda}, Metal=${ggml.metal})..." />
 
         <exec dir="${project.basedir}/src/native/llama.cpp"

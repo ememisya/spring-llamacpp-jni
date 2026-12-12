@@ -1,6 +1,8 @@
 // Generated from Java during Maven process-classes.
 
 import type { ModelPurpose } from './model-purpose'
+import type { SummaryParams } from './summary-params'
+import type { TtsParams } from './tts-params'
 
 export interface ModelEntry {
   id: number
@@ -8,4 +10,6 @@ export interface ModelEntry {
   path: string
   gpuLayers: number
   purpose: ModelPurpose
+  summaryParams?: SummaryParams | null
+  ttsParams?: TtsParams | null
 }

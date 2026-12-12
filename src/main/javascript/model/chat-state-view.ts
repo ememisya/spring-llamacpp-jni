@@ -3,6 +3,7 @@
 import type { ChatMessage } from '@/domain/chat-message'
 import type { ChatParams } from '@/domain/chat-params'
 import type { ChatStateConfiguration } from './chat-state-configuration'
+import type { ChatSummaryGroup } from './chat-summary-group'
 import type { ModelRegistration } from './model-registration'
 
 export interface ChatStateView {
@@ -14,4 +15,5 @@ export interface ChatStateView {
   modelEntries: ModelRegistration[]
   configuration: ChatStateConfiguration
   messages: ChatMessage[]
+  summaries?: ChatSummaryGroup[]
 }

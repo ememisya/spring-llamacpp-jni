@@ -68,6 +68,11 @@ public class ChatState {
     @OrderColumn(name = "message_order")
     private List<ChatMessage> messages = new ArrayList<>();
 
+    /** Ordered summaries owned by this state. */
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "state_id")
+    @OrderColumn(name = "summary_order")
+    private List<ChatSummary> summaries = new ArrayList<>();
 
     /**
      * Default constructor required by JPA.
@@ -164,4 +169,9 @@ public class ChatState {
         return messages;
     }
 
+    /** @return summaries in creation order */
+    @JsonIgnore
+    public List<ChatSummary> getSummaries() {
+        return summaries;
+    }
 }

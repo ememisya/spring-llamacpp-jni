@@ -242,6 +242,12 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     return updateCatalog(entries, t('savedModelEntryMessage'))
   }
 
+  function onParamsSaved(entry: ModelEntry): void {
+    models.value = models.value.map((model) =>
+      model.id === entry.id ? entry : model,
+    )
+  }
+
   function onEntryDeleted(id: number): Promise<void> {
     const entries = models.value.filter((model) => model.id !== id)
     return updateCatalog(entries, t('deletedModelEntryMessage'))
@@ -290,6 +296,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     waitForSaves,
     selectModel,
     onEntrySaved,
+    onParamsSaved,
     onEntryDeleted,
   }
 })

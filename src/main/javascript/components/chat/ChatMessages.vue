@@ -6,11 +6,16 @@
         :key="messageKey(message, index)"
         :row-key="messageKey(message, index)"
         :message="message"
+        :summary="message.id == null ? undefined : groups.get(message.id)"
+        :summaries="props.summaries"
+        :summary-actions-disabled="!!summaryActionsDisabled"
         :editing="message.id != null && editing.includes(message.id)"
         @edit="emit('edit-message', $event)"
         @delete="emit('delete-message', $event)"
         @save="emit('update-message-content', $event)"
         @done="emit('finish-editing-message', $event)"
+        @update-summary="emit('update-summary', $event)"
+        @select-summary="emit('set-message-summary', message, $event)"
       />
     </div>
     <ChatTypingIndicator
@@ -24,12 +29,13 @@
 </template>
 
 <script setup lang="ts">
-  import { nextTick } from 'vue'
+  import { computed, nextTick } from 'vue'
   import type { ChatMessage, ChatMessageId } from '@/types'
   import { useAudio } from '@/composables'
   import ChatMessageItem from './ChatMessageItem.vue'
   import ChatTypingIndicator from './ChatTypingIndicator.vue'
   import type { ChatTurnProgress } from '@/utils/chat-turn'
+  import { summariesByMessage, type ChatSummary } from '@/utils/chat-summary'
 
   const props = withDefaults(
     defineProps<{
@@ -39,8 +45,16 @@
       typingPreviewReady?: boolean
       messages: ChatMessage[]
       editing: ChatMessageId[]
+      summaries?: ChatSummary[]
+      summaryActionsDisabled?: boolean
     }>(),
-    { typingTurnId: null, typingProgress: null, typingPreviewReady: true },
+    {
+      typingTurnId: null,
+      typingProgress: null,
+      typingPreviewReady: true,
+      summaries: () => [],
+      summaryActionsDisabled: false,
+    },
   )
 
   const emit = defineEmits<{
@@ -49,9 +63,12 @@
     'delete-message': [id: ChatMessageId]
     'finish-editing-message': [id: ChatMessageId]
     'update-message-content': [update: { id: ChatMessageId; content: string }]
+    'update-summary': [update: { id: string; content: string }]
+    'set-message-summary': [message: ChatMessage, summaryId: string | null]
   }>()
 
   const audio = useAudio()
+  const groups = computed(() => summariesByMessage(props.summaries))
 
   function messageKey(message: ChatMessage, index: number): string {
     const { id } = message

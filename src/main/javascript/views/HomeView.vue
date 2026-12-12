@@ -4,8 +4,11 @@
       <template #actions>
         <ApplicationSettings
           :save-disabled="saveStateDisabled"
+          :download-disabled="messages.length === 0"
           @save-state="saveState"
           @clear-chat="clearChat"
+          @manage-summaries="managingSummaries = true"
+          @download-messages="downloadTranscript(messages, $event)"
         >
           <template #saved-states>
             <v-card min-width="80vw" max-width="90vw" class="pa-4">
@@ -21,6 +24,10 @@
         </ApplicationSettings>
       </template>
     </TopBar>
+    <ManageSummariesDialog
+      v-model="managingSummaries"
+      :disabled="preparingTurn || updatingState"
+    />
 
     <SideDrawer v-model:drawer="drawer">
       <template #content>
@@ -35,12 +42,14 @@
           :save-model-params="saveRegisteredModelSettings"
           @model-selected="selectModel"
           @entry-saved="onEntrySaved"
+          @params-saved="onParamsSaved"
           @entry-deleted="onEntryDeleted"
         >
           <template #actions>
             <FeatureSlotsDialog
               :models="models"
               :disabled="requestPending || savingState || !catalogReady"
+              @summary-selected="summaryModelId = $event"
             />
             <ChatFlowDialog
               v-if="chatFlowAvailable"
@@ -105,7 +114,11 @@
       :typing="isTyping"
       :typing-turn-id="typingTurnId"
       :typing-progress="typingProgress"
+      :summaries="summaries"
+      :summary-actions-disabled="preparingTurn || updatingState"
       :typing-preview-ready="requestConfigured"
+      @update-summary="chat.updateSummary($event.id, $event.content)"
+      @set-message-summary="chat.setMessageSummary"
       @edit-message="editMessage"
       @delete-message="deleteMessage"
       @update-message-content="updateMessageContent"
@@ -227,12 +240,24 @@
     type ChatMessage,
     type ChatMessageId,
     DEFAULT_FEATURE_SLOT_OPTIONS,
-    DEFAULT_TTS_CONCURRENT_CONTEXTS,
+    DEFAULT_SUMMARY_PARAMS,
+    DEFAULT_TTS_PARAMS,
     type ChatStateIdentifierMap,
     type GoEmotionClassifier,
   } from '@/types'
-  import type { ChatParams, FeatureSlots, ChatSentenceEmotion } from '@/domain'
-  import type { ChatRequest, SaveChatStateRequest, SpeechModels } from '@/model'
+  import type {
+    ChatParams,
+    FeatureSlots,
+    ChatSentenceEmotion,
+    SummaryParams,
+    TtsParams,
+  } from '@/domain'
+  import type {
+    ChatRequest,
+    SaveChatStateRequest,
+    SpeechModels,
+    TtsClipRequest,
+  } from '@/model'
   import { useI18n } from 'vue-i18n'
   const { t, locale } = useI18n()
 
@@ -245,6 +270,7 @@
   import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
   import FeatureSlotsDialog from '@/components/chat/settings/FeatureSlotsDialog.vue'
   import ChatFlowDialog from '@/components/chat/settings/ChatFlowDialog.vue'
+  import ManageSummariesDialog from '@/components/chat/settings/ManageSummariesDialog.vue'
 
   import ChatBottom from '@/components/chat/ChatBottom.vue'
   import ChatInput from '@/components/chat/ChatInput.vue'
@@ -252,6 +278,7 @@
   import ChatStateSelect from '@/components/chat/ChatStateSelect.vue'
 
   import { cancelTurn, deleteTurn, postTokenCount } from '@/api/chat'
+  import { downloadTranscript } from '@/utils/transcript-download'
   import {
     getEncoderContextLimit,
     encodeChatInput,
@@ -259,9 +286,17 @@
     synthesizeSpeechClip,
     synthesizeSpeechStream,
     completeChat,
+    summarizeChat,
     type ChatTurnStep,
     type EncoderContextLimit,
   } from '@/utils/chat-inference'
+  import {
+    chatPrompt,
+    describeSummaries,
+    summariesByMessage,
+    summaryPrefix,
+    summaryPrompt,
+  } from '@/utils/chat-summary'
   import {
     postChatState,
     postRestore,
@@ -284,7 +319,7 @@
   import { cacheMessageAudio } from '@/plugins/message-audio'
   import {
     getTtsDescriptionRules,
-    patchChatParams,
+    patchModelEntry,
     postLoad,
   } from '@/api/model-entry'
   import { getFeatureSlots } from '@/api/feature-slots'
@@ -423,11 +458,12 @@
     waitForSaves,
     selectModel,
     onEntrySaved,
+    onParamsSaved,
     onEntryDeleted,
   } = catalog
 
   // Derived state
-  const { messages, chatCount, requestPending } = storeToRefs(chat)
+  const { messages, summaries, chatCount, requestPending } = storeToRefs(chat)
   const catalogReady = ref(false)
   const saveStateDisabled = computed(
     () =>
@@ -436,7 +472,29 @@
       (requestPending.value && !isTyping.value),
   )
   const connectionError = ref('')
-  const prompt = computed(conversationMessages)
+  const managingSummaries = ref(false)
+  const summaryModelId = ref<number | null>(null)
+  const summaryParams = computed(
+    () =>
+      models.value.find(({ id }) => id === summaryModelId.value)
+        ?.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
+  )
+  watch(
+    () =>
+      models.value.find(({ id }) => id === chat.summaryPause?.modelId)
+        ?.summaryParams?.triggerPercent,
+    (threshold) => {
+      const pause = chat.summaryPause
+      if (
+        pause &&
+        threshold !== undefined &&
+        pause.triggerPercent !== threshold
+      ) {
+        chat.summaryPause = null
+      }
+    },
+  )
+  const prompt = computed(() => conversationMessages())
   const contextModel = computed(() =>
     chatModels.value.find(({ id }) => id === chatModelId.value),
   )
@@ -511,6 +569,13 @@
       }
       requestConfigured.value = true
       await loadCatalog(previousId, turnAbort.signal)
+      if (summaries.value.length) {
+        summaryModelId.value = await getFeatureSlots({
+          signal: turnAbort.signal,
+        })
+          .then(({ summaryModelId }) => summaryModelId)
+          .catch(() => null)
+      }
       turnAbort.signal.throwIfAborted()
       connectionError.value = ''
       catalogReady.value = true
@@ -549,14 +614,15 @@
     }
   }
 
-  function conversationMessages(): ChatRequest['messages'] {
-    return [
-      { role: 'system', content: modelSettings.value.systemMessage },
-      ...messages.value.map(({ role, content }: ChatMessage) => ({
-        role,
-        content,
-      })),
-    ]
+  function conversationMessages(
+    role = summaryParams.value.role,
+  ): ChatRequest['messages'] {
+    return chatPrompt(
+      modelSettings.value.systemMessage,
+      messages.value,
+      summaries.value,
+      role,
+    )
   }
 
   function constructRequest(
@@ -648,7 +714,8 @@
       const data = await postRestore(id)
       stopMessageAudio()
       catalog.restoreCatalog(data)
-      chat.restoreTranscript(data.messages)
+      summaryModelId.value = data.configuration.featureSlots.summaryModelId
+      chat.restoreTranscript(data.messages, data.summaries)
       editing.value = []
       showSnackbar(t('loadedStateMessage'), 'success', 2500)
     } catch (error: unknown) {
@@ -678,11 +745,12 @@
     if (saveStateDisabled.value) return
     savingState.value = true
     const settings = modelSettings.value
+    const system = { role: 'system' as const, content: settings.systemMessage }
     const snapshot: SaveChatStateRequest = {
       chatParams: settings,
       modelEntryId: selectedModelId.value,
       messages: [
-        { role: 'system' as const, content: settings.systemMessage },
+        system,
         ...messages.value.map(
           ({ role, content, emotion, sentenceEmotions }: ChatMessage) => ({
             role,
@@ -692,6 +760,12 @@
           }),
         ),
       ],
+      ...(summaries.value.length && {
+        summaries: describeSummaries(
+          [system, ...messages.value],
+          summaries.value,
+        ),
+      }),
     }
     try {
       await waitForSaves()
@@ -801,23 +875,40 @@
         saveChatTurn(turn)
       }
       scrollToBottom('chat-messages')
-      if (!turn.request) {
-        const prompt = turn.prompt ?? conversationMessages()
-        if (selectedModelId.value !== modelId) {
-          await applyModelSettings(modelId, { load: true })
-          prompt[0] = {
-            role: 'system',
-            content: modelSettings.value.systemMessage,
-          }
-        }
-        signal.throwIfAborted()
-        turn.request = constructRequest(modelId, prompt)
-        delete turn.prompt
-        saveChatTurn(turn)
-      }
       if (!turn.features?.profiles) {
+        const previousRole = summaryParams.value.role
         turn.features = await readTurnFeatures()
         signal.throwIfAborted()
+        if (turn.prompt && previousRole !== turn.features.summaryParams.role) {
+          turn.prompt = conversationMessages(turn.features.summaryParams.role)
+        }
+        saveChatTurn(turn)
+      }
+      if (!turn.request) {
+        const summary = turn.features.summaryParams ?? DEFAULT_SUMMARY_PARAMS
+        let prompt = turn.prompt ?? conversationMessages(summary.role)
+        if (selectedModelId.value !== modelId) {
+          await applyModelSettings(modelId, { load: true })
+          prompt = conversationMessages(summary.role)
+        }
+        signal.throwIfAborted()
+        const request = constructRequest(modelId, prompt)
+        const summarizer = turn.features.slots?.summaryModelId
+        turn.request =
+          summarizer != null
+            ? await compactChat(
+                turn,
+                request,
+                summarizer,
+                summary,
+                step,
+                turn.features,
+                progress,
+              )
+            : request
+        signal.throwIfAborted()
+        delete turn.prompt
+        delete turn.compaction
         saveChatTurn(turn)
       }
       preparingTurn.value = false
@@ -909,6 +1000,133 @@
     }
   }
 
+  async function compactChat(
+    turn: ChatTurn,
+    request: ChatRequest,
+    summarizer: number,
+    summary: SummaryParams,
+    step: ChatTurnStep,
+    features: ChatTurnFeatures,
+    progress: ChatTurnProgress,
+  ): Promise<ChatRequest> {
+    const { signal } = step
+    const { contextSize } = request.chatParams
+    const threshold = (contextSize * summary.triggerPercent) / 100
+    const system = modelSettings.value.systemMessage
+    const countTokens = (messages: ChatRequest['messages']) =>
+      postTokenCount({ ...request, messages }, { signal })
+    try {
+      if (!turn.compaction) {
+        const pause = chat.summaryPause
+        if (
+          pause?.modelId === summarizer &&
+          pause.triggerPercent === summary.triggerPercent
+        ) {
+          return request
+        }
+        const covered = summariesByMessage(summaries.value)
+        const candidates = messages.value.flatMap((message, index) => {
+          if (
+            message.role === 'system' ||
+            message.id === `${turn.id}:user` ||
+            (message.id != null && covered.has(message.id))
+          )
+            return []
+          return [{ message, index }]
+        })
+        if (!candidates.length) return request
+        const settings = turnModelSettings(features.profiles, summarizer)
+        if ((await countTokens(request.messages)) < threshold) {
+          return request
+        }
+        progress.stage = 'summarizingChat'
+        const selected = await summaryPrefix(
+          candidates,
+          (contextSize * summary.batchPercent) / 100,
+          (prefix) =>
+            countTokens(
+              prefix.map(({ message: { role, content } }) => ({
+                role,
+                content,
+              })),
+            ),
+        )
+        signal.throwIfAborted()
+        const selectedIds = selected.map(({ message, index }) => {
+          message.id ??= `${turn.id}:original:${index}`
+          return message.id
+        })
+        const previous = summary.includePrevious
+          ? summaries.value.filter(({ messageIds }) => messageIds.length > 0)
+          : []
+        turn.compaction = {
+          messageIds: [
+            ...previous.flatMap(({ messageIds }) => messageIds),
+            ...selectedIds,
+          ],
+          replacedSummaryIds: previous.map(({ id }) => id),
+          request: {
+            chatParams: settings,
+            modelEntryId: summarizer,
+            chatModelId: turn.modelId,
+            messages: summaryPrompt(
+              settings.systemMessage?.trim() || t('defaultSummaryPrompt'),
+              previous,
+              selected.map(({ message: { role, content } }) => ({
+                role,
+                content,
+              })),
+              summary.lastUserMessage,
+            ),
+          },
+        }
+        saveChatTurn(turn)
+      }
+      progress.stage = 'summarizingChat'
+      const {
+        request: summaryRequest,
+        messageIds,
+        replacedSummaryIds,
+      } = turn.compaction
+      const content = (await summarizeChat(summaryRequest, step)).trim()
+      signal.throwIfAborted()
+      if (!content) throw new Error(t('emptySummary'))
+      chat.addSummary({ id: turn.id, content, messageIds }, replacedSummaryIds)
+      const compacted = {
+        ...request,
+        messages: chatPrompt(
+          system,
+          messages.value,
+          summaries.value,
+          summary.role,
+        ),
+      }
+      const promptTokens = await countTokens(compacted.messages).catch(
+        (error: unknown) => {
+          signal.throwIfAborted()
+          if (interruptsTurn(error)) throw error
+          return null
+        },
+      )
+      signal.throwIfAborted()
+      if (promptTokens !== null && promptTokens >= threshold) {
+        chat.summaryPause = {
+          modelId: summarizer,
+          triggerPercent: summary.triggerPercent,
+        }
+        features.warnings.push(t('summaryCompactionPaused'))
+      }
+      return compacted
+    } catch (error: unknown) {
+      signal.throwIfAborted()
+      if (interruptsTurn(error)) throw error
+      features.warnings.push(
+        getRequestErrorMessage(error, t('chatSummaryFailed')),
+      )
+      return request
+    }
+  }
+
   async function readTurnFeatures(): Promise<ChatTurnFeatures> {
     const readRules = chatFlowAvailable.value
       ? getChatFlow().then(({ rules }) => rules)
@@ -932,6 +1150,11 @@
     }
 
     const slots = slotResult.status === 'fulfilled' ? slotResult.value : null
+    if (slots) summaryModelId.value = slots.summaryModelId
+    const summary = summaryParams.value
+    const speech =
+      models.value.find(({ id }) => id === slots?.ttsModelId)?.ttsParams ??
+      DEFAULT_TTS_PARAMS
     const rules = savedRules.status === 'fulfilled' ? savedRules.value : []
     const ttsDescriptionRules =
       slots?.ttsModelId != null && slots.t5ModelId != null
@@ -950,6 +1173,7 @@
         : []
     const fallbackBertId = registeredBertId.value
     const profileIds = new Set([
+      slots?.summaryModelId,
       slots?.ttsModelId,
       ttsDescriptionRules.length ? slots?.t5ModelId : null,
       slots?.bertModelId,
@@ -977,6 +1201,8 @@
       registeredBertId: fallbackBertId,
       warnings,
       profiles,
+      summaryParams: { ...summary },
+      ttsParams: { ...speech },
     }
   }
 
@@ -1056,7 +1282,7 @@
     model: string,
     contexts: number,
     modelId: number,
-    settings: ChatParams,
+    settings: TtsParams,
     turn: ChatTurn,
     signal: AbortSignal,
   ): Promise<void> {
@@ -1082,18 +1308,22 @@
           choice.saving = true
           delete choice.error
           try {
-            const updated = await patchChatParams(
+            const updated = await patchModelEntry(
               modelId,
-              replaceFields({
-                concurrentContexts: choice.value,
-                gpuMemoryBudgetMiB: null,
-              }),
+              replaceFields(
+                {
+                  concurrentContexts: choice.value,
+                  gpuMemoryBudgetMiB: null,
+                },
+                '/ttsParams',
+              ),
               { signal },
             )
             signal.throwIfAborted()
             settings.concurrentContexts =
-              updated.concurrentContexts ?? choice.value
+              updated.ttsParams?.concurrentContexts ?? choice.value
             settings.gpuMemoryBudgetMiB = null
+            onParamsSaved(updated)
             saveChatTurn(turn)
             finish()
             resolve()
@@ -1299,6 +1529,7 @@
         slots,
         speechModels,
         profiles,
+        plan.ttsParams ?? { ...DEFAULT_TTS_PARAMS },
         warnings,
         step,
         progress,
@@ -1313,6 +1544,7 @@
     slots: FeatureSlots,
     speechModels: SpeechModels | undefined,
     profiles: ChatTurnFeatures['profiles'],
+    ttsSettings: TtsParams,
     warnings: string[],
     step: ChatTurnStep,
     progress: ChatTurnProgress,
@@ -1340,7 +1572,7 @@
 
     const audio: string[] = []
     try {
-      const ttsSettings = turnModelSettings(profiles, ttsModelId)
+      const chatParams = turnModelSettings(profiles, ttsModelId)
       const descriptions = [
         ...new Set(
           clips.flatMap(({ description }) =>
@@ -1381,12 +1613,12 @@
             index,
           ]),
         )
-        const { playSteps, stride } = ttsSettings
         progress.trackStreamClips = !wholeResponse
         const wav = await synthesizeSpeechStream(
           {
             modelEntryId: ttsModelId,
-            chatParams: {
+            chatParams,
+            ttsParams: {
               ...ttsSettings,
               concurrentContexts: 1,
               gpuMemoryBudgetMiB: null,
@@ -1401,8 +1633,6 @@
                 : { text, embeddingIndex }
             }),
             embeddings: Array.from(embeddings.values()),
-            ...(playSteps !== undefined && { playSteps }),
-            ...(stride !== undefined && { stride }),
           },
           step,
         )
@@ -1419,7 +1649,7 @@
           ? gpuLayers === 0
             ? 1
             : clips.length
-          : (ttsSettings.concurrentContexts ?? DEFAULT_TTS_CONCURRENT_CONTEXTS)
+          : ttsSettings.concurrentContexts
         const unfinished = speechClips.flatMap(({ complete }, index) =>
           complete ? [] : [index],
         )
@@ -1434,8 +1664,9 @@
             const voiceEmbedding = description
               ? embeddings.get(description)
               : undefined
-            const ttsRequest: ChatRequest = {
-              chatParams: { ...ttsSettings, concurrentContexts },
+            const ttsRequest: TtsClipRequest = {
+              chatParams,
+              ttsParams: { ...ttsSettings, concurrentContexts },
               modelEntryId: ttsModelId,
               messages: [{ role: 'user', content: text }],
               ...(voiceEmbedding && { embeddings: voiceEmbedding }),

@@ -5,11 +5,14 @@ import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
+import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.jni.LlamaCpp;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
+import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
+import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.service.ModelMemoryException.Stage;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -332,6 +335,42 @@ public class LlamaCppService {
     }
 
     /**
+     * Generates a chat summary.
+     *
+     * @param request summary prompt and generation settings
+     * @return generated summary
+     */
+    public synchronized String summarize(final SummaryRequest request) {
+        awaitSpeechIdle();
+        final ModelEntry entry = catalog.requireModel(request.modelEntryId());
+        if (entry.getPurpose() != ModelPurpose.SUMMARY) {
+            throw new IllegalArgumentException("The selected model is not registered for summaries");
+        }
+        final ModelEntry chat = catalog.requireModel(request.chatModelId());
+        if (chat.getPurpose() != ModelPurpose.CHAT) {
+            throw new IllegalArgumentException("The model to restore is not registered for chat");
+        }
+
+        final String summary;
+        try {
+            // A single-model stage evicts the chat and speech weights before loading.
+            final long pointer = ensureModel(entry);
+            summary = withModelMemoryDiagnostics(entry, Stage.CONTEXT, false,
+                    () -> llama.generateChat(pointer, request.chatParams(), request.messages(), null));
+        } catch (final RuntimeException | Error failure) {
+            try {
+                freeModelsOutside(Set.of());
+                ensureModel(chat);
+            } catch (final RuntimeException | Error restoreFailure) {
+                failure.addSuppressed(restoreFailure);
+            }
+            throw failure;
+        }
+        ensureModel(chat);
+        return summary;
+    }
+
+    /**
      * Counts the tokens in the request's prompt on the requested model.
      *
      * @param request selected model and conversation
@@ -387,7 +426,7 @@ public class LlamaCppService {
      * @param request speech text, generation settings, and optional embeddings
      * @return base64-encoded audio
      */
-    public String generateTts(final ChatRequest request) {
+    public String generateTts(final TtsClipRequest request) {
         return generateTts(request, () -> { });
     }
 
@@ -396,14 +435,15 @@ public class LlamaCppService {
      * @param admitted signals that this request acquired a speech context
      * @return base64-encoded audio
      */
-    public String generateTts(final ChatRequest request, final Runnable admitted) {
-        final int requested = request.getChatParams().getConcurrentContexts();
+    public String generateTts(final TtsClipRequest request, final Runnable admitted) {
+        final TtsParams params = request.getTtsParams();
+        final int requested = params.concurrentContexts();
         final SpeechModel speech = acquireSpeechModel(request.getModelEntryId(), request.getSpeechModels(),
-                request.getChatParams(), 0, -1, false);
+                request.getChatParams(), params, 0, -1, false);
         return renderSpeech(speech, requested, () -> {
             admitted.run();
-            return llama.generateChat(speech.pointer(), request.getChatParams(), request.getMessages(),
-                    request.getEmbeddings());
+            return llama.generateSpeech(speech.pointer(), request.getChatParams(), request.getMessages(),
+                    request.getEmbeddings(), params.repeatPenalty());
         });
     }
 
@@ -414,7 +454,7 @@ public class LlamaCppService {
      * @return base64-encoded WAV
      */
     public String generateTtsStream(final TtsStreamRequest request, final UUID turnId, final ChatTurnService turns) {
-        final var options = new TtsStreamOptions(request.playSteps(), request.stride());
+        final TtsParams params = request.ttsParams();
         if (request.modelEntryId() == null || request.chatParams() == null
                 || request.clips() == null || request.clips().isEmpty()) {
             throw new IllegalArgumentException("A Parler model, generation settings and speech clips are required");
@@ -429,16 +469,17 @@ public class LlamaCppService {
                 throw new IllegalArgumentException("Speech clip references an unavailable T5 embedding");
             }
         }
-        final int contexts = request.chatParams().getConcurrentContexts();
-        final int stride = options.stride() == null ? -1 : options.stride();
+        final int contexts = params.concurrentContexts();
+        final int playSteps = params.playSteps() == null ? 10 : params.playSteps();
+        final int stride = params.stride() == null ? -1 : params.stride();
         return SpeechWav.assemble(turns.runSpeechStreamClips(turnId, request.clips().size(), contexts, index -> {
             final var clip = request.clips().get(index);
             final var voice = clip.embeddingIndex() == null ? null : embeddings.get(clip.embeddingIndex());
             final SpeechModel speech = acquireSpeechModel(request.modelEntryId(), request.speechModels(),
-                    request.chatParams(), options.effectivePlaySteps(), stride, true);
+                    request.chatParams(), params, playSteps, stride, true);
             return renderSpeech(speech, contexts, () -> llama.generateParlerClip(speech.pointer(), request.chatParams(),
-                    List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice, options.effectivePlaySteps(),
-                    stride));
+                    List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice, playSteps, stride,
+                    params.repeatPenalty()));
         }));
     }
 
@@ -473,21 +514,23 @@ public class LlamaCppService {
 
     /** @param modelEntryId selected Parler model
      * @param companions models to keep resident with Parler
-     * @param params context and memory settings
+     * @param params context and sampler settings
+     * @param tts speech generation and memory settings
      * @param playSteps decoder steps between codec chunks
      * @param stride codec overlap in samples
      * @param waitForContext whether to wait for a free context
      * @return model pinned until this speech context finishes */
     private synchronized SpeechModel acquireSpeechModel(final Long modelEntryId, final SpeechModels companions,
-            final ChatParams params, final int playSteps, final int stride, final boolean waitForContext) {
+            final ChatParams params, final TtsParams tts, final int playSteps, final int stride,
+            final boolean waitForContext) {
         while (true) {
             requireOpenBackend();
             final ModelEntry entry = resolveModel(modelEntryId);
             final ModelLoad target = new ModelLoad(entry);
             final Set<ModelLoad> group = speechGroup(entry, target, companions);
-            final int requested = entry.getPurpose() == ModelPurpose.TTS ? params.getConcurrentContexts() : 1;
+            final int requested = entry.getPurpose() == ModelPurpose.TTS ? tts.concurrentContexts() : 1;
             final int limit = maxSpeechContexts == 0 ? requested : Math.min(maxSpeechContexts, requested);
-            final Integer budget = params.getGpuMemoryBudgetMiB();
+            final Integer budget = tts.gpuMemoryBudgetMiB();
             final SpeechMemoryPlan memoryPlan = budget == null ? null
                     : new SpeechMemoryPlan(budget, params.getContextSize(), params.getMaxTokens(), playSteps, stride);
             if (exclusiveWaiters == 0 && activeSpeechContexts == 0) {

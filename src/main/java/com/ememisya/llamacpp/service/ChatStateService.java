@@ -4,6 +4,8 @@ import com.ememisya.llamacpp.domain.ChatFlow;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.ChatState;
+import com.ememisya.llamacpp.domain.ChatSummary;
+import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.domain.FeatureSlots;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
@@ -12,6 +14,7 @@ import com.ememisya.llamacpp.model.ChatFlowRuleSettings;
 import com.ememisya.llamacpp.model.ChatStateConfiguration;
 import com.ememisya.llamacpp.model.ChatStateIdentifier;
 import com.ememisya.llamacpp.model.ChatStateView;
+import com.ememisya.llamacpp.model.ChatSummaryGroup;
 import com.ememisya.llamacpp.model.ModelRegistration;
 import com.ememisya.llamacpp.model.FeatureSlotsRequest;
 import com.ememisya.llamacpp.model.ModelEntryRequest;
@@ -20,6 +23,7 @@ import com.ememisya.llamacpp.repository.ChatStateRepository;
 import com.ememisya.llamacpp.repository.ModelEntryRepository;
 import java.time.LocalDateTime;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +101,7 @@ public class ChatStateService {
         }
         final ChatState state = new ChatState(LocalDateTime.now(), activeId == null ? active : null);
         copyTranscript(request.messages(), state);
+        copySummaries(request.summaries(), state);
         states.saveAndFlush(state);
 
         final Map<Long, ModelEntry> registrations = new LinkedHashMap<>();
@@ -111,15 +116,18 @@ public class ChatStateService {
             copy.setSourceModelId(id);
             copy.setCatalogOrder(copies.size());
             copy.setDefaultChatParams(new ChatParams(profile == null ? catalog.builtInChatParams(model) : profile));
+            copy.copyModelParams(model);
             copy.setTtsDescriptionRules(model.getTtsDescriptionRules().stream().map(TtsDescriptionRule::new).toList());
             state.addModelEntry(copy);
             copies.put(id, modelEntries.save(copy));
         }
 
         final FeatureSlots slots = catalog.getFeatureSlots();
-        state.setFeatureSlots(new FeatureSlots(findModel(copies, slots.getBertModelId()),
+        final FeatureSlots savedSlots = new FeatureSlots(findModel(copies, slots.getBertModelId()),
                 findModel(copies, slots.getT5ModelId()), findModel(copies, slots.getTtsModelId()),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder()));
+                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder());
+        savedSlots.setSummaryModel(findModel(copies, slots.getSummaryModelId()));
+        state.setFeatureSlots(savedSlots);
         final ChatFlow flow = new ChatFlow();
         flow.setRules(chatFlow.list().stream().map(rule -> ChatFlowService.copyRule(rule, copies)).toList());
         state.setChatFlow(flow);
@@ -157,6 +165,7 @@ public class ChatStateService {
             restored.setCatalogOrder(working.size());
             restored.setTtsDescriptionRules(copy.getTtsDescriptionRules().stream().map(TtsDescriptionRule::new).toList());
             catalog.saveDefaults(restored.getId(), new ChatParams(copy.getDefaultChatParams()));
+            restored.copyModelParams(copy);
             restoredIds.put(originalId, restored.getId());
             working.put(restored.getId(), restored);
         }
@@ -165,7 +174,8 @@ public class ChatStateService {
         final FeatureSlotsRequest slots = savedSettings.featureSlots();
         final FeatureSlotsRequest restoredSlots = new FeatureSlotsRequest(findId(restoredIds, slots.bertModelId()),
                 findId(restoredIds, slots.t5ModelId()), findId(restoredIds, slots.ttsModelId()),
-                slots.encoderScope(), slots.ttsScope(), slots.loadOrder());
+                slots.encoderScope(), slots.ttsScope(), slots.loadOrder(),
+                findId(restoredIds, slots.summaryModelId()));
         catalog.saveFeatureSlots(restoredSlots);
         chatFlow.restore(savedSettings.chatFlow().stream().map(rule -> remapRule(rule, restoredIds)).toList(),
                 working);
@@ -211,6 +221,30 @@ public class ChatStateService {
         }
     }
 
+    /** @param summaries incoming groups
+     * @param state snapshot with its copied transcript */
+    private static void copySummaries(final List<ChatSummaryGroup> summaries, final ChatState state) {
+        if (summaries == null) {
+            return;
+        }
+        final var assigned = new HashSet<Integer>();
+        final var messages = state.getMessages();
+        for (final ChatSummaryGroup summary : summaries) {
+            if (summary == null || summary.content() == null || summary.content().isBlank()
+                    || summary.messageIndexes() == null) {
+                throw new IllegalArgumentException("Each summary needs text and a list of its messages");
+            }
+            final var originals = summary.messageIndexes().stream().map(index -> {
+                if (index == null || index < 0 || index >= messages.size() || !assigned.add(index)
+                        || messages.get(index).getRole() == ChatMessageRole.SYSTEM) {
+                    throw new IllegalArgumentException("A summary must refer to distinct conversation messages");
+                }
+                return messages.get(index);
+            }).toList();
+            state.getSummaries().add(new ChatSummary(summary.content(), originals));
+        }
+    }
+
     /** @param state saved snapshot
      * @return registrations indexed by the IDs in use when the state was saved */
     private static Map<Long, ModelEntry> savedModels(final ChatState state) {
@@ -233,7 +267,8 @@ public class ChatStateService {
         final FeatureSlots slots = state.getFeatureSlots();
         return new ChatStateConfiguration(new FeatureSlotsRequest(sourceId(slots.getBertModel()),
                 sourceId(slots.getT5Model()), sourceId(slots.getTtsModel()),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder()),
+                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder(),
+                sourceId(slots.getSummaryModel())),
                 state.getChatFlow().getRules().stream().map(ChatFlowService::describe).toList());
     }
 
@@ -254,14 +289,24 @@ public class ChatStateService {
             final ModelEntry model = item.getValue();
             profiles.put(item.getKey(), describeProfile(model.getDefaultChatParams(), working.get(item.getKey())));
             return new ModelRegistration(item.getKey(), model.getLabel(), model.getPath(), model.getGpuLayers(),
-                    model.getPurpose(), ModelCatalogService.describeTtsDescriptionRules(model));
+                    model.getPurpose(), ModelCatalogService.describeTtsDescriptionRules(model),
+                    model.getSummaryParams(), model.getTtsParams());
         }).toList();
         final ChatParams unassigned = state.getUnassignedChatParams();
         final ChatParams active = activeId == null
                 ? describeProfile(unassigned, null)
                 : profiles.get(activeId);
+        final var messages = state.getMessages();
+        final Map<Long, Integer> positions = new LinkedHashMap<>();
+        for (int index = 0; index < messages.size(); index++) {
+            positions.put(messages.get(index).getId(), index);
+        }
+        final var summaries = state.getSummaries().stream()
+                .map(summary -> new ChatSummaryGroup(summary.getContent(), summary.getMessages().stream()
+                        .map(message -> positions.get(message.getId())).sorted().toList()))
+                .toList();
         return new ChatStateView(state.getId(), state.getTimestamp(), activeId, active, profiles,
-                registrations, configuration, state.getMessages());
+                registrations, configuration, messages, summaries);
     }
 
     /** @param source profile to serialize

@@ -96,6 +96,7 @@ public:
      * @param model loaded Parler model
      * @param text_tokens tokenized spoken text
      * @param checkpoint optional cancellation callback
+     * @param repeat_penalty repetition penalty for audio codebook tokens
      * @param stream optional codec chunk timing
      * @return decoded floating-point PCM, or an empty vector on failure
      */
@@ -105,7 +106,8 @@ public:
         llama_context* ctx,
         const llama_model* model,
         const std::vector<llama_token>& text_tokens,
-        const InferenceCheckpoint& checkpoint = {},
+        const InferenceCheckpoint& checkpoint,
+        float repeat_penalty,
         ParlerCodecStreamOptions stream = {});
 };
 

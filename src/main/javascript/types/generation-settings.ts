@@ -1,4 +1,5 @@
 import type { ChatParams } from '@/domain/chat-params'
+import type { SummaryParams, TtsParams } from '@/domain'
 
 type OptionalSettings = Exclude<
   {
@@ -17,4 +18,18 @@ export type ChatTextSettings = Pick<
 >
 
 export const DEFAULT_PARLER_PLAY_STEPS = 10
-export const DEFAULT_TTS_CONCURRENT_CONTEXTS = 2
+export const DEFAULT_SUMMARY_PARAMS: SummaryParams = {
+  lastUserMessage: null,
+  role: 'user',
+  triggerPercent: 75,
+  batchPercent: 25,
+  includePrevious: true,
+}
+export const DEFAULT_TTS_PARAMS: TtsParams = {
+  concurrentContexts: 2,
+  streamGeneration: false,
+  playSteps: null,
+  stride: null,
+  repeatPenalty: 1,
+  gpuMemoryBudgetMiB: null,
+}

@@ -31,10 +31,17 @@ jobs:
           java-version: '17'
           cache: maven
 
+      - name: Build llama.cpp for the CPU runner
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: |
+          cmake -S src/native/llama.cpp -B src/native/llama.cpp/build -DGGML_CUDA=OFF -DGGML_METAL=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
+          cmake --build src/native/llama.cpp/build --config Release
+
       - name: Run Maven tests and generate the JaCoCo report
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: '4'
-        run: mvn -B -ntp -DskipFrontend=true -DcompileLlamaCpp=cpu -DcompileJNI=true test
+        run: mvn -B -ntp -DskipFrontend=true -DcompileLlamaCpp=false -DcompileJNI=true test
 
       - name: Generate coverage badges
         uses: cicirello/jacoco-badge-generator@72266185b7ee48a6fd74eaf0238395cc8b14fef8 # v2.12.1
@@ -71,7 +78,7 @@ jobs:
       - name: Build Metal and run the Java and native tests
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: '3'
-        run: mvn -B -ntp -DskipFrontend=true -DcompileLlamaCpp=metal -DcompileJNI=true test
+        run: mvn -B -ntp -DskipFrontend=true -DcompileLlamaCpp=true -DcompileJNI=true test
 
   publish:
     if: github.ref == 'refs/heads/main'

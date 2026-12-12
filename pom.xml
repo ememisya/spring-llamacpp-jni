@@ -19,7 +19,8 @@
 
     <properties>
         <java.version>17</java.version>
-        <compileLlamaCpp>cuda</compileLlamaCpp>
+        <frontend.directory>${project.build.directory}/frontend</frontend.directory>
+        <compileLlamaCpp>false</compileLlamaCpp>
         <spring.ai.version>1.1.2</spring.ai.version>
     </properties>
 
@@ -112,6 +113,7 @@
                 </executions>
                 <configuration>
                     <skip>${skipFrontend}</skip>
+                    <loggingLevel>Warning</loggingLevel>
                     <jsonLibrary>jackson2</jsonLibrary>
                     <outputKind>module</outputKind>
                     <outputFileType>implementationFile</outputFileType>
@@ -158,47 +160,52 @@
 
                 <executions>
                     <execution>
-                        <id>npm-install</id>
-                        <phase>initialize</phase>
+                        <id>check-frontend-install</id>
+                        <phase>validate</phase>
                         <configuration>
+                            <exportAntProperties>true</exportAntProperties>
                             <target>
-                                <ant antfile="src/main/ant/node/build.xml" target="execute-npm-install">
-                                    <property name="project.basedir" value="${project.basedir}"/>
-                                </ant>
+                                <condition property="skipFrontendInstall" value="true" else="false">
+                                    <or>
+                                        <istrue value="${skipFrontend}"/>
+                                        <and>
+                                            <available file="${project.basedir}/package-lock.json"/>
+                                            <uptodate srcfile="${project.basedir}/package.json"
+                                                      targetfile="${project.basedir}/node_modules/.package-lock.json"/>
+                                            <uptodate srcfile="${project.basedir}/package-lock.json"
+                                                      targetfile="${project.basedir}/node_modules/.package-lock.json"/>
+                                        </and>
+                                    </or>
+                                </condition>
                             </target>
                         </configuration>
-                        <goals>
-                            <goal>run</goal>
-                        </goals>
+                        <goals><goal>run</goal></goals>
                     </execution>
-
                     <execution>
-                        <id>generate-api</id>
-                        <phase>process-classes</phase>
+                        <id>npm-install</id>
+                        <phase>generate-sources</phase>
                         <configuration>
                             <target>
-                                <ant antfile="src/main/ant/node/build.xml" target="generate-api" inheritRefs="true">
+                                <ant antfile="src/main/ant/node/build.xml" target="install-dependencies">
                                     <property name="project.basedir" value="${project.basedir}"/>
+                                    <property name="frontend.directory" value="${frontend.directory}"/>
                                 </ant>
                             </target>
                         </configuration>
                         <goals><goal>run</goal></goals>
                     </execution>
                     <execution>
-                        <id>npm-unit-tests</id>
-                        <phase>verify</phase>
+                        <id>generate-controller-metadata</id>
+                        <phase>process-classes</phase>
                         <configuration>
                             <target>
-                                <ant antfile="src/main/ant/node/build.xml" target="run-vite-unit-tests">
+                                <ant antfile="src/main/ant/node/build.xml" target="generate-controller-metadata" inheritRefs="true">
                                     <property name="project.basedir" value="${project.basedir}"/>
                                 </ant>
-                            </target>                            
+                            </target>
                         </configuration>
-                        <goals>
-                            <goal>run</goal>
-                        </goals>
+                        <goals><goal>run</goal></goals>
                     </execution>
-                    
                     <execution>
                         <id>clean-front-end</id>
                         <phase>clean</phase>
@@ -294,6 +301,40 @@
             </plugin>
          
             <plugin>
+                <groupId>com.github.eirslett</groupId>
+                <artifactId>frontend-maven-plugin</artifactId>
+                <version>2.0.2</version>
+                <configuration>
+                    <nodeVersion>v24.23.0</nodeVersion>
+                    <installDirectory>${frontend.directory}</installDirectory>
+                    <skip>${skipFrontend}</skip>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>install-node-and-npm</id>
+                        <phase>initialize</phase>
+                        <goals><goal>install-node-and-npm</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>generate-frontend-api</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>npm</goal></goals>
+                        <configuration>
+                            <arguments>run generate:api</arguments>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>npm-unit-tests</id>
+                        <phase>integration-test</phase>
+                        <goals><goal>npm</goal></goals>
+                        <configuration>
+                            <arguments>run test:unit</arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-checkstyle-plugin</artifactId>
                 <version>3.6.0</version>
@@ -365,6 +406,8 @@
                     <failBuildOnCVSS>7</failBuildOnCVSS>
                     <failOnError>false</failOnError>
                     <showSummary>true</showSummary>
+                    <nodeAnalyzerEnabled>false</nodeAnalyzerEnabled>
+                    <nodeAuditAnalyzerEnabled>true</nodeAuditAnalyzerEnabled>
                     <!-- Use OWASP's public NVD feed and skip the authenticated Sonatype service. -->
                     <nvdDatafeedUrl>https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz</nvdDatafeedUrl>
                     <ossIndexAnalyzerEnabled>false</ossIndexAnalyzerEnabled>

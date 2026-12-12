@@ -1,7 +1,17 @@
-import type { ChatFlowRules } from '@/types'
-import type { ChatParams, FeatureSlots } from '@/domain'
-import type { ChatRequest, TtsDescriptionRuleSettings } from '@/model'
+import type { ChatFlowRules, ChatMessageId } from '@/types'
+import type {
+  ChatParams,
+  FeatureSlots,
+  SummaryParams,
+  TtsParams,
+} from '@/domain'
+import type {
+  ChatRequest,
+  SummaryRequest,
+  TtsDescriptionRuleSettings,
+} from '@/model'
 import { isRecord, isSafeInteger } from './json'
+import { createUuid } from './uuid'
 
 const storageKey = 'spring-llamacpp-jni-chat-turn'
 const expandedTurnKey = `${storageKey}-expanded-preview`
@@ -13,10 +23,13 @@ export interface ChatTurnFeatures {
   registeredBertId: number | null
   warnings: string[]
   profiles: Partial<Record<number, ChatParams | string>>
+  summaryParams: SummaryParams
+  ttsParams: TtsParams
 }
 
 type ChatTurnStage =
   | 'preparingReply'
+  | 'summarizingChat'
   | 'generatingReply'
   | 'analyzingEmotion'
   | 'encodingSpeech'
@@ -42,6 +55,11 @@ export interface ChatTurn {
   text: string
   prompt?: ChatRequest['messages']
   request?: ChatRequest
+  compaction?: {
+    request: SummaryRequest
+    messageIds: ChatMessageId[]
+    replacedSummaryIds?: string[]
+  }
   features?: ChatTurnFeatures
   encoderChoices?: Record<number, 'truncate' | 'skip'>
 }
@@ -51,16 +69,7 @@ export function createChatTurn(
   modelId: number,
   text: string,
 ): ChatTurn {
-  // getRandomValues also works when a local server is accessed over plain HTTP on the LAN.
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  const view = new DataView(bytes.buffer)
-  view.setUint8(6, (view.getUint8(6) & 0x0f) | 0x40)
-  view.setUint8(8, (view.getUint8(8) & 0x3f) | 0x80)
-  const hex = Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('')
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-  return { id, serverId, modelId, text }
+  return { id: createUuid(), serverId, modelId, text }
 }
 
 export function readChatTurn(): ChatTurn | null {

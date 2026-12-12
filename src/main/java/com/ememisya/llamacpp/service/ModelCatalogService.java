@@ -116,8 +116,10 @@ public class ModelCatalogService {
         if (updated == current) {
             return current;
         }
-        return save(id, new ModelEntryRequest(updated.getLabel(), updated.getPath(), updated.getGpuLayers(),
-                updated.getPurpose()));
+        final ModelEntry saved = save(id, new ModelEntryRequest(updated.getLabel(), updated.getPath(),
+                updated.getGpuLayers(), updated.getPurpose()));
+        saved.copyModelParams(updated);
+        return saved;
     }
 
     /**
@@ -160,8 +162,10 @@ public class ModelCatalogService {
         final ModelEntry tts = requireFeatureModel(selection.ttsModelId(), ModelPurpose.TTS);
         final FeatureSlots slots = new FeatureSlots(bert, t5, tts,
                 selection.encoderScope(), selection.ttsScope(), selection.loadOrder());
+        slots.setSummaryModel(requireFeatureModel(selection.summaryModelId(), ModelPurpose.SUMMARY));
         featureSlots.saveSelection(selection.bertModelId(), selection.t5ModelId(), selection.ttsModelId(),
-                slots.getEncoderScope().name(), slots.getTtsScope().name(), slots.getLoadOrder().name());
+                slots.getEncoderScope().name(), slots.getTtsScope().name(), slots.getLoadOrder().name(),
+                selection.summaryModelId());
         return slots;
     }
 
@@ -171,7 +175,7 @@ public class ModelCatalogService {
     public FeatureSlots patchFeatureSlots(final UnaryOperator<FeatureSlotsRequest> patch) {
         final FeatureSlots slots = getFeatureSlots();
         final var current = new FeatureSlotsRequest(slots.getBertModelId(), slots.getT5ModelId(), slots.getTtsModelId(),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder());
+                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder(), slots.getSummaryModelId());
         final FeatureSlotsRequest updated = patch.apply(current);
         return updated == current ? slots : saveFeatureSlots(updated);
     }
