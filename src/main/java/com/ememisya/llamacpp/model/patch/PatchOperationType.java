@@ -16,7 +16,11 @@ public enum PatchOperationType {
     /** Checks an existing value before proceeding. */
     TEST;
 
-    /** @return operation name on the wire */
+    /**
+     * Uses the lowercase RFC 6902 spelling when serializing an operation.
+     *
+     * @return operation name on the wire
+     */
     @JsonValue
     public String jsonName() {
         return name().toLowerCase(Locale.ROOT);

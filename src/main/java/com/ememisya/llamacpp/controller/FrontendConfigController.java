@@ -10,10 +10,19 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** Exposes the public API connection settings used when the frontend starts. */
 @RestController
-public class FrontendConfigController {
+public class FrontendConfigController extends AbstractApplicationController {
 
-    /** Effective frontend settings for this deployment. */
-    private final FrontendConfig config;
+    /** Public API path configured for this deployment. */
+    private final String apiBaseUrl;
+
+    /** Browser request timeout in milliseconds. */
+    private final int apiTimeout;
+
+    /** Server-wide speech context ceiling. */
+    private final int maxSpeechContexts;
+
+    /** Resolves the requesting browser's turn cache at bootstrap. */
+    private final ChatTurnService turns;
 
     /**
      * Reads frontend connection settings from Spring configuration.
@@ -32,12 +41,21 @@ public class FrontendConfigController {
         if (maxSpeechContexts < 0) {
             throw new IllegalArgumentException("The server speech context limit must be nonnegative");
         }
-        config = new FrontendConfig(apiBaseUrl.strip(), apiTimeout, turns.getServerId(), maxSpeechContexts);
+        this.apiBaseUrl = apiBaseUrl.strip();
+        this.apiTimeout = apiTimeout;
+        this.maxSpeechContexts = maxSpeechContexts;
+        this.turns = turns;
     }
 
-    /** @return the browser's connection settings for this page load */
+    /**
+     * Starts the browser session with the current backend identity and request limits.
+     *
+     * @return the browser's connection settings for this page load
+     */
     @GetMapping("/v1/application-settings")
     public ResponseEntity<FrontendConfig> getFrontendConfig() {
+        // Establish the session before the browser can disconnect from a long inference request.
+        final var config = new FrontendConfig(apiBaseUrl, apiTimeout, turns.getServerId(), maxSpeechContexts);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(config);
     }
 }

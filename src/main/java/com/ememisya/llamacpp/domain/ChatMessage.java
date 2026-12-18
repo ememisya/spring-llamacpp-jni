@@ -101,33 +101,53 @@ public class ChatMessage {
         this.content = text;
     }
 
-    /** @param source message to copy without its database ID */
+    /**
+     * Creates an independent transcript entry including its classification results.
+     *
+     * @param source message to copy without its database ID
+     */
     public ChatMessage(final ChatMessage source) {
         this(source.getRole(), source.getContent());
         setEmotion(source.getEmotion());
         setSentenceEmotions(source.getSentenceEmotions());
     }
 
-    /** @return classifier scores */
+    /**
+     * Reads the classification for the whole reply.
+     *
+     * @return classifier scores
+     */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public Map<String, Double> getEmotion() {
         return emotion;
     }
 
-    /** @param emotion replacement classifier scores */
+    /**
+     * Replaces the message scores while retaining the managed map.
+     *
+     * @param emotion replacement classifier scores
+     */
     public void setEmotion(final Map<String, Double> emotion) {
         final Map<String, Double> replacement = emotion == null ? Map.of() : new LinkedHashMap<>(emotion);
         this.emotion.clear();
         this.emotion.putAll(replacement);
     }
 
-    /** @return sentence-level classifier scores */
+    /**
+     * Reads classifications aligned to ranges of the message text.
+     *
+     * @return sentence-level classifier scores
+     */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public List<ChatSentenceEmotion> getSentenceEmotions() {
         return sentenceEmotions;
     }
 
-    /** @param sentenceEmotions replacement sentence scores */
+    /**
+     * Copies each sentence and its scores into the message.
+     *
+     * @param sentenceEmotions replacement sentence scores
+     */
     public void setSentenceEmotions(final List<ChatSentenceEmotion> sentenceEmotions) {
         final List<ChatSentenceEmotion> replacement = sentenceEmotions == null ? List.of()
                 : sentenceEmotions.stream().map(ChatSentenceEmotion::new).toList();

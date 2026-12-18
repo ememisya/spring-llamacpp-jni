@@ -59,34 +59,35 @@ public final class NativeLibraryLoader {
         }
 
         try {
-            List<String> libs = listNativeLibs();
-
-            if (libs.isEmpty()) {
-                throw new IllegalStateException(
-                        "No native libraries found in classpath");
-            }
-
-            final Path sharedTempDir = Files.createTempDirectory("jni_libs_");
-            sharedTempDir.toFile().deleteOnExit();
-
-            for (String lib : libs) {
-                extractToSharedDir(lib, sharedTempDir);
-            }
-
-            System.load(sharedTempDir.resolve(System.mapLibraryName("llama_jni")).toString());
-
+            final Path directory = extractLibraries(listNativeLibs());
+            System.load(directory.resolve(System.mapLibraryName("llama_jni")).toString());
             if (isWindows()) {
-                System.load(sharedTempDir.resolve("dllpath.dll").toString());
-                setDllDirectory(sharedTempDir.toString());
+                System.load(directory.resolve("dllpath.dll").toString());
+                setDllDirectory(directory.toString());
             }
-
             loaded = true;
-
-        } catch (Exception e) {
-            throw new RuntimeException(
-                    "Failed to load native libraries",
-                    e);
+        } catch (final Exception error) {
+            throw new RuntimeException("Failed to load native libraries", error);
         }
+    }
+
+    /**
+     * Places dependencies next to the JNI library for the system loader.
+     *
+     * @param libraries native files on the classpath
+     * @return temporary directory containing all libraries
+     * @throws IOException if a library cannot be extracted
+     */
+    private static Path extractLibraries(final List<String> libraries) throws IOException {
+        if (libraries.isEmpty()) {
+            throw new IllegalStateException("No native libraries found in classpath");
+        }
+        final Path directory = Files.createTempDirectory("jni_libs_");
+        directory.toFile().deleteOnExit();
+        for (final String library : libraries) {
+            extractToSharedDir(library, directory);
+        }
+        return directory;
     }
 
     /**
@@ -149,22 +150,12 @@ public final class NativeLibraryLoader {
      */
     private static void extractToSharedDir(
             final String filename, final Path sharedTempDir) throws IOException {
-
-        try (InputStream in = NativeLibraryLoader.class
-                .getResourceAsStream("/" + filename)) {
-
+        try (InputStream in = NativeLibraryLoader.class.getResourceAsStream("/" + filename)) {
             if (in == null) {
-                throw new FileNotFoundException(
-                        "Native library not found: " + filename);
+                throw new FileNotFoundException("Native library not found: " + filename);
             }
-
-            Path out = sharedTempDir.resolve(filename);
-
-            Files.copy(
-                    in,
-                    out,
-                    StandardCopyOption.REPLACE_EXISTING);
-
+            final Path out = sharedTempDir.resolve(filename);
+            Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
             out.toFile().deleteOnExit();
         }
     }

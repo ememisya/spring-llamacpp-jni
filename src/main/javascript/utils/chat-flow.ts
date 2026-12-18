@@ -1,5 +1,6 @@
 import { GO_EMOTION_CATEGORIES } from '@/types'
 import type { GoEmotionClassifier } from '@/types'
+import type { ChatSentenceEmotion } from '@/domain'
 import type {
   ChatFlowComparison,
   ChatFlowEmotionConditionSettings,
@@ -115,6 +116,15 @@ export function findTtsDescription(
 ): string | undefined {
   return rules.find((rule) => matchesEmotionConditions(rule.emotions, scores))
     ?.description
+}
+
+/** Sentence scores take precedence over any separate full-reply score in older saved messages. */
+export function replyEmotionScores(
+  sentences: readonly ChatSentenceEmotion[] | undefined,
+  response: GoEmotionClassifier | undefined,
+): GoEmotionClassifier | undefined {
+  if (!sentences?.length) return response
+  return averageSentenceEmotions(sentences.map(({ scores }) => scores))
 }
 
 /** Averages each reported category across equally weighted, successfully scored sentences. */

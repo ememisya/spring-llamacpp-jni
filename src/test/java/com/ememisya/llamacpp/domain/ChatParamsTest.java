@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -95,5 +96,15 @@ class ChatParamsTest {
         assertEquals(4, params.getDryAllowedLength());
         assertEquals(256, params.getDryPenaltyLastN());
         assertEquals(12345, params.getRngSeed());
+    }
+
+    /** Older persisted profiles can contain zero even though new writes clamp it to one. */
+    @Test
+    void defaultsMissingTopKOnLegacyProfiles() {
+        final var params = new ChatParams();
+        ReflectionTestUtils.setField(params, "topK", 0);
+        assertEquals(50, params.getTopK());
+        params.setTopK(0);
+        assertEquals(1, params.getTopK());
     }
 }

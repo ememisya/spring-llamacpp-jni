@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
@@ -42,6 +43,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.CsvSource;
 import java.util.stream.Stream;
+import org.awaitility.Awaitility;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
@@ -49,6 +51,7 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.inOrder;
@@ -286,8 +289,9 @@ class LlamaCppServiceTest {
     @ValueSource(ints = {0, -1})
     void allowsMoreThanFourSpeechContextsAndReportsAllocationPressure(final int gpuLayers) throws Exception {
         final int count = 6;
-        final ChatTurnService turns = new ChatTurnService(
+        final var workers = new ChatTurnWorkers(
                 new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        final var turns = workers.chatTurnService();
         final UUID turnId = UUID.randomUUID();
         final ModelEntry parler = model(90L, ModelPurpose.TTS, gpuLayers);
         final TtsClipRequest speech = speechPrompt(parler.getId());
@@ -316,7 +320,7 @@ class LlamaCppServiceTest {
             }
         } finally {
             finish.countDown();
-            turns.shutdown();
+            workers.shutdown();
             clients.shutdownNow();
             service.shutdown();
         }
@@ -494,7 +498,9 @@ class LlamaCppServiceTest {
                     assertEquals("Second.", messages.get(0).getContent());
                     return "AwQ=";
                 });
-        final var turns = new ChatTurnService(new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 2));
+        final var workers = new ChatTurnWorkers(
+                new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 2));
+        final var turns = workers.chatTurnService();
         try {
             final UUID turn = UUID.randomUUID();
             final String encoded = service.generateTtsStream(request, turn, turns);
@@ -508,7 +514,7 @@ class LlamaCppServiceTest {
             verify(bridge).loadModel(parler.getPath(), -1);
             verify(bridge).generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1), eq(1.0f));
         } finally {
-            turns.shutdown();
+            workers.shutdown();
             service.shutdown();
         }
     }
@@ -595,7 +601,9 @@ class LlamaCppServiceTest {
     void streamsWithExplicitCodecSettingsAndNoVoiceEmbedding() {
         final var parler = model(90L, ModelPurpose.TTS);
         final var params = new ChatParams();
-        final var turns = new ChatTurnService(new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        final var workers = new ChatTurnWorkers(
+                new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        final var turns = workers.chatTurnService();
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         when(bridge.generateParlerClip(eq(90L), eq(params), any(), isNull(), eq(32), eq(0), eq(1.25f))).thenReturn("AQI=");
@@ -604,7 +612,7 @@ class LlamaCppServiceTest {
                     List.of(new TtsStreamClip("Hello.", null)), null, new TtsParams(2, true, 32, 0, 1.25f, null));
             assertEquals(46, Base64.getDecoder().decode(service.generateTtsStream(request, UUID.randomUUID(), turns)).length);
         } finally {
-            turns.shutdown();
+            workers.shutdown();
             service.shutdown();
         }
     }
@@ -761,35 +769,52 @@ class LlamaCppServiceTest {
         }
     }
 
-    /** @throws Exception if a waiting request cannot be interrupted safely */
+    /**
+     * Speech with another set of weights must wait until the active contexts drain.
+     *
+     * @throws Exception if the active clip cannot finish
+     */
     @Test
     void rejectsRequestsForAnotherSpeechGroupWhileContextsAreActive() throws Exception {
-        final var parler = model(90L, ModelPurpose.TTS);
-        final var other = model(91L, ModelPurpose.TTS);
-        final var encoder = model(40L, ModelPurpose.T5_ENCODER);
-        when(catalog.requireModel(90L)).thenReturn(parler);
-        when(catalog.requireModel(91L)).thenReturn(other);
-        when(catalog.requireModel(40L)).thenReturn(encoder);
-        when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        final var first = speechPrompt(90L);
+        final var other = registeredModel(91L, ModelPurpose.TTS);
+        final var encoder = registeredModel(40L, ModelPurpose.T5_ENCODER);
         final var companion = speechPrompt(90L);
         companion.setSpeechModels(new SpeechModels(null, 40L, null));
-        final var started = new CountDownLatch(1);
-        final var finish = new CountDownLatch(1);
-        when(bridge.generateSpeech(90L, first.getChatParams(), first.getMessages(), null, 1.0f)).thenAnswer(call -> {
-            started.countDown();
-            assertTrue(finish.await(5, TimeUnit.SECONDS));
-            return "audio";
-        });
-        final var executor = Executors.newFixedThreadPool(2);
-        try {
-            final var active = executor.submit(() -> service.generateTts(first));
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-            for (final TtsClipRequest waiting : List.of(companion, speechPrompt(91L))) {
-                assertThrows(SpeechCapacityException.class, () -> service.generateTts(waiting));
-            }
+        withActiveSpeech(() -> {
+            assertThrows(SpeechCapacityException.class, () -> service.generateTts(companion));
+            assertThrows(SpeechCapacityException.class, () -> service.generateTts(speechPrompt(91L)));
             verify(bridge, never()).loadModel(encoder.getPath(), 0);
             verify(bridge, never()).loadModel(other.getPath(), 0);
+        });
+    }
+
+    /**
+     * The same model cannot share an active context limit calculated under a different budget.
+     *
+     * @throws Exception if the active clip cannot finish
+     */
+    @Test
+    void rejectsIncompatibleSpeechMemoryBudget() throws Exception {
+        final var budgeted = speechPrompt(90L);
+        budgeted.setTtsParams(new TtsParams(2, false, null, null, 1.0f, 512));
+        withActiveSpeech(() -> assertThrows(SpeechCapacityException.class, () -> service.generateTts(budgeted)));
+    }
+
+    /**
+     * Holds one of two available speech contexts while a second request arrives.
+     *
+     * @param checks assertions to make during synthesis
+     * @throws Exception if the clip cannot start or finish
+     */
+    private void withActiveSpeech(final Runnable checks) throws Exception {
+        final var started = new CountDownLatch(1);
+        final var finish = new CountDownLatch(1);
+        final var request = blockingClip(started, finish);
+        final var executor = Executors.newSingleThreadExecutor();
+        try {
+            final var active = executor.submit(() -> service.generateTts(request));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            checks.run();
             finish.countDown();
             assertEquals("audio", active.get(5, TimeUnit.SECONDS));
         } finally {
@@ -797,6 +822,25 @@ class LlamaCppServiceTest {
             executor.shutdownNow();
             service.shutdown();
         }
+    }
+
+    /**
+     * Arranges a speech call with a controlled rendering interval.
+     *
+     * @param started signal that the context is in use
+     * @param finish signal that synthesis can finish
+     * @return request matched by the native bridge
+     */
+    private TtsClipRequest blockingClip(final CountDownLatch started, final CountDownLatch finish) {
+        final var parler = registeredModel(90L, ModelPurpose.TTS);
+        when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
+        final var request = speechPrompt(90L);
+        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(finish.await(5, TimeUnit.SECONDS));
+            return "audio";
+        });
+        return request;
     }
 
     /** @throws Exception if a stream fails to resume when its context becomes available */
@@ -823,7 +867,9 @@ class LlamaCppServiceTest {
         when(bridge.generateParlerClip(eq(90L), eq(stream.chatParams()), any(), isNull(), eq(10), eq(-1), eq(1.0f)))
                 .thenReturn("AwQ=");
 
-        final var turns = new ChatTurnService(new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        final var workers = new ChatTurnWorkers(
+                new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        final var turns = workers.chatTurnService();
         final var executor = Executors.newFixedThreadPool(2);
         try {
             final var clip = executor.submit(() -> service.generateTts(request));
@@ -838,48 +884,44 @@ class LlamaCppServiceTest {
             verify(bridge).loadModel(parler.getPath(), 0);
         } finally {
             finish.countDown();
-            turns.shutdown();
+            workers.shutdown();
             executor.shutdownNow();
             service.shutdown();
         }
     }
 
-    /** @throws Exception if interruption fails to release a waiting chat request */
+    /**
+     * A queued chat takes priority over new speech and can be interrupted without changing models.
+     *
+     * @throws Exception if the active clip cannot finish
+     */
     @Test
     void interruptsCompletionWhileItWaitsForActiveSpeech() throws Exception {
-        final var parler = model(90L, ModelPurpose.TTS);
-        final var speech = speechPrompt(90L);
-        final var speechStarted = new CountDownLatch(1);
-        final var finishSpeech = new CountDownLatch(1);
-        when(catalog.requireModel(90L)).thenReturn(parler);
-        when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(call -> {
-            speechStarted.countDown();
-            assertTrue(finishSpeech.await(5, TimeUnit.SECONDS));
-            return "audio";
-        });
-        final var completion = new FutureTask<>(() -> service.generate(prompt(20L), ignored -> { }));
-        final var chatWorker = new Thread(completion, "waiting-chat-completion");
-        final var executor = Executors.newSingleThreadExecutor();
-        try {
-            final var clip = executor.submit(() -> service.generateTts(speech));
-            assertTrue(speechStarted.await(5, TimeUnit.SECONDS));
+        withActiveSpeech(() -> {
+            final var completion = new FutureTask<>(() -> service.generate(prompt(20L), ignored -> { }));
+            final var chatWorker = new Thread(completion, "waiting-chat-completion");
             chatWorker.start();
-            assertThrows(TimeoutException.class, () -> completion.get(100, TimeUnit.MILLISECONDS));
-            chatWorker.interrupt();
-            final var error = assertThrows(ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
-            final var failure = (ResponseStatusException) error.getCause();
-            assertEquals(HttpStatus.SERVICE_UNAVAILABLE, failure.getStatusCode());
-            assertTrue(failure.getCause() instanceof InterruptedException);
-            verify(catalog, never()).requireModel(20L);
-            finishSpeech.countDown();
-            assertEquals("audio", clip.get(5, TimeUnit.SECONDS));
-        } finally {
-            finishSpeech.countDown();
-            chatWorker.interrupt();
-            executor.shutdownNow();
-            service.shutdown();
-        }
+            try {
+                Awaitility.await().atMost(Duration.ofSeconds(3)).until(() -> chatWorker.getState() == Thread.State.WAITING);
+                assertThrows(SpeechCapacityException.class, () -> service.generateTts(speechPrompt(90L)));
+            } finally {
+                chatWorker.interrupt();
+            }
+            assertInterruptedChat(completion);
+        });
+    }
+
+    /**
+     * Checks the HTTP error propagated by a canceled waiter.
+     *
+     * @param completion result of the interrupted worker
+     */
+    private void assertInterruptedChat(final FutureTask<String> completion) {
+        final var error = assertThrows(ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
+        final var failure = (ResponseStatusException) error.getCause();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, failure.getStatusCode());
+        assertTrue(failure.getCause() instanceof InterruptedException);
+        verify(catalog, never()).requireModel(20L);
     }
 
     /**
@@ -927,5 +969,80 @@ class LlamaCppServiceTest {
         request.setMessages(List.of(new ChatMessage(ChatMessageRole.USER, "Hello")));
         request.setModelEntryId(modelId);
         return request;
+    }
+
+    /**
+     * Registers a fixture for catalog lookups made by the backend.
+     *
+     * @param id registration ID
+     * @param purpose feature served by the registration
+     * @return registration with default CPU settings
+     */
+    private ModelEntry registeredModel(final Long id, final ModelPurpose purpose) {
+        final var entry = model(id, purpose);
+        when(catalog.requireModel(id)).thenReturn(entry);
+        return entry;
+    }
+
+    /** A failed parallel load must not prevent a later attempt to load the encoder by itself. */
+    @Test
+    void retriesFailedCompanionAsStandaloneEncoder() {
+        final var bert = registeredModel(20L, ModelPurpose.BERT_ENCODER);
+        final var t5 = registeredModel(40L, ModelPurpose.T5_ENCODER);
+        final var request = prompt(40L);
+        request.setSpeechModels(new SpeechModels(20L, 40L, null));
+        final var failure = new UnsatisfiedLinkError("Encoder unavailable");
+        when(bridge.loadModel(bert.getPath(), 0)).thenReturn(20L);
+        when(bridge.loadModel(t5.getPath(), 0)).thenThrow(failure).thenReturn(40L);
+        when(bridge.encodeChat(40L, request.getChatParams(), request.getMessages(), false)).thenReturn("encoded");
+        try {
+            assertSame(failure, assertThrows(CompletionException.class, () -> service.encode(request)).getCause());
+            request.setSpeechModels(null);
+            assertEquals("encoded", service.encode(request));
+            verify(bridge, times(2)).loadModel(t5.getPath(), 0);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    /** A chat registration ignores companion speech weights even when the client supplies them. */
+    @Test
+    void ignoresSpeechCompanionsOnChatRegistration() {
+        final var chat = registeredModel(10L, ModelPurpose.CHAT);
+        final var request = speechPrompt(10L);
+        request.setSpeechModels(new SpeechModels(null, 40L, 90L));
+        when(bridge.loadModel(chat.getPath(), 0)).thenReturn(10L);
+        when(bridge.generateSpeech(10L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenReturn("reply");
+        try {
+            assertEquals("reply", service.generateTts(request));
+            verify(catalog, never()).requireModel(40L);
+            verify(catalog, never()).requireModel(90L);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    /** Rejects either mismatched registration before evicting any resident weights. */
+    @Test
+    void verifiesBothSummaryRolesBeforeLoading() {
+        registeredModel(10L, ModelPurpose.CHAT);
+        registeredModel(20L, ModelPurpose.SUMMARY);
+        assertThrows(IllegalArgumentException.class, () -> service.summarize(new SummaryRequest(10L, 10L, null, null)));
+        assertThrows(IllegalArgumentException.class, () -> service.summarize(new SummaryRequest(20L, 20L, null, null)));
+        verifyNoInteractions(bridge);
+    }
+
+    /** If restoring chat also fails, the summary failure stays primary and both causes remain available. */
+    @Test
+    void preservesSummaryFailureWhenRestoringChatFails() {
+        final var chat = registeredModel(10L, ModelPurpose.CHAT);
+        final var summary = registeredModel(20L, ModelPurpose.SUMMARY);
+        final var primary = new IllegalStateException("Summary unavailable");
+        final var recovery = new IllegalStateException("Chat unavailable");
+        when(bridge.loadModel(summary.getPath(), 0)).thenThrow(primary);
+        when(bridge.loadModel(chat.getPath(), 0)).thenThrow(recovery);
+        final var request = new SummaryRequest(20L, 10L, null, null);
+        assertSame(primary, assertThrows(IllegalStateException.class, () -> service.summarize(request)));
+        assertArrayEquals(new Throwable[] {recovery}, primary.getSuppressed());
     }
 }

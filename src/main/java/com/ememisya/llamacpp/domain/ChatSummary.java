@@ -38,19 +38,31 @@ public class ChatSummary {
     protected ChatSummary() {
     }
 
-    /** @param content generated or edited summary
-     * @param messages messages belonging to this group */
+    /**
+     * Associates summary text with the original transcript entries it covers.
+     *
+     * @param content generated or edited summary
+     * @param messages messages belonging to this group
+     */
     public ChatSummary(final String content, final List<ChatMessage> messages) {
         this.content = content;
         this.messages.addAll(messages);
     }
 
-    /** @return stored summary text */
+    /**
+     * Reads the text used in place of the summarized messages.
+     *
+     * @return stored summary text
+     */
     public String getContent() {
         return content;
     }
 
-    /** @return original messages covered by this summary */
+    /**
+     * Lists the source transcript entries for editing or expanding the summary.
+     *
+     * @return original messages covered by this summary
+     */
     public List<ChatMessage> getMessages() {
         return messages;
     }

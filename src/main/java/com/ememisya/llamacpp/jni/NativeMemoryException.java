@@ -6,7 +6,11 @@ public class NativeMemoryException extends IllegalStateException {
     /** Serialization version. */
     private static final long serialVersionUID = 1L;
 
-    /** @param message native allocation failure */
+    /**
+     * Carries a native allocation failure to the model service.
+     *
+     * @param message native allocation failure
+     */
     public NativeMemoryException(final String message) {
         super(message);
     }

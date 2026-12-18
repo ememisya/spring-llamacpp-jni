@@ -47,7 +47,11 @@ public class ModelCatalogService {
         this.chatParams = chatParams;
     }
 
-    /** @return working catalog in its saved order */
+    /**
+     * Lists the registrations available outside saved snapshots.
+     *
+     * @return working catalog in its saved order
+     */
     public List<ModelEntry> list() {
         return models.listWorkingModels();
     }
@@ -63,7 +67,11 @@ public class ModelCatalogService {
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Model entry not found"));
     }
 
-    /** @return the first chat model, or the first available registration */
+    /**
+     * Prefers a chat registration when choosing the initial model.
+     *
+     * @return the first chat model, or the first available registration
+     */
     public Long defaultModelId() {
         final List<ModelEntry> entries = list();
         return entries.stream().filter(entry -> entry.getPurpose() == ModelPurpose.CHAT)
@@ -80,6 +88,20 @@ public class ModelCatalogService {
      */
     @Transactional
     public ModelEntry save(final Long id, final ModelEntryRequest request) {
+        final ModelEntryRequest settings = validatedSettings(request);
+        if (id == null) {
+            return models.save(new ModelEntry(settings.label(), settings.path(), settings.gpuLayers(), settings.purpose()));
+        }
+        return updateRegistration(id, settings);
+    }
+
+    /**
+     * Validates loading options and fills in defaults before touching the catalog.
+     *
+     * @param request supplied model settings
+     * @return normalized registration
+     */
+    private static ModelEntryRequest validatedSettings(final ModelEntryRequest request) {
         if (request.label() == null || request.label().isBlank()
                 || request.label().strip().length() > 255) {
             throw new IllegalArgumentException("Enter a model label of up to 255 characters");
@@ -94,21 +116,32 @@ public class ModelCatalogService {
             throw new IllegalArgumentException("GPU layers must be -1 or a non-negative integer");
         }
         final ModelPurpose purpose = request.purpose() == null ? ModelPurpose.CHAT : request.purpose();
-        final String label = request.label().strip();
-        if (id == null) {
-            return models.save(new ModelEntry(label, path, layers, purpose));
-        }
+        return new ModelEntryRequest(request.label().strip(), path, layers, purpose);
+    }
+
+    /**
+     * Updates a locked registration, dropping assignments invalidated by a role change.
+     *
+     * @param id working registration ID
+     * @param settings validated loading options
+     * @return managed registration
+     */
+    private ModelEntry updateRegistration(final Long id, final ModelEntryRequest settings) {
         final ModelEntry model = requireModelForUpdate(id);
-        if (model.getPurpose() != purpose) {
+        if (model.getPurpose() != settings.purpose()) {
             featureSlots.clearModel(id);
         }
-        model.configure(label, path, layers, purpose);
+        model.configure(settings.label(), settings.path(), settings.gpuLayers(), settings.purpose());
         return model;
     }
 
-    /** @param id registered model ID
+    /**
+     * Patches a locked registration without replacing its database identity.
+     *
+     * @param id registered model ID
      * @param patch changes to model loading settings
-     * @return updated model entry */
+     * @return updated model entry
+     */
     @Transactional
     public ModelEntry patchEntry(final Long id, final UnaryOperator<ModelEntry> patch) {
         final ModelEntry current = Hibernate.unproxy(requireModelForUpdate(id), ModelEntry.class);
@@ -169,8 +202,12 @@ public class ModelCatalogService {
         return slots;
     }
 
-    /** @param patch changes to the working feature slots
-     * @return saved assignments */
+    /**
+     * Applies editor changes to the effective feature assignments.
+     *
+     * @param patch changes to the working feature slots
+     * @return saved assignments
+     */
     @Transactional
     public FeatureSlots patchFeatureSlots(final UnaryOperator<FeatureSlotsRequest> patch) {
         final FeatureSlots slots = getFeatureSlots();
@@ -224,6 +261,8 @@ public class ModelCatalogService {
     }
 
     /**
+     * Initializes generation settings for the registration's model family.
+     *
      * @param model registered model
      * @return its built-in profile before any settings have been saved
      */
@@ -263,9 +302,13 @@ public class ModelCatalogService {
         return params;
     }
 
-    /** @param id registered model ID
+    /**
+     * Updates only the generation settings on the locked profile.
+     *
+     * @param id registered model ID
      * @param patch changes to its generation defaults
-     * @return saved defaults */
+     * @return saved defaults
+     */
     @Transactional
     public ChatParams patchDefaults(final Long id, final UnaryOperator<ChatParams> patch) {
         final ModelEntry model = requireModelForUpdate(id);
@@ -279,8 +322,12 @@ public class ModelCatalogService {
         return current;
     }
 
-    /** @param id Parler model ID
-     * @return speech descriptions in priority order */
+    /**
+     * Reads the model's speech rules in first-match order.
+     *
+     * @param id Parler model ID
+     * @return speech descriptions in priority order
+     */
     @Transactional(readOnly = true)
     public List<TtsDescriptionRuleSettings> getTtsDescriptionRules(final Long id) {
         final ModelEntry model = requireModel(id);
@@ -288,9 +335,13 @@ public class ModelCatalogService {
         return describeTtsDescriptionRules(model);
     }
 
-    /** @param id registered Parler model ID
+    /**
+     * Validates the edited descriptions before replacing the managed rule list.
+     *
+     * @param id registered Parler model ID
      * @param patch changes to its ordered speech rules
-     * @return updated rules */
+     * @return updated rules
+     */
     @Transactional
     public List<TtsDescriptionRuleSettings> patchTtsDescriptionRules(final Long id,
             final UnaryOperator<List<TtsDescriptionRuleSettings>> patch) {
@@ -311,14 +362,22 @@ public class ModelCatalogService {
         return describeTtsDescriptionRules(model);
     }
 
-    /** @param model working or saved registration
-     * @return speech descriptions in priority order */
+    /**
+     * Projects the persisted speech rules into the editor's format.
+     *
+     * @param model working or saved registration
+     * @return speech descriptions in priority order
+     */
     static List<TtsDescriptionRuleSettings> describeTtsDescriptionRules(final ModelEntry model) {
         return model.getTtsDescriptionRules().stream().map(rule -> new TtsDescriptionRuleSettings(
                 rule.getDescription(), EmotionConditions.describe(rule.getEmotions()))).toList();
     }
 
-    /** @param model registration that owns the speech rules */
+    /**
+     * Rejects speech rule edits on models without Parler support.
+     *
+     * @param model registration that owns the speech rules
+     */
     private static void requireTtsPurpose(final ModelEntry model) {
         if (model.getPurpose() != ModelPurpose.TTS) {
             throw new IllegalArgumentException("Speech description rules belong to a Parler model");

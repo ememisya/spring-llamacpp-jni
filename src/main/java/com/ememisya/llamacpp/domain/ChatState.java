@@ -109,53 +109,89 @@ public class ChatState {
         return timestamp;
     }
 
-    /** @return settings for a conversation without a saved registration */
+    /**
+     * Reads the stand-alone profile saved before a model was selected.
+     *
+     * @return settings for a conversation without a saved registration
+     */
     @JsonIgnore
     public ChatParams getUnassignedChatParams() {
         return unassignedChatParams;
     }
 
-    /** @return the model registrations owned by this state */
+    /**
+     * Lists the independent model copies used to restore this snapshot.
+     *
+     * @return the model registrations owned by this state
+     */
     @JsonIgnore
     public Set<ModelEntry> getModelEntries() {
         return modelEntries;
     }
 
-    /** @param model a model registration owned by this state */
+    /**
+     * Links both sides of the snapshot ownership relationship.
+     *
+     * @param model a model registration owned by this state
+     */
     public void addModelEntry(final ModelEntry model) {
         model.setSnapshotState(this);
         modelEntries.add(model);
     }
 
-    /** @return the registration active when this state was saved */
+    /**
+     * Resolves the selected model within the snapshot's catalog.
+     *
+     * @return the registration active when this state was saved
+     */
     @JsonIgnore
     public ModelEntry getActiveModel() {
         return activeModel;
     }
 
-    /** @param activeModel the registration active when this state was saved */
+    /**
+     * Records which saved registration to select on restore.
+     *
+     * @param activeModel the registration active when this state was saved
+     */
     public void setActiveModel(final ModelEntry activeModel) {
         this.activeModel = activeModel;
     }
 
-    /** @return feature assignments captured by this state */
+    /**
+     * Reads the feature selection as it was when the conversation was saved.
+     *
+     * @return feature assignments captured by this state
+     */
     @JsonIgnore
     public FeatureSlots getFeatureSlots() {
         return featureSlots;
     }
 
-    /** @param featureSlots snapshot feature assignments */
+    /**
+     * Attaches the independently stored feature configuration.
+     *
+     * @param featureSlots snapshot feature assignments
+     */
     public void setFeatureSlots(final FeatureSlots featureSlots) {
         this.featureSlots = featureSlots;
     }
 
-    /** @return routing configuration captured by this state */
+    /**
+     * Reads the model routing rules captured with the transcript.
+     *
+     * @return routing configuration captured by this state
+     */
     @JsonIgnore
     public ChatFlow getChatFlow() {
         return chatFlow;
     }
 
-    /** @param chatFlow snapshot routing configuration */
+    /**
+     * Associates the snapshot with its own copy of the routing rules.
+     *
+     * @param chatFlow snapshot routing configuration
+     */
     public void setChatFlow(final ChatFlow chatFlow) {
         this.chatFlow = chatFlow;
     }
@@ -169,7 +205,11 @@ public class ChatState {
         return messages;
     }
 
-    /** @return summaries in creation order */
+    /**
+     * Lists the groups of messages represented by editable summaries.
+     *
+     * @return summaries in creation order
+     */
     @JsonIgnore
     public List<ChatSummary> getSummaries() {
         return summaries;

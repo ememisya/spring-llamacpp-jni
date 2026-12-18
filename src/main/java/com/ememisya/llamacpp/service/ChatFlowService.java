@@ -38,7 +38,11 @@ public class ChatFlowService {
         this.catalog = catalog;
     }
 
-    /** @return rules in priority order */
+    /**
+     * Reads the working flow in first-match order.
+     *
+     * @return rules in priority order
+     */
     @Transactional(readOnly = true)
     public List<ChatFlowRuleSettings> list() {
         return flows.findById(1).map(ChatFlow::getRules)
@@ -57,9 +61,7 @@ public class ChatFlowService {
         for (final ChatFlowRule rule : flow.getRules()) {
             existing.put(rule.getId(), rule);
         }
-        final Map<Long, ModelEntry> models = new HashMap<>();
-        catalog.list().stream().filter(model -> model.getPurpose() == ModelPurpose.CHAT)
-                .forEach(model -> models.put(model.getId(), model));
+        final Map<Long, ModelEntry> models = chatModels();
         final List<ChatFlowRule> ordered = new ArrayList<>();
         for (final ChatFlowRuleSettings rule : settings) {
             validateRule(rule);
@@ -74,8 +76,24 @@ public class ChatFlowService {
         return flow.getRules().stream().map(ChatFlowService::describe).toList();
     }
 
-    /** @param patch changes to the ordered routing rules
-     * @return updated rules */
+    /**
+     * Indexes the live registrations that may be selected as routing targets.
+     *
+     * @return chat models keyed by catalog ID
+     */
+    private Map<Long, ModelEntry> chatModels() {
+        final Map<Long, ModelEntry> models = new HashMap<>();
+        catalog.list().stream().filter(model -> model.getPurpose() == ModelPurpose.CHAT)
+                .forEach(model -> models.put(model.getId(), model));
+        return models;
+    }
+
+    /**
+     * Locks the shared rule list for the entire read, patch and save operation.
+     *
+     * @param patch changes to the ordered routing rules
+     * @return updated rules
+     */
     @Transactional
     public List<ChatFlowRuleSettings> patch(final UnaryOperator<List<ChatFlowRuleSettings>> patch) {
         flows.lockForUpdate();
@@ -125,8 +143,12 @@ public class ChatFlowService {
         entity.setEmotions(EmotionConditions.toEntities(rule.emotions()));
     }
 
-    /** @param rule persisted rule
-     * @return HTTP representation of the rule */
+    /**
+     * Converts persisted conditions to the editor's ordered rule format.
+     *
+     * @param rule persisted rule
+     * @return HTTP representation of the rule
+     */
     static ChatFlowRuleSettings describe(final ChatFlowRule rule) {
         final List<Long> previous = rule.getPreviousModels().stream()
                 .map(condition -> modelId(condition.getModel(), condition.getModelId())).toList();
@@ -134,9 +156,13 @@ public class ChatFlowService {
                 modelId(rule.getTargetModel(), rule.getTargetModelId()));
     }
 
-    /** @param model related registration, if still available
+    /**
+     * Resolves live, snapshot and deleted registrations to their original catalog IDs.
+     *
+     * @param model related registration, if still available
      * @param formerId identifier retained for a missing registration
-     * @return catalog identifier represented by the relationship */
+     * @return catalog identifier represented by the relationship
+     */
     private static Long modelId(final ModelEntry model, final Long formerId) {
         if (model == null) {
             return formerId;

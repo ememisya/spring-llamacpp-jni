@@ -74,6 +74,8 @@ public class FeatureSlots {
     }
 
     /**
+     * Combines the selected registrations with their evaluation and loading policies.
+     *
      * @param bertModel selected GoEmotions encoder
      * @param t5Model selected text encoder
      * @param ttsModel selected Parler decoder
@@ -91,66 +93,114 @@ public class FeatureSlots {
         this.loadOrder = loadOrder;
     }
 
-    /** @return selected GoEmotions model, or null */
+    /**
+     * Resolves the registration used to classify emotions.
+     *
+     * @return selected GoEmotions model, or null
+     */
     @JsonIgnore
     public ModelEntry getBertModel() {
         return bertModel;
     }
 
-    /** @return selected text encoder model, or null */
+    /**
+     * Resolves the registration that encodes voice descriptions.
+     *
+     * @return selected text encoder model, or null
+     */
     @JsonIgnore
     public ModelEntry getT5Model() {
         return t5Model;
     }
 
-    /** @return selected Parler model, or null */
+    /**
+     * Resolves the registration that generates speech audio.
+     *
+     * @return selected Parler model, or null
+     */
     @JsonIgnore
     public ModelEntry getTtsModel() {
         return ttsModel;
     }
 
-    /** @return selected GoEmotions model ID, or null */
+    /**
+     * Exposes the classifier selection without serializing its model entity.
+     *
+     * @return selected GoEmotions model ID, or null
+     */
     public @Nullable Long getBertModelId() {
         return bertModel == null ? null : bertModel.getId();
     }
 
-    /** @return selected text encoder model ID, or null */
+    /**
+     * Exposes the voice encoder selection to the browser.
+     *
+     * @return selected text encoder model ID, or null
+     */
     public @Nullable Long getT5ModelId() {
         return t5Model == null ? null : t5Model.getId();
     }
 
-    /** @return selected Parler model ID, or null */
+    /**
+     * Exposes the speech decoder selection to the browser.
+     *
+     * @return selected Parler model ID, or null
+     */
     public @Nullable Long getTtsModelId() {
         return ttsModel == null ? null : ttsModel.getId();
     }
 
-    /** @return scope for GoEmotion */
+    /**
+     * Uses one classification per response when the scope is unset.
+     *
+     * @return scope for GoEmotion
+     */
     public SpeechScope getEncoderScope() {
         return encoderScope == null ? SpeechScope.PER_RESPONSE : encoderScope;
     }
 
-    /** @return scope for T5 and Parler */
+    /**
+     * Defaults to per-sentence voice conditioning and synthesis.
+     *
+     * @return scope for T5 and Parler
+     */
     public SpeechScope getTtsScope() {
         return ttsScope == null ? SpeechScope.PER_SENTENCE : ttsScope;
     }
 
-    /** @return model residency policy */
+    /**
+     * Uses sequential model loading for assignments without a saved policy.
+     *
+     * @return model residency policy
+     */
     public FeatureLoadOrder getLoadOrder() {
         return loadOrder == null ? FeatureLoadOrder.SEQUENTIAL : loadOrder;
     }
 
-    /** @return selected summary registration ID */
+    /**
+     * Identifies the registration used to compact the transcript.
+     *
+     * @return selected summary registration ID
+     */
     public @Nullable Long getSummaryModelId() {
         return summaryModel == null ? null : summaryModel.getId();
     }
 
-    /** @return assigned summary model for snapshot remapping */
+    /**
+     * Resolves the summary model within the owning catalog.
+     *
+     * @return assigned summary model for snapshot remapping
+     */
     @JsonIgnore
     public ModelEntry getSummaryModel() {
         return summaryModel;
     }
 
-    /** @param model selected model from the owning catalog */
+    /**
+     * Assigns the summary stage or disables it with a null registration.
+     *
+     * @param model selected model from the owning catalog
+     */
     public void setSummaryModel(final ModelEntry model) {
         summaryModel = model;
     }

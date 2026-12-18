@@ -20,6 +20,8 @@ final class SpeechWav {
     }
 
     /**
+     * Combines complete PCM samples under one little-endian WAV header.
+     *
      * @param clips ordered base64-encoded signed 16-bit PCM
      * @return base64 WAV with a single header
      */

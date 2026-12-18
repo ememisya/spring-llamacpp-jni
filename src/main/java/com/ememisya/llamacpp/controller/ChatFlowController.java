@@ -23,24 +23,38 @@ public class ChatFlowController extends AbstractPatchController {
     /** Chat flow rule storage. */
     private final ChatFlowService flow;
 
-    /** @param flow rule service
+    /**
+     * Connects the routing editor to the shared rule store.
+     *
+     * @param flow rule service
      * @param json HTTP JSON mapper
-     * @param validator patch result validator */
+     * @param validator patch result validator
+     */
     public ChatFlowController(final ChatFlowService flow, final ObjectMapper json, final Validator validator) {
         super(json, validator);
         this.flow = flow;
     }
 
-    /** @return saved rules in priority order */
+    /**
+     * Reads the rules in the order used to select the next chat model.
+     *
+     * @return saved rules in priority order
+     */
     @GetMapping
     public OrderedRules<ChatFlowRuleSettings> getChatFlow() {
+        // The rules array keeps the same JSON path for reads and edits.
         return new OrderedRules<>(flow.list());
     }
 
-    /** @param patch ordered routing rule changes
-     * @return saved rules including their IDs */
+    /**
+     * Edits the ordered rule list in one transaction.
+     *
+     * @param patch ordered routing rule changes
+     * @return saved rules including their IDs
+     */
     @PatchMapping(consumes = PatchOperation.MEDIA_TYPE)
     public OrderedRules<ChatFlowRuleSettings> patchChatFlow(@RequestBody final List<PatchOperation> patch) {
+        // Resolve array indexes against the list locked by the service.
         return new OrderedRules<>(flow.patch(rules -> applyRulePatches(patch, rules, ChatFlowRuleSettings.class)));
     }
 }

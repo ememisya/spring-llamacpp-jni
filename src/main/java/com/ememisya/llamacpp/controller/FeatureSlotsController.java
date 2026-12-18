@@ -23,24 +23,38 @@ public class FeatureSlotsController extends AbstractPatchController {
     /** Working catalog and feature assignments. */
     private final ModelCatalogService catalog;
 
-    /** @param catalog model catalog
+    /**
+     * Connects the feature editor to the working model catalog.
+     *
+     * @param catalog model catalog
      * @param json HTTP JSON mapper
-     * @param validator patch result validator */
+     * @param validator patch result validator
+     */
     public FeatureSlotsController(final ModelCatalogService catalog, final ObjectMapper json, final Validator validator) {
         super(json, validator);
         this.catalog = catalog;
     }
 
-    /** @return the model selected for each feature */
+    /**
+     * Reads the effective model assignments and speech pipeline settings.
+     *
+     * @return the model selected for each feature
+     */
     @GetMapping
     public FeatureSlots getFeatureSlots() {
+        // The catalog supplies defaults until the first explicit selection.
         return catalog.getFeatureSlots();
     }
 
-    /** @param patch feature assignment changes
-     * @return updated assignments */
+    /**
+     * Applies a JSON Patch document to the working feature assignments.
+     *
+     * @param patch feature assignment changes
+     * @return updated assignments
+     */
     @PatchMapping(consumes = PatchOperation.MEDIA_TYPE)
     public synchronized FeatureSlots patchFeatureSlots(@RequestBody final List<PatchOperation> patch) {
+        // Patch the editable IDs and scopes without exposing managed model relationships.
         return catalog.patchFeatureSlots(slots -> applyPatches(patch, slots, FeatureSlotsRequest.class));
     }
 }

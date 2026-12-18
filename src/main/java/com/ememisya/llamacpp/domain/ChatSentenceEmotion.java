@@ -45,39 +45,67 @@ public class ChatSentenceEmotion {
     public ChatSentenceEmotion() {
     }
 
-    /** @param source sentence scores to copy into a saved message */
+    /**
+     * Copies the sentence range and scores for a saved transcript.
+     *
+     * @param source sentence scores to copy into a saved message
+     */
     public ChatSentenceEmotion(final ChatSentenceEmotion source) {
         start = source.start;
         end = source.end;
         scores.putAll(source.scores);
     }
 
-    /** @return first offset of the sentence */
+    /**
+     * Locates the first character covered by this classification.
+     *
+     * @return first offset of the sentence
+     */
     public int getStart() {
         return start;
     }
 
-    /** @param start first offset of the sentence */
+    /**
+     * Marks the beginning of the classified text.
+     *
+     * @param start first offset of the sentence
+     */
     public void setStart(final int start) {
         this.start = start;
     }
 
-    /** @return exclusive end of the sentence */
+    /**
+     * Locates the first character beyond the classified range.
+     *
+     * @return exclusive end of the sentence
+     */
     public int getEnd() {
         return end;
     }
 
-    /** @param end exclusive end of the sentence */
+    /**
+     * Marks the end of the half-open sentence range.
+     *
+     * @param end exclusive end of the sentence
+     */
     public void setEnd(final int end) {
         this.end = end;
     }
 
-    /** @return classifier scores by emotion category */
+    /**
+     * Reads the classifier output for this sentence.
+     *
+     * @return classifier scores by emotion category
+     */
     public Map<String, Double> getScores() {
         return scores;
     }
 
-    /** @param scores replacement classifier scores */
+    /**
+     * Copies the new values into the existing persistence collection.
+     *
+     * @param scores replacement classifier scores
+     */
     public void setScores(final Map<String, Double> scores) {
         final Map<String, Double> replacement = scores == null ? Map.of() : new LinkedHashMap<>(scores);
         this.scores.clear();

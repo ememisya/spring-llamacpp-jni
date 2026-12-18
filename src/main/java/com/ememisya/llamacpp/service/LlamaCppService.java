@@ -100,7 +100,11 @@ public class LlamaCppService {
      */
     private record ModelLoad(Long id, String path, int gpuLayers) {
 
-        /** @param entry model registration and loading settings */
+        /**
+         * Captures the loading settings used to identify resident weights.
+         *
+         * @param entry model registration and loading settings
+         */
         private ModelLoad(final ModelEntry entry) {
             this(entry.getId(), entry.getPath(), entry.getGpuLayers());
         }
@@ -130,7 +134,24 @@ public class LlamaCppService {
     private record SpeechMemoryPlan(int budgetMiB, int contextSize, int maxTokens, int playSteps, int stride) {
     }
 
-    /** @param catalog registry of model entries */
+    /**
+     * Captures the model and capacity requirements of a speech request.
+     *
+     * @param entry requested registration
+     * @param target loading parameters
+     * @param group weights needed for this request
+     * @param limit context limit before GPU sizing
+     * @param memory optional sizing inputs
+     */
+    private record SpeechPlan(ModelEntry entry, ModelLoad target, Set<ModelLoad> group, int limit,
+            SpeechMemoryPlan memory) {
+    }
+
+    /**
+     * Connects native inference to the working catalog.
+     *
+     * @param catalog registry of model entries
+     */
     public LlamaCppService(final ModelCatalogService catalog) {
         this.catalog = catalog;
     }
@@ -142,7 +163,11 @@ public class LlamaCppService {
         llama.initBackend();
     }
 
-    /** @return selected model ID, or null if the catalog is empty */
+    /**
+     * Chooses the catalog default until a model has been selected.
+     *
+     * @return selected model ID, or null if the catalog is empty
+     */
     public Long getSelectedModelId() {
         final Long selected = selectedModelId;
         return selected == null ? catalog.defaultModelId() : selected;
@@ -159,7 +184,11 @@ public class LlamaCppService {
         selectedModelId = id;
     }
 
-    /** @param id selected model in the restored working catalog */
+    /**
+     * Drops stale weights before using the restored model selection.
+     *
+     * @param id selected model in the restored working catalog
+     */
     public synchronized void resetForRestore(final Long id) {
         awaitSpeechIdle();
         freeModelsOutside(Set.of());
@@ -182,8 +211,12 @@ public class LlamaCppService {
         freeModelsOutside(retained);
     }
 
-    /** @param requestedId requested model or null to use the default
-     * @return entry for the requested model */
+    /**
+     * Resolves the effective registration for a request.
+     *
+     * @param requestedId requested model or null to use the default
+     * @return entry for the requested model
+     */
     private ModelEntry resolveModel(final Long requestedId) {
         final Long id = requestedId == null ? getSelectedModelId() : requestedId;
         if (id == null) {
@@ -215,25 +248,57 @@ public class LlamaCppService {
         freeModelsOutside(group);
         final ModelLoad target = new ModelLoad(entry);
         if (group.size() == 1) {
-            final var previous = modelLoads.get(target);
-            if (previous == null || previous.isCompletedExceptionally()) {
-                final long pointer = withModelMemoryDiagnostics(entry, Stage.WEIGHTS, false,
-                        () -> llama.loadModel(target.path(), target.gpuLayers()));
-                modelLoads.put(target, CompletableFuture.completedFuture(pointer));
-            }
+            loadSingleModel(entry, target);
         } else {
-            for (final ModelLoad model : group) {
-                modelLoads.computeIfAbsent(model, pending -> CompletableFuture.supplyAsync(
-                        () -> llama.loadModel(pending.path(), pending.gpuLayers()), modelLoaders));
-            }
-            CompletableFuture.allOf(modelLoads.values().toArray(CompletableFuture<?>[]::new))
-                    .handle((result, error) -> null).join();
+            loadCompanions(group);
         }
+        return loadedPointer(entry, target, group.size() > 1);
+    }
+
+    /**
+     * Retries a failed companion load when the model is requested on its own.
+     *
+     * @param entry registered model
+     * @param target loading parameters
+     */
+    private void loadSingleModel(final ModelEntry entry, final ModelLoad target) {
+        final var previous = modelLoads.get(target);
+        if (previous == null || previous.isCompletedExceptionally()) {
+            final long pointer = withModelMemoryDiagnostics(entry, Stage.WEIGHTS, false,
+                    () -> llama.loadModel(target.path(), target.gpuLayers()));
+            modelLoads.put(target, CompletableFuture.completedFuture(pointer));
+        }
+    }
+
+    /**
+     * Waits for all concurrent loads so successful weights remain available after a failure.
+     *
+     * @param group models required for the speech stage
+     */
+    private void loadCompanions(final Set<ModelLoad> group) {
+        for (final ModelLoad model : group) {
+            modelLoads.computeIfAbsent(model, pending -> CompletableFuture.supplyAsync(
+                    () -> llama.loadModel(pending.path(), pending.gpuLayers()), modelLoaders));
+        }
+        // Each model reports its own failure when it becomes the requested target.
+        CompletableFuture.allOf(modelLoads.values().toArray(CompletableFuture<?>[]::new))
+                .handle((result, error) -> null).join();
+    }
+
+    /**
+     * Resolves the requested load with diagnostics for that model.
+     *
+     * @param entry registered model
+     * @param target loading parameters
+     * @param concurrent whether companion weights were loaded
+     * @return native model handle
+     */
+    private long loadedPointer(final ModelEntry entry, final ModelLoad target, final boolean concurrent) {
         try {
             return modelLoads.get(target).join();
         } catch (final CompletionException error) {
             if (error.getCause() instanceof NativeMemoryException cause) {
-                throw new ModelMemoryException(entry.getId(), entry.getLabel(), Stage.WEIGHTS, group.size() > 1, cause);
+                throw new ModelMemoryException(entry.getId(), entry.getLabel(), Stage.WEIGHTS, concurrent, cause);
             }
             if (error.getCause() instanceof RuntimeException cause) {
                 throw cause;
@@ -243,6 +308,8 @@ public class LlamaCppService {
     }
 
     /**
+     * Attaches the model identity and allocation phase to native memory failures.
+     *
      * @param entry model that owns the operation
      * @param stage allocation phase
      * @param concurrent whether companion weights are kept resident
@@ -259,10 +326,14 @@ public class LlamaCppService {
         }
     }
 
-    /** @param entry registered model performing inference
+    /**
+     * Builds the set of weights that must remain resident during this speech stage.
+     *
+     * @param entry registered model performing inference
      * @param target load settings for the requested model
      * @param companions optional registered speech models to preload
-     * @return model configurations for this stage */
+     * @return model configurations for this stage
+     */
     private Set<ModelLoad> speechGroup(final ModelEntry entry, final ModelLoad target, final SpeechModels companions) {
         if (companions == null || entry.getPurpose() == ModelPurpose.CHAT) {
             return Set.of(target);
@@ -342,32 +413,53 @@ public class LlamaCppService {
      */
     public synchronized String summarize(final SummaryRequest request) {
         awaitSpeechIdle();
-        final ModelEntry entry = catalog.requireModel(request.modelEntryId());
-        if (entry.getPurpose() != ModelPurpose.SUMMARY) {
-            throw new IllegalArgumentException("The selected model is not registered for summaries");
-        }
-        final ModelEntry chat = catalog.requireModel(request.chatModelId());
-        if (chat.getPurpose() != ModelPurpose.CHAT) {
-            throw new IllegalArgumentException("The model to restore is not registered for chat");
-        }
-
+        final ModelEntry entry = requirePurpose(request.modelEntryId(), ModelPurpose.SUMMARY,
+                "The selected model is not registered for summaries");
+        final ModelEntry chat = requirePurpose(request.chatModelId(), ModelPurpose.CHAT,
+                "The model to restore is not registered for chat");
         final String summary;
         try {
-            // A single-model stage evicts the chat and speech weights before loading.
+            // Evict the chat weights before loading the summary model.
             final long pointer = ensureModel(entry);
             summary = withModelMemoryDiagnostics(entry, Stage.CONTEXT, false,
                     () -> llama.generateChat(pointer, request.chatParams(), request.messages(), null));
         } catch (final RuntimeException | Error failure) {
-            try {
-                freeModelsOutside(Set.of());
-                ensureModel(chat);
-            } catch (final RuntimeException | Error restoreFailure) {
-                failure.addSuppressed(restoreFailure);
-            }
+            recoverChatModel(chat, failure);
             throw failure;
         }
         ensureModel(chat);
         return summary;
+    }
+
+    /**
+     * Checks a model's role before changing the resident weights.
+     *
+     * @param id registration ID
+     * @param purpose expected role
+     * @param message error detail for a mismatched role
+     * @return matching registration
+     */
+    private ModelEntry requirePurpose(final Long id, final ModelPurpose purpose, final String message) {
+        final ModelEntry entry = catalog.requireModel(id);
+        if (entry.getPurpose() != purpose) {
+            throw new IllegalArgumentException(message);
+        }
+        return entry;
+    }
+
+    /**
+     * Restores the original chat model while preserving the primary summary failure.
+     *
+     * @param chat registration selected before summarization
+     * @param failure error to report to the caller
+     */
+    private void recoverChatModel(final ModelEntry chat, final Throwable failure) {
+        try {
+            freeModelsOutside(Set.of());
+            ensureModel(chat);
+        } catch (final RuntimeException | Error restoreFailure) {
+            failure.addSuppressed(restoreFailure);
+        }
     }
 
     /**
@@ -431,6 +523,8 @@ public class LlamaCppService {
     }
 
     /**
+     * Signals admission after pinning the model and before starting synthesis.
+     *
      * @param request speech text, generation settings, and optional embeddings
      * @param admitted signals that this request acquired a speech context
      * @return base64-encoded audio
@@ -448,13 +542,26 @@ public class LlamaCppService {
     }
 
     /**
+     * Renders the validated clip plan and assembles one WAV in playback order.
+     *
      * @param request complete ordered speech plan for one reply
      * @param turnId browser turn ID
      * @param turns manages the clip workers and retains completed audio for retries
      * @return base64-encoded WAV
      */
     public String generateTtsStream(final TtsStreamRequest request, final UUID turnId, final ChatTurnService turns) {
-        final TtsParams params = request.ttsParams();
+        validateStream(request);
+        final List<String> clips = turns.runSpeechStreamClips(turnId, request.clips().size(),
+                request.ttsParams().concurrentContexts(), index -> renderStreamClip(request, index));
+        return SpeechWav.assemble(clips);
+    }
+
+    /**
+     * Checks all clip references before allocating a single speech context.
+     *
+     * @param request speech plan for the reply
+     */
+    private static void validateStream(final TtsStreamRequest request) {
         if (request.modelEntryId() == null || request.chatParams() == null
                 || request.clips() == null || request.clips().isEmpty()) {
             throw new IllegalArgumentException("A Parler model, generation settings and speech clips are required");
@@ -469,21 +576,32 @@ public class LlamaCppService {
                 throw new IllegalArgumentException("Speech clip references an unavailable T5 embedding");
             }
         }
-        final int contexts = params.concurrentContexts();
-        final int playSteps = params.playSteps() == null ? 10 : params.playSteps();
-        final int stride = params.stride() == null ? -1 : params.stride();
-        return SpeechWav.assemble(turns.runSpeechStreamClips(turnId, request.clips().size(), contexts, index -> {
-            final var clip = request.clips().get(index);
-            final var voice = clip.embeddingIndex() == null ? null : embeddings.get(clip.embeddingIndex());
-            final SpeechModel speech = acquireSpeechModel(request.modelEntryId(), request.speechModels(),
-                    request.chatParams(), params, playSteps, stride, true);
-            return renderSpeech(speech, contexts, () -> llama.generateParlerClip(speech.pointer(), request.chatParams(),
-                    List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice, playSteps, stride,
-                    params.repeatPenalty()));
-        }));
     }
 
     /**
+     * Synthesizes one validated clip with its optional T5 conditioning.
+     *
+     * @param request complete speech plan
+     * @param index clip position in the plan
+     * @return encoded PCM for this clip
+     */
+    private String renderStreamClip(final TtsStreamRequest request, final int index) {
+        final TtsParams params = request.ttsParams();
+        final int playSteps = params.playSteps() == null ? 10 : params.playSteps();
+        final int stride = params.stride() == null ? -1 : params.stride();
+        final var clip = request.clips().get(index);
+        final var voice = clip.embeddingIndex() == null ? null : request.embeddings().get(clip.embeddingIndex());
+        final SpeechModel speech = acquireSpeechModel(request.modelEntryId(), request.speechModels(),
+                request.chatParams(), params, playSteps, stride, true);
+        return renderSpeech(speech, params.concurrentContexts(),
+                () -> llama.generateParlerClip(speech.pointer(), request.chatParams(),
+                        List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice, playSteps, stride,
+                        params.repeatPenalty()));
+    }
+
+    /**
+     * Releases the speech context even if synthesis fails.
+     *
      * @param speech pinned model for this clip
      * @param requested concurrency requested for speech
      * @param render native generation operation
@@ -512,50 +630,94 @@ public class LlamaCppService {
         notifyAll();
     }
 
-    /** @param modelEntryId selected Parler model
+    /**
+     * Admits a compatible context while preserving priority for exclusive model changes.
+     *
+     * @param modelEntryId selected Parler model
      * @param companions models to keep resident with Parler
      * @param params context and sampler settings
      * @param tts speech generation and memory settings
      * @param playSteps decoder steps between codec chunks
      * @param stride codec overlap in samples
      * @param waitForContext whether to wait for a free context
-     * @return model pinned until this speech context finishes */
+     * @return model pinned until this speech context finishes
+     */
     private synchronized SpeechModel acquireSpeechModel(final Long modelEntryId, final SpeechModels companions,
             final ChatParams params, final TtsParams tts, final int playSteps, final int stride,
             final boolean waitForContext) {
         while (true) {
             requireOpenBackend();
-            final ModelEntry entry = resolveModel(modelEntryId);
-            final ModelLoad target = new ModelLoad(entry);
-            final Set<ModelLoad> group = speechGroup(entry, target, companions);
-            final int requested = entry.getPurpose() == ModelPurpose.TTS ? tts.concurrentContexts() : 1;
-            final int limit = maxSpeechContexts == 0 ? requested : Math.min(maxSpeechContexts, requested);
-            final Integer budget = tts.gpuMemoryBudgetMiB();
-            final SpeechMemoryPlan memoryPlan = budget == null ? null
-                    : new SpeechMemoryPlan(budget, params.getContextSize(), params.getMaxTokens(), playSteps, stride);
-            if (exclusiveWaiters == 0 && activeSpeechContexts == 0) {
-                final long pointer = ensureModels(entry, group);
-                speechContextLimit = budget != null && target.gpuLayers() != 0 && limit > 1
-                        ? llama.estimateParlerConcurrency(pointer, params, budget, limit, playSteps, stride)
-                        : limit;
-                speechContextPeak = new AtomicInteger(1);
-                activeSpeechModel = target;
-                activeSpeechMemoryPlan = memoryPlan;
-                activeSpeechContexts++;
-                return new SpeechModel(entry, pointer, group.size() > 1, speechContextPeak);
-            }
-            if (exclusiveWaiters == 0 && target.equals(activeSpeechModel) && modelLoads.keySet().equals(group)
-                    && Objects.equals(activeSpeechMemoryPlan, memoryPlan)
-                    && activeSpeechContexts < Math.min(limit, speechContextLimit)) {
-                activeSpeechContexts++;
-                speechContextPeak.accumulateAndGet(activeSpeechContexts, Math::max);
-                return new SpeechModel(entry, modelLoads.get(target).join(), group.size() > 1, speechContextPeak);
+            // A waiting request must recheck the catalog after each model change.
+            final SpeechPlan plan = speechPlan(modelEntryId, companions, params, tts, playSteps, stride);
+            if (exclusiveWaiters == 0 && (activeSpeechContexts == 0 || canShareSpeech(plan))) {
+                return pinSpeechModel(plan, params);
             }
             if (!waitForContext) {
                 throw new SpeechCapacityException();
             }
             awaitModelChange();
         }
+    }
+
+    /**
+     * Resolves the weights and context limits for one admission attempt.
+     *
+     * @param modelEntryId requested model ID
+     * @param companions additional speech models
+     * @param params generation profile
+     * @param tts concurrency and memory budget
+     * @param playSteps decoder steps per chunk
+     * @param stride codec overlap in samples
+     * @return requirements for the current catalog
+     */
+    private SpeechPlan speechPlan(final Long modelEntryId, final SpeechModels companions, final ChatParams params,
+            final TtsParams tts, final int playSteps, final int stride) {
+        final ModelEntry entry = resolveModel(modelEntryId);
+        final ModelLoad target = new ModelLoad(entry);
+        final Set<ModelLoad> group = speechGroup(entry, target, companions);
+        final int requested = entry.getPurpose() == ModelPurpose.TTS ? tts.concurrentContexts() : 1;
+        final int limit = maxSpeechContexts == 0 ? requested : Math.min(maxSpeechContexts, requested);
+        final Integer budget = tts.gpuMemoryBudgetMiB();
+        final SpeechMemoryPlan memory = budget == null ? null
+                : new SpeechMemoryPlan(budget, params.getContextSize(), params.getMaxTokens(), playSteps, stride);
+        return new SpeechPlan(entry, target, group, limit, memory);
+    }
+
+    /**
+     * Allows concurrent clips only when their weights and GPU sizing are compatible.
+     *
+     * @param plan requested speech configuration
+     * @return whether another context can share the active model
+     */
+    private boolean canShareSpeech(final SpeechPlan plan) {
+        return plan.target().equals(activeSpeechModel) && modelLoads.keySet().equals(plan.group())
+                && Objects.equals(activeSpeechMemoryPlan, plan.memory())
+                && activeSpeechContexts < Math.min(plan.limit(), speechContextLimit);
+    }
+
+    /**
+     * Pins one context under the inference monitor until rendering releases it.
+     *
+     * @param plan admitted speech configuration
+     * @param params generation profile used for GPU sizing
+     * @return model reference with the shared peak context count
+     */
+    private SpeechModel pinSpeechModel(final SpeechPlan plan, final ChatParams params) {
+        if (activeSpeechContexts == 0) {
+            final long pointer = ensureModels(plan.entry(), plan.group());
+            final SpeechMemoryPlan memory = plan.memory();
+            speechContextLimit = memory != null && plan.target().gpuLayers() != 0 && plan.limit() > 1
+                    ? llama.estimateParlerConcurrency(pointer, params, memory.budgetMiB(), plan.limit(),
+                            memory.playSteps(), memory.stride())
+                    : plan.limit();
+            speechContextPeak = new AtomicInteger();
+            activeSpeechModel = plan.target();
+            activeSpeechMemoryPlan = memory;
+        }
+        activeSpeechContexts++;
+        speechContextPeak.accumulateAndGet(activeSpeechContexts, Math::max);
+        return new SpeechModel(plan.entry(), modelLoads.get(plan.target()).join(), plan.group().size() > 1,
+                speechContextPeak);
     }
 
     /** Waits for exclusive access while holding this service's monitor. */
@@ -591,7 +753,11 @@ public class LlamaCppService {
         }
     }
 
-    /** @param maxSpeechContexts server-wide ceiling, or zero to let the model settings limit concurrency */
+    /**
+     * Configures the deployment ceiling for concurrent speech synthesis.
+     *
+     * @param maxSpeechContexts server-wide ceiling, or zero to let the model settings limit concurrency
+     */
     public void setMaxSpeechContexts(final int maxSpeechContexts) {
         if (maxSpeechContexts < 0) {
             throw new IllegalArgumentException("The server speech context limit must be nonnegative");
@@ -599,22 +765,38 @@ public class LlamaCppService {
         this.maxSpeechContexts = maxSpeechContexts;
     }
 
-    /** @return server-wide maximum active speech contexts, or zero for no deployment cap */
+    /**
+     * Exposes the limit advertised to speech clients.
+     *
+     * @return server-wide maximum active speech contexts, or zero for no deployment cap
+     */
     public int getMaxSpeechContexts() {
         return maxSpeechContexts;
     }
 
-    /** @param logLevel ggml log level */
+    /**
+     * Sets the native log level used during backend initialization.
+     *
+     * @param logLevel ggml log level
+     */
     public void setLogLevel(final String logLevel) {
         this.logLevel = logLevel;
     }
 
-    /** @return ggml log level */
+    /**
+     * Reads the configured native logging level.
+     *
+     * @return ggml log level
+     */
     public String getLogLevel() {
         return logLevel;
     }
 
-    /** @param retained models to keep while replacing the current stage or shutting down */
+    /**
+     * Unloads weights that are no longer needed by the current inference stage.
+     *
+     * @param retained models to keep while replacing the current stage or shutting down
+     */
     private void freeModelsOutside(final Set<ModelLoad> retained) {
         final var iterator = modelLoads.entrySet().iterator();
         while (iterator.hasNext()) {

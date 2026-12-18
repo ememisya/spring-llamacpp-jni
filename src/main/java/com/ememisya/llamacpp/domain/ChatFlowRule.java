@@ -53,51 +53,87 @@ public class ChatFlowRule {
     public ChatFlowRule() {
     }
 
-    /** @return stable rule ID */
+    /**
+     * Identifies a rule independently of its current priority.
+     *
+     * @return stable rule ID
+     */
     public Long getId() {
         return id;
     }
 
-    /** @return destination chat model ID */
+    /**
+     * Reads the destination ID retained when the model is deleted.
+     *
+     * @return destination chat model ID
+     */
     public Long getTargetModelId() {
         return targetModelId;
     }
 
-    /** @param targetModelId destination chat model ID */
+    /**
+     * Records the destination ID independently of the model relationship.
+     *
+     * @param targetModelId destination chat model ID
+     */
     public void setTargetModelId(final Long targetModelId) {
         this.targetModelId = targetModelId;
     }
 
-    /** @return previous-model predicates in evaluation order */
+    /**
+     * Lists the models that may have generated the previous reply.
+     *
+     * @return previous-model predicates in evaluation order
+     */
     public List<ChatFlowModelCondition> getPreviousModels() {
         return previousModels;
     }
 
-    /** @param previousModels replacement previous-model predicates */
+    /**
+     * Updates the accepted models while preserving the managed collection.
+     *
+     * @param previousModels replacement previous-model predicates
+     */
     public void setPreviousModels(final List<ChatFlowModelCondition> previousModels) {
         final List<ChatFlowModelCondition> replacement = new ArrayList<>(previousModels);
         this.previousModels.clear();
         this.previousModels.addAll(replacement);
     }
 
-    /** @return emotion predicates in evaluation order */
+    /**
+     * Reads the comparisons that decide whether this rule matches.
+     *
+     * @return emotion predicates in evaluation order
+     */
     public List<ChatFlowEmotionCondition> getEmotions() {
         return emotions;
     }
 
-    /** @param emotions replacement emotion predicates */
+    /**
+     * Replaces the expression in order without detaching its managed list.
+     *
+     * @param emotions replacement emotion predicates
+     */
     public void setEmotions(final List<ChatFlowEmotionCondition> emotions) {
         final List<ChatFlowEmotionCondition> replacement = new ArrayList<>(emotions);
         this.emotions.clear();
         this.emotions.addAll(replacement);
     }
 
-    /** @return destination registration, if available */
+    /**
+     * Resolves the destination in the rule's owning catalog.
+     *
+     * @return destination registration, if available
+     */
     public ModelEntry getTargetModel() {
         return targetModel;
     }
 
-    /** @param targetModel destination registration */
+    /**
+     * Links the rule to a working or snapshot-owned model.
+     *
+     * @param targetModel destination registration
+     */
     public void setTargetModel(final ModelEntry targetModel) {
         this.targetModel = targetModel;
     }

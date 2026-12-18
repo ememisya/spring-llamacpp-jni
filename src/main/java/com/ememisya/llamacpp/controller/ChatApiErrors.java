@@ -14,9 +14,11 @@ import org.springframework.web.server.ResponseStatusException;
 /** Provides consistent JSON errors for chat and model configuration requests. */
 @RestControllerAdvice(assignableTypes = {ChatController.class, ModelEntryController.class, ChatFlowController.class,
     ChatStateController.class, FeatureSlotsController.class})
-public class ChatApiErrors {
+public class ChatApiErrors extends AbstractApplicationController {
 
     /**
+     * Identifies the failed allocation so the client can offer appropriate recovery options.
+     *
      * @param exception allocation failure associated with a registered model
      * @return the affected model, allocation phase, and guidance
      */
@@ -29,6 +31,8 @@ public class ChatApiErrors {
     }
 
     /**
+     * Reports the encoder limits needed for a truncation decision.
+     *
      * @param exception prompt that needs a context decision
      * @return actual token count and available context sizes
      */
@@ -40,6 +44,8 @@ public class ChatApiErrors {
     }
 
     /**
+     * Tells the browser when to retry a clip that could not acquire a context.
+     *
      * @param exception temporary speech capacity failure
      * @return retry timing and a machine-readable reason
      */
@@ -57,10 +63,8 @@ public class ChatApiErrors {
      */
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, String>> handleStatus(final ResponseStatusException exception) {
-        final String reason = exception.getReason();
-        final String message = reason == null || reason.isBlank()
-                ? exception.getStatusCode().toString() : reason;
-        return ResponseEntity.status(exception.getStatusCode()).body(Map.of("message", message));
+        final String detail = message(exception.getReason(), exception.getStatusCode().toString());
+        return ResponseEntity.status(exception.getStatusCode()).body(Map.of("message", detail));
     }
 
     /**
@@ -72,7 +76,7 @@ public class ChatApiErrors {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> handleInvalidArgument(
             final IllegalArgumentException exception) {
-        return ResponseEntity.badRequest().body(Map.of("message", message(exception, "Invalid request")));
+        return ResponseEntity.badRequest().body(Map.of("message", message(exception.getMessage(), "Invalid request")));
     }
 
     /**
@@ -84,18 +88,6 @@ public class ChatApiErrors {
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, String>> handleNativeFailure(final IllegalStateException exception) {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("message", message(exception, "Native operation failed")));
-    }
-
-    /**
-     * Picks the exception detail or a stable fallback.
-     *
-     * @param exception request failure
-     * @param fallback default detail
-     * @return error message
-     */
-    private static String message(final RuntimeException exception, final String fallback) {
-        final String detail = exception.getMessage();
-        return detail == null || detail.isBlank() ? fallback : detail;
+                .body(Map.of("message", message(exception.getMessage(), "Native operation failed")));
     }
 }

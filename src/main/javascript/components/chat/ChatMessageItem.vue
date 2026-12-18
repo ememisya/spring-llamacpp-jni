@@ -46,8 +46,8 @@
     <template v-if="editing">
       <hr />
       <GoEmotionClassifier
-        v-if="message.role === 'assistant' && message.emotion"
-        :emotion="message.emotion"
+        v-if="message.role === 'assistant' && editingEmotion"
+        :emotion="editingEmotion"
       />
       <v-row>
         <v-col class="text-right mt-2">
@@ -82,6 +82,7 @@
     GoEmotionClassifier as EmotionScores,
   } from '@/types'
   import { useSwipeRight } from '@/composables/useSwipeRight'
+  import { replyEmotionScores } from '@/utils/chat-flow'
   import AudioTrackButton from './AudioTrackButton.vue'
   import ChatBubble from './ChatBubble.vue'
   import ChatSentenceEmotion from './ChatSentenceEmotion.vue'
@@ -114,6 +115,9 @@
   )
   const hasContent = computed(() => Boolean(props.message.content?.trim()))
   const editable = computed(() => props.message.id != null && !deleting.value)
+  const editingEmotion = computed(() =>
+    replyEmotionScores(props.message.sentenceEmotions, props.message.emotion),
+  )
   const textParts = computed(() => {
     const { role, content, sentenceEmotions } = props.message
     const parts: { start: number; text: string; scores?: EmotionScores }[] = []

@@ -39,26 +39,42 @@ public class TtsDescriptionRule {
     protected TtsDescriptionRule() {
     }
 
-    /** @param description speech description
-     * @param emotions ordered classifier conditions */
+    /**
+     * Associates voice conditioning text with an ordered emotion expression.
+     *
+     * @param description speech description
+     * @param emotions ordered classifier conditions
+     */
     public TtsDescriptionRule(final String description, final List<ChatFlowEmotionCondition> emotions) {
         this.description = description;
         this.emotions.addAll(emotions);
     }
 
-    /** @param source rule to copy into a different catalog or snapshot */
+    /**
+     * Copies the expression into a rule with an independent database identity.
+     *
+     * @param source rule to copy into a different catalog or snapshot
+     */
     public TtsDescriptionRule(final TtsDescriptionRule source) {
         this(source.getDescription(), source.getEmotions().stream().map(condition ->
                 new ChatFlowEmotionCondition(condition.getCategory(), condition.getOperator(),
                         condition.getThreshold(), condition.getJoin())).toList());
     }
 
-    /** @return speech description */
+    /**
+     * Reads the conditioning text sent to T5 when the rule matches.
+     *
+     * @return speech description
+     */
     public String getDescription() {
         return description;
     }
 
-    /** @return ordered emotion conditions */
+    /**
+     * Reads the comparisons used to select this voice description.
+     *
+     * @return ordered emotion conditions
+     */
     public List<ChatFlowEmotionCondition> getEmotions() {
         return emotions;
     }

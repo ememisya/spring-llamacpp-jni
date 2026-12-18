@@ -21,7 +21,11 @@ final class EmotionConditions {
     private EmotionConditions() {
     }
 
-    /** @param conditions submitted emotion conditions in expression order */
+    /**
+     * Checks the category, comparison, join and percentage of each condition.
+     *
+     * @param conditions submitted emotion conditions in expression order
+     */
     static void validate(final List<ChatFlowEmotionConditionSettings> conditions) {
         if (conditions == null || conditions.isEmpty()) {
             throw new IllegalArgumentException("Each rule needs at least one emotion condition");
@@ -36,16 +40,24 @@ final class EmotionConditions {
         }
     }
 
-    /** @param conditions validated comparisons
-     * @return ordered comparisons for a persistence collection */
+    /**
+     * Stores comparison operators and joins by their enum names.
+     *
+     * @param conditions validated comparisons
+     * @return ordered comparisons for a persistence collection
+     */
     static List<ChatFlowEmotionCondition> toEntities(
             final List<ChatFlowEmotionConditionSettings> conditions) {
         return conditions.stream().map(condition -> new ChatFlowEmotionCondition(condition.category(),
                 condition.operator().name(), condition.threshold(), condition.join().name())).toList();
     }
 
-    /** @param conditions persisted comparisons
-     * @return ordered comparisons for HTTP */
+    /**
+     * Rebuilds the editor's typed comparisons from persisted values.
+     *
+     * @param conditions persisted comparisons
+     * @return ordered comparisons for HTTP
+     */
     static List<ChatFlowEmotionConditionSettings> describe(final List<ChatFlowEmotionCondition> conditions) {
         return conditions.stream().map(condition -> new ChatFlowEmotionConditionSettings(
                 condition.getCategory(), ChatFlowComparison.valueOf(condition.getOperator()),

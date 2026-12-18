@@ -11,20 +11,29 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /** Reports the backend process's current RAM usage. */
 @RestController
-public class MemoryUsageController {
+public class MemoryUsageController extends AbstractApplicationController {
 
     /** Memory readings for connected browsers. */
     private final MemoryUsageService memory;
 
-    /** @param memory resident memory event publisher */
+    /**
+     * Connects the event endpoint to the process memory publisher.
+     *
+     * @param memory resident memory event publisher
+     */
     public MemoryUsageController(final MemoryUsageService memory) {
         this.memory = memory;
     }
 
-    /** @return live readings of resident process memory */
+    /**
+     * Opens an event stream for the browser's memory monitor.
+     *
+     * @return live readings of resident process memory
+     */
     @CrossOrigin
     @GetMapping(path = "/v1/memory-usage/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> getMemoryUsage() {
+        // Disable proxy buffering so each sample reaches the browser immediately.
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
                 .body(memory.subscribe());
     }

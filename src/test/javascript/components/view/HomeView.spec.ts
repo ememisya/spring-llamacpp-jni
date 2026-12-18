@@ -8,6 +8,7 @@ import SideDrawer from '@/components/layout/SideDrawer.vue'
 import ChatBottom from '@/components/chat/ChatBottom.vue'
 import ChatInput from '@/components/chat/ChatInput.vue'
 import ChatMessages from '@/components/chat/ChatMessages.vue'
+import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
 import ChatStateSelect from '@/components/chat/ChatStateSelect.vue'
 import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
 import ChatFlowDialog from '@/components/chat/settings/ChatFlowDialog.vue'
@@ -1411,7 +1412,7 @@ describe('HomeView.vue', () => {
     }
   })
 
-  it('scores sentences with GoEmotion alone when Parler is turned off', async () => {
+  it('shows the sentence average when editing a reply without Chat Flow or speech', async () => {
     const reply = 'First sentence. Second sentence.'
     mockAxios.onGet('/model-entries').reply(200, [chatModel, bertModel])
     mockAxios.onGet('/feature-slots').reply(200, {
@@ -1428,7 +1429,9 @@ describe('HomeView.vue', () => {
     )
     mockAxios
       .onPost(inferenceRoute('/chat/classifier'))
-      .reply(200, JSON.stringify({ joy: 60 }))
+      .replyOnce(200, JSON.stringify({ joy: 60 }))
+      .onPost(inferenceRoute('/chat/classifier'))
+      .replyOnce(200, JSON.stringify({ joy: 20 }))
     const wrapper = mountHomeView()
     await flushPromises()
     await wrapper
@@ -1441,7 +1444,15 @@ describe('HomeView.vue', () => {
         .mocked(chatApi.encodeChatInput)
         .mock.calls.map(([request]) => request.messages[0].content),
     ).toEqual(['First sentence.', 'Second sentence.'])
-    expect(chat.messages.at(-1)?.sentenceEmotions).toHaveLength(2)
+    const assistant = chat.messages.at(-1)
+    expect(assistant?.sentenceEmotions).toHaveLength(2)
+    expect(assistant?.emotion).toEqual({ joy: 40 })
+    const transcript = wrapper.getComponent(ChatMessages)
+    await transcript.vm.$emit('edit-message', assistant!.id!)
+    expect(transcript.findAllComponents(GoEmotionClassifier)).toHaveLength(1)
+    expect(
+      transcript.getComponent(GoEmotionClassifier).props('emotion'),
+    ).toEqual({ joy: 40 })
     expect(chatApi.synthesizeSpeechClip).not.toHaveBeenCalled()
   })
 
@@ -1608,13 +1619,80 @@ describe('HomeView.vue', () => {
     })
   })
 
+  // Routing on an exact value distinguishes a sentence average from any one classification.
+  function routeOnAnger(targetModelId: number, threshold: number) {
+    mockAxios.onGet('/chat-flow').reply(200, {
+      rules: [
+        {
+          id: 1,
+          previousModels: [],
+          emotions: [
+            { category: 'anger', operator: 'EQ', threshold, join: 'AND' },
+          ],
+          targetModelId,
+        },
+      ],
+    })
+    mockAxios
+      .onGet(`/model-entries/${targetModelId}/chat-params`)
+      .reply(200, settings)
+    mockAxios.onPost(`/model-entries/${targetModelId}/load`).reply(204)
+  }
+
+  it.each([true, false])(
+    'uses only scored sentences with the fallback Chat Flow encoder (scores available: %s)',
+    async (hasScores) => {
+      const second = { ...chatModel, id: 30 }
+      const sentences = [
+        'First sentence.',
+        'Skipped sentence.',
+        'Last sentence.',
+      ]
+      mockAxios
+        .onGet('/model-entries')
+        .reply(200, [chatModel, second, bertModel])
+      mockAxios
+        .onGet('/feature-slots')
+        .reply(200, { ...disabledSpeech, encoderScope: 'PER_SENTENCE' })
+      routeOnAnger(second.id, 16)
+      mockAxios
+        .onPost(inferenceRoute('/chat/completions'))
+        .reply(200, sentences.join(' '))
+      vi.mocked(chatApi.encodeChatInput).mockResolvedValue({
+        embeddings: [[1]],
+        n_tokens: 1,
+        n_embd: 1,
+      })
+      vi.mocked(chatApi.classifyEmotion)
+        .mockResolvedValueOnce(hasScores ? { anger: 12 } : {})
+        .mockRejectedValueOnce(new Error('Could not score this sentence'))
+        .mockResolvedValueOnce(hasScores ? { anger: 20 } : {})
+
+      const wrapper = mountHomeView()
+      await flushPromises()
+      await wrapper
+        .getComponent(ChatInput)
+        .vm.$emit('send-message', 'Route this reply')
+      await vi.waitFor(() => expect(chat.requestPending).toBe(false))
+
+      const calls = vi.mocked(chatApi.encodeChatInput).mock.calls
+      expect(calls.map(([request]) => request.messages[0].content)).toEqual(
+        sentences,
+      )
+      const assistant = chat.messages.at(-1)
+      expect(assistant?.emotion).toEqual(hasScores ? { anger: 16 } : undefined)
+      expect(assistant?.sentenceEmotions?.length ?? 0).toBe(hasScores ? 2 : 0)
+      expect(catalog.selectedModelId).toBe(hasScores ? second.id : chatModel.id)
+    },
+  )
+
   it.each([
     { encoderScope: 'PER_SENTENCE', ttsScope: 'PER_SENTENCE' },
     { encoderScope: 'PER_SENTENCE', ttsScope: 'PER_RESPONSE' },
     { encoderScope: 'PER_RESPONSE', ttsScope: 'PER_SENTENCE' },
     { encoderScope: 'PER_RESPONSE', ttsScope: 'PER_RESPONSE' },
   ] as const)(
-    'applies GoEmotion scope $encoderScope and TTS scope $ttsScope while routing on the full reply',
+    'routes on the editor scores for GoEmotion $encoderScope and speech $ttsScope',
     async ({ encoderScope, ttsScope }) => {
       const sentenceEmotion = encoderScope === 'PER_SENTENCE'
       const sentenceSpeech = ttsScope === 'PER_SENTENCE'
@@ -1639,20 +1717,7 @@ describe('HomeView.vue', () => {
         ttsScope,
         loadOrder: sentenceSpeech ? 'ENCODERS_FIRST' : 'CONCURRENT',
       })
-      mockAxios.onGet('/chat-flow').reply(200, {
-        rules: [
-          {
-            id: 1,
-            previousModels: [],
-            emotions: [
-              { category: 'anger', operator: 'GT', threshold: 90, join: 'AND' },
-            ],
-            targetModelId: secondChat.id,
-          },
-        ],
-      })
-      mockAxios.onGet('/model-entries/30/chat-params').reply(200, settings)
-      mockAxios.onPost('/model-entries/30/load').reply(204)
+      routeOnAnger(secondChat.id, sentenceEmotion ? 16 : 99)
       mockAxios
         .onGet(`/model-entries/${ttsModel.id}/tts-description-rules`)
         .reply(200, {
@@ -1738,14 +1803,13 @@ describe('HomeView.vue', () => {
 
       const classifiers = vi.mocked(chatApi.classifyEmotion).mock.calls
       expect(classifiers.map(([, step]) => step?.index)).toEqual(
-        sentenceEmotion ? [0, 2, 4, 6] : [0],
+        sentenceEmotion ? [0, 2, 4] : [0],
       )
       const encoderCalls = vi.mocked(chatApi.encodeChatInput).mock.calls
       expect(
         encoderCalls.map(([request]) => request.messages[0].content),
       ).toEqual([
-        reply,
-        ...(sentenceEmotion ? new Set(sentences) : []),
+        ...(sentenceEmotion ? new Set(sentences) : [reply]),
         ...(sentenceEmotion && sentenceSpeech
           ? ['An excited voice.', 'A serious voice.']
           : [sentenceEmotion ? 'A balanced voice.' : 'A serious voice.']),
@@ -1778,7 +1842,9 @@ describe('HomeView.vue', () => {
       )
       expect(catalog.selectedModelId).toBe(secondChat.id)
       const assistant = chat.messages.at(-1)
-      expect(assistant?.emotion).toEqual({ anger: 99 })
+      expect(assistant?.emotion).toEqual(
+        sentenceEmotion ? { joy: 38.5, anger: 16 } : { anger: 99 },
+      )
       expect(
         assistant?.sentenceEmotions?.map(({ start, end, scores }) => [
           reply.slice(start, end),
@@ -2025,6 +2091,8 @@ describe('HomeView.vue', () => {
             ttsStatus === null ? '/chat/classifier' : '/chat/tts',
           ),
         )
+        // A successful background switch stays silent and leaves speech warnings visible.
+        expect(snackbarState.show).toBe(ttsStatus === 400)
         if (ttsStatus === 400)
           expect(snackbarState.message).toContain('Speech generation failed')
         expect(catalog.selectedModelId).toBe(secondChat.id)

@@ -35,12 +35,20 @@ public class ChatFlow {
     public ChatFlow() {
     }
 
-    /** @return managed rules in the order in which they are evaluated */
+    /**
+     * Exposes the live rule list used for first-match routing.
+     *
+     * @return managed rules in the order in which they are evaluated
+     */
     public List<ChatFlowRule> getRules() {
         return rules;
     }
 
-    /** @param rules replacement rules in priority order */
+    /**
+     * Replaces rule priorities in place so JPA can track deletions.
+     *
+     * @param rules replacement rules in priority order
+     */
     public void setRules(final List<ChatFlowRule> rules) {
         final List<ChatFlowRule> replacement = new ArrayList<>(rules);
         this.rules.clear();

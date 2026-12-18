@@ -16,6 +16,8 @@ public class EncoderContextLimitException extends RuntimeException {
     private final int modelContextSize;
 
     /**
+     * Records the input length and both context limits for the retry decision.
+     *
      * @param promptTokens tokenized input length
      * @param contextSize effective context size
      * @param modelContextSize trained context size, if known
@@ -27,17 +29,29 @@ public class EncoderContextLimitException extends RuntimeException {
         this.modelContextSize = modelContextSize;
     }
 
-    /** @return tokenized input length */
+    /**
+     * Counts the encoder input including model-specific tokens.
+     *
+     * @return tokenized input length
+     */
     public int getPromptTokens() {
         return promptTokens;
     }
 
-    /** @return effective context size */
+    /**
+     * Reads the context budget for this inference attempt.
+     *
+     * @return effective context size
+     */
     public int getContextSize() {
         return contextSize;
     }
 
-    /** @return trained context size, or zero */
+    /**
+     * Reads the encoder's trained limit when available.
+     *
+     * @return trained context size, or zero
+     */
     public int getModelContextSize() {
         return modelContextSize;
     }
