@@ -153,4 +153,26 @@ class AbstractPatchControllerTest {
      * @param description editable description */
     private record Rule(Long id, @Patchable String description) {
     }
+
+    /** Collection values cannot be coerced into scalar settings. */
+    @Test
+    void rejectsArrayForScalarSetting() {
+        assertThrows(IllegalArgumentException.class, () -> apply("""
+                [{"op":"replace","path":"/count","value":[1]}]
+                """));
+    }
+
+    /** The path to an element cannot bypass a read-only collection. */
+    @Test
+    void protectsElementsOfReadOnlyLists() {
+        final var profile = new ReadOnly(List.of("original"));
+        assertThrows(IllegalArgumentException.class, () -> controller.applyPatches(read("""
+                [{"op":"replace","path":"/names/0","value":"changed"}]
+                """), profile, ReadOnly.class));
+        assertEquals(List.of("original"), profile.names());
+    }
+
+    /** @param names names visible to the client without edit permissions */
+    private record ReadOnly(List<String> names) {
+    }
 }

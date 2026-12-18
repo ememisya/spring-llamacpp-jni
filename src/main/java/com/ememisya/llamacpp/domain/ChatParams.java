@@ -221,7 +221,11 @@ public class ChatParams {
         applySettings(source);
     }
 
-    /** @param source updated settings to copy while retaining this profile's identity */
+    /**
+     * Applies a profile without changing its database identity or model association.
+     *
+     * @param source updated settings
+     */
     public void applySettings(final ChatParams source) {
         scratchPad = source.getScratchPad();
         systemMessage = source.getSystemMessage();
@@ -231,6 +235,15 @@ public class ChatParams {
         maxTokens = source.getMaxTokens();
         softLimit = source.getSoftLimit();
         softLimitPenalty = source.getSoftLimitPenalty();
+        copySamplingSettings(source);
+    }
+
+    /**
+     * Copies sampler settings without sharing a mutable phrase list.
+     *
+     * @param source profile supplying the sampling policy
+     */
+    private void copySamplingSettings(final ChatParams source) {
         temperature = source.getTemperature();
         minP = source.getMinP();
         topK = source.getTopK();
@@ -277,13 +290,21 @@ public class ChatParams {
         this.modelEntry = modelEntry;
     }
 
-    /** @return the model's system prompt, if supplied */
+    /**
+     * Reads the model-specific prompt used to start a conversation.
+     *
+     * @return the model's system prompt, if supplied
+     */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public @Nullable String getSystemMessage() {
         return systemMessage;
     }
 
-    /** @param systemMessage system prompt for this model */
+    /**
+     * Stores the system prompt independently of the transcript.
+     *
+     * @param systemMessage system prompt for this model
+     */
     public void setSystemMessage(final String systemMessage) {
         this.systemMessage = systemMessage;
     }

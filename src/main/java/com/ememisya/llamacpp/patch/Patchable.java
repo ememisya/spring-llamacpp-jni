@@ -14,9 +14,17 @@ import java.lang.annotation.Target;
 @Target({ElementType.FIELD, ElementType.METHOD, ElementType.RECORD_COMPONENT})
 public @interface Patchable {
 
-    /** @return operations on the property itself */
+    /**
+     * Declares which changes can target the annotated property directly.
+     *
+     * @return operations on the property itself
+     */
     PatchOperationType[] ops() default PatchOperationType.REPLACE;
 
-    /** @return operations on individual elements of an array property */
+    /**
+     * Controls permissions below a collection independently of the collection itself.
+     *
+     * @return operations on individual elements of an array property
+     */
     PatchOperationType[] elements() default {};
 }

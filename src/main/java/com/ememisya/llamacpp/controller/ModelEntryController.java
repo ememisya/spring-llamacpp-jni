@@ -24,7 +24,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 /** REST endpoints for registering, configuring and selecting local models. */
 @RestController
@@ -34,9 +33,6 @@ public class ModelEntryController extends AbstractPatchController {
 
     /** Model catalog. */
     private final ModelCatalogService catalog;
-
-    /** Optional native backend. */
-    private final Optional<LlamaCppService> llama;
 
     /**
      * Creates the model configuration controller.
@@ -48,14 +44,18 @@ public class ModelEntryController extends AbstractPatchController {
      */
     public ModelEntryController(final ModelCatalogService catalog, final Optional<LlamaCppService> llama,
             final ObjectMapper json, final Validator validator) {
-        super(json, validator);
+        super(json, validator, llama);
         this.catalog = catalog;
-        this.llama = llama;
     }
 
-    /** @return all registered models */
+    /**
+     * Lists registrations available to the working chat.
+     *
+     * @return all registered models
+     */
     @GetMapping
     public List<ModelEntry> getModelEntries() {
+        // Snapshot copies are private to their saved conversations.
         return catalog.list();
     }
 
@@ -68,14 +68,20 @@ public class ModelEntryController extends AbstractPatchController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ModelEntry postModelEntry(@RequestBody final ModelEntryRequest request) {
+        // A new registration has no existing catalog ID.
         return catalog.save(null, request);
     }
 
-    /** @param id registered model ID
+    /**
+     * Updates the writable loading settings of a registered model.
+     *
+     * @param id registered model ID
      * @param patch model loading settings patch
-     * @return saved model entry */
+     * @return saved model entry
+     */
     @PatchMapping(value = "/{id}", consumes = PatchOperation.MEDIA_TYPE)
     public ModelEntry patchModelEntry(@PathVariable final Long id, @RequestBody final List<PatchOperation> patch) {
+        // Apply the patch while the registration is locked for update.
         return catalog.patchEntry(id, model -> applyPatches(patch, model, ModelEntry.class));
     }
 
@@ -87,12 +93,18 @@ public class ModelEntryController extends AbstractPatchController {
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteModelEntry(@PathVariable final Long id) {
+        // A loaded registration also owns native weights that must be released.
         llama.ifPresentOrElse(backend -> backend.deleteModel(id), () -> catalog.delete(id));
     }
 
-    /** @return model ID to select when opening the chat UI */
+    /**
+     * Resolves the initial model selection for the chat picker.
+     *
+     * @return model ID to select when opening the chat UI
+     */
     @GetMapping("/selection")
     public ModelSelection getSelection() {
+        // The picker remains usable when native inference is disabled.
         return new ModelSelection(llama.map(LlamaCppService::getSelectedModelId)
                 .orElseGet(catalog::defaultModelId));
     }
@@ -105,8 +117,8 @@ public class ModelEntryController extends AbstractPatchController {
     @PostMapping("/{id}/load")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void postLoad(@PathVariable final Long id) {
-        llama.orElseThrow(() -> new ResponseStatusException(
-                HttpStatus.SERVICE_UNAVAILABLE, "Inference is disabled")).selectModel(id);
+        // Selection succeeds only after the backend has loaded the model.
+        requireBackend().selectModel(id);
     }
 
     /**
@@ -117,30 +129,46 @@ public class ModelEntryController extends AbstractPatchController {
      */
     @GetMapping("/{id}/chat-params")
     public ChatParams getChatParams(@PathVariable final Long id) {
+        // The catalog supplies role-specific defaults before the first edit.
         return catalog.getDefaults(id);
     }
 
-    /** @param id registered model ID
+    /**
+     * Edits the generation profile associated with a model.
+     *
+     * @param id registered model ID
      * @param patch generation defaults changes
-     * @return saved defaults */
+     * @return saved defaults
+     */
     @PatchMapping(value = "/{id}/chat-params", consumes = PatchOperation.MEDIA_TYPE)
     public ChatParams patchChatParams(@PathVariable final Long id, @RequestBody final List<PatchOperation> patch) {
+        // Keep the profile identity and model association outside the editable fields.
         return catalog.patchDefaults(id, profile -> applyPatches(patch, profile, ChatParams.class));
     }
 
-    /** @param id Parler model ID
-     * @return speech-description rules in priority order */
+    /**
+     * Reads the ordered voice selection rules for a Parler registration.
+     *
+     * @param id Parler model ID
+     * @return speech-description rules in priority order
+     */
     @GetMapping("/{id}/tts-description-rules")
     public OrderedRules<TtsDescriptionRuleSettings> getTtsDescriptionRules(@PathVariable final Long id) {
+        // The first matching rule supplies the voice description.
         return new OrderedRules<>(catalog.getTtsDescriptionRules(id));
     }
 
-    /** @param id registered Parler model ID
+    /**
+     * Applies ordered changes to the model's voice selection rules.
+     *
+     * @param id registered Parler model ID
      * @param patch speech rule changes
-     * @return saved rules in priority order */
+     * @return saved rules in priority order
+     */
     @PatchMapping(value = "/{id}/tts-description-rules", consumes = PatchOperation.MEDIA_TYPE)
     public OrderedRules<TtsDescriptionRuleSettings> patchTtsDescriptionRules(@PathVariable final Long id,
             @RequestBody final List<PatchOperation> patch) {
+        // Array moves change rule priority within this model only.
         return new OrderedRules<>(catalog.patchTtsDescriptionRules(id,
                 rules -> applyRulePatches(patch, rules, TtsDescriptionRuleSettings.class)));
     }

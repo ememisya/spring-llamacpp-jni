@@ -1,6 +1,5 @@
 package com.ememisya.llamacpp.service;
 
-import com.ememisya.llamacpp.config.ChatTurnProperties;
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
 import jakarta.annotation.PreDestroy;
@@ -9,39 +8,34 @@ import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Keeps a browser turn's native work alive across HTTP disconnects. Results live only in memory. */
-@Service
-@EnableConfigurationProperties(ChatTurnProperties.class)
+/**
+ * Retains inference results for one HTTP session across disconnects.
+ * The session monitor guards admission, expiry and cancellation together.
+ * Preview readers take concurrent snapshots without blocking submissions.
+ */
 public class ChatTurnService {
 
     /** The single text generation step in each turn. */
@@ -56,26 +50,23 @@ public class ChatTurnService {
     /** No speech concurrency decision applies to this step. */
     private static final int NO_SPEECH_RETRY = 0;
 
-    /** Identifies the application instance that owns this in-memory turn cache. */
-    private final UUID serverId = UUID.randomUUID();
+    /** Executors and turn capacity shared by all sessions. */
+    private final ChatTurnWorkers workers;
 
-    /** Configured limits and timing for resumable chat turns. */
-    private final ChatTurnProperties properties;
-
-    /** Wall clock for the last access and expiry timestamps. */
+    /** Time source for client activity. */
     private final Clock clock;
 
-    /** Serializes text and encoder steps and expires orphaned results. */
-    private final ScheduledExecutorService worker;
+    /** Idle lifetime of completed turns and cancellation markers. */
+    private final Duration retention;
 
-    /** Runs independent speech clips while preserving their turn and step IDs. */
-    private final ExecutorService speechWorkers;
-
-    /** Turn cache guarded by this service's monitor. */
-    private final Map<UUID, Turn> turns = new HashMap<>();
+    /** Active turns in this session, including completed results awaiting acknowledgement. */
+    private final Map<UUID, Turn> turns = new ConcurrentHashMap<>();
 
     /** Recently canceled turns, including requests still in transit. */
-    private final Map<UUID, Instant> canceled = new HashMap<>();
+    private final Map<UUID, Instant> canceled = new ConcurrentHashMap<>();
+
+    /** Prevents late stream workers from recreating state after session destruction. */
+    private boolean closed;
 
     /**
      * Keys a step within a turn.
@@ -98,7 +89,7 @@ public class ChatTurnService {
     /** An active turn and the response of each step it has started. */
     private static final class Turn {
         /** Results of the submitted steps, including those still running. */
-        private final Map<Step, Work> steps = new HashMap<>();
+        private final Map<Step, Work> steps = new ConcurrentHashMap<>();
 
         /** Native token pieces, which can split a UTF-8 character across tokens. */
         private final ByteArrayOutputStream preview = new ByteArrayOutputStream();
@@ -108,39 +99,34 @@ public class ChatTurnService {
     }
 
     /**
-     * Starts periodic cleanup for turns abandoned by the browser.
+     * Creates an empty turn cache for a new browser session.
      *
-     * @param properties configured limits, durations, and worker count
+     * @param workers shared executors and capacity
+     * @param clock time source for idle expiry
+     * @param retention lifetime of idle results
      */
-    @Autowired
-    public ChatTurnService(final ChatTurnProperties properties) {
-        this(properties, Clock.systemUTC());
-    }
-
-    /**
-     * @param properties configured limits, durations, and worker count
-     * @param clock time used to calculate turn expiry
-     */
-    ChatTurnService(final ChatTurnProperties properties, final Clock clock) {
-        this.properties = properties;
+    ChatTurnService(final ChatTurnWorkers workers, final Clock clock, final Duration retention) {
+        this.workers = workers;
         this.clock = clock;
-        final long cleanupInterval = properties.cleanupInterval().toNanos();
-        worker = Executors.newSingleThreadScheduledExecutor();
-        speechWorkers = new ThreadPoolExecutor(properties.speechWorkerCount(), Integer.MAX_VALUE,
-                60, TimeUnit.SECONDS, new SynchronousQueue<>());
-        worker.scheduleAtFixedRate(this::expire, cleanupInterval, cleanupInterval, TimeUnit.NANOSECONDS);
-    }
-
-    /** @return ID advertised to browsers when they fetch connection settings */
-    public UUID getServerId() {
-        return serverId;
+        this.retention = retention;
     }
 
     /**
+     * Identifies the application instance serving this browser session.
+     *
+     * @return ID advertised to browsers when they fetch connection settings
+     */
+    public UUID getServerId() {
+        return workers.serverId;
+    }
+
+    /**
+     * Rejects requests carrying an identity from a previous application instance.
+     *
      * @param expected instance ID supplied by the browser
      */
     public void requireServer(final UUID expected) {
-        if (!serverId.equals(expected)) {
+        if (!workers.serverId.equals(expected)) {
             throw new ResponseStatusException(HttpStatus.GONE, "The backend restarted during this chat turn");
         }
     }
@@ -155,7 +141,7 @@ public class ChatTurnService {
      * @return step output
      */
     public String run(final UUID id, final String operation, final int index, final Supplier<String> inference) {
-        return run(id, operation, index, inference, worker, NO_SPEECH_RETRY);
+        return run(id, operation, index, inference, workers.inference, NO_SPEECH_RETRY);
     }
 
     /**
@@ -169,10 +155,12 @@ public class ChatTurnService {
      */
     public String runSpeech(final UUID id, final int index, final int concurrentContexts,
             final Supplier<String> inference) {
-        return run(id, SPEECH_CLIP, index, inference, speechWorkers, concurrentContexts);
+        return run(id, SPEECH_CLIP, index, inference, workers.speech, concurrentContexts);
     }
 
     /**
+     * Waits for admission while allowing the clip to finish in the background.
+     *
      * @param id browser turn ID
      * @param index position of the clip
      * @param concurrentContexts requested speech concurrency
@@ -180,26 +168,31 @@ public class ChatTurnService {
      */
     public void admitSpeech(final UUID id, final int index, final int concurrentContexts,
             final Function<Runnable, String> inference) {
-        await(getOrStart(id, new Step(SPEECH_CLIP, index), (turn, admitted) -> inference.apply(admitted),
-                speechWorkers, concurrentContexts).admitted());
+        await(attach(id, new Step(SPEECH_CLIP, index), (turn, admitted) -> inference.apply(admitted),
+                workers.speech, concurrentContexts).admitted());
     }
 
     /**
+     * Joins a submitted clip without starting another inference.
+     *
      * @param id browser turn ID
      * @param index position of the admitted clip
      * @return base64 PCM for the clip
      */
     public String speechResult(final UUID id, final int index) {
+        // Never hold the session monitor while a clip is still rendering.
         return await(findSpeechResult(id, index));
     }
 
-    /** @param id browser turn ID
+    /**
+     * Looks up the shared future while holding the session monitor.
+     *
+     * @param id browser turn ID
      * @param index position of the admitted clip
-     * @return shared result of the admitted clip */
+     * @return shared result of the admitted clip
+     */
     private synchronized CompletableFuture<String> findSpeechResult(final UUID id, final int index) {
-        if (canceled.containsKey(id)) {
-            throw canceledTurn();
-        }
+        requireActiveSession(id);
         final Turn turn = turns.get(id);
         final Work work = turn == null ? null : turn.steps.get(new Step(SPEECH_CLIP, index));
         if (work == null) {
@@ -210,16 +203,22 @@ public class ChatTurnService {
     }
 
     /**
+     * Shares one stream assembly across reconnects and lower-concurrency retries.
+     *
      * @param id browser turn ID
      * @param concurrentContexts concurrency selected for the stream
      * @param inference synthesis and assembly of the whole reply
      * @return base64 WAV
      */
-    public String runSpeechStream(final UUID id, final int concurrentContexts, final Supplier<String> inference) {
-        return run(id, "speech-stream", 0, inference, speechWorkers, concurrentContexts);
+    public String runSpeechStream(final UUID id, final int concurrentContexts,
+            final Function<ChatTurnService, String> inference) {
+        // Pass this concrete session to nested workers. Spring's scoped proxy needs a request thread.
+        return run(id, "speech-stream", 0, () -> inference.apply(this), workers.speech, concurrentContexts);
     }
 
     /**
+     * Runs independent clip workers up to the requested concurrency.
+     *
      * @param id browser turn ID
      * @param clipCount number of ordered clips
      * @param concurrency parallel clip limit
@@ -231,32 +230,48 @@ public class ChatTurnService {
         final String[] audio = new String[clipCount];
         final AtomicInteger next = new AtomicInteger();
         final var failures = new ConcurrentLinkedQueue<RuntimeException>();
-        final CompletableFuture<?>[] workers = new CompletableFuture<?>[Math.min(clipCount, concurrency)];
-        for (int i = 0; i < workers.length; i++) {
-            workers[i] = CompletableFuture.runAsync(() -> {
-                try {
-                    while (failures.isEmpty() && !Thread.currentThread().isInterrupted()) {
-                        final int clip = next.getAndIncrement();
-                        if (clip >= clipCount) {
-                            return;
-                        }
-                        audio[clip] = run(id, STREAM_CLIP, clip, () -> render.apply(clip),
-                                speechWorkers, concurrency);
-                    }
-                } catch (final RuntimeException error) {
-                    failures.add(error);
-                }
-            }, speechWorkers);
-        }
+        final CompletableFuture<?>[] tasks = new CompletableFuture<?>[Math.min(clipCount, concurrency)];
+        final IntFunction<String> clip = index -> run(id, STREAM_CLIP, index,
+                () -> render.apply(index), workers.speech, concurrency);
+        Arrays.setAll(tasks, i -> CompletableFuture.runAsync(
+                () -> renderClips(audio, next, clip, failures), workers.speech));
+
         // Drain active contexts before the browser can retry at lower concurrency.
-        await(CompletableFuture.allOf(workers));
+        await(CompletableFuture.allOf(tasks));
         failures.stream().min(Comparator.comparingInt(ChatTurnService::retryBelow))
                 .ifPresent(error -> { throw error; });
         return Arrays.asList(audio);
     }
 
-    /** @param error clip failure
-     * @return concurrency threshold, with nonrecoverable failures taking precedence */
+    /**
+     * Claims each clip once and stores the result at its playback position.
+     *
+     * @param audio ordered output slots
+     * @param next next unclaimed clip index
+     * @param render cached clip operation
+     * @param failures errors that stop further submissions
+     */
+    private static void renderClips(final String[] audio, final AtomicInteger next, final IntFunction<String> render,
+            final ConcurrentLinkedQueue<RuntimeException> failures) {
+        try {
+            while (failures.isEmpty() && !Thread.currentThread().isInterrupted()) {
+                final int index = next.getAndIncrement();
+                if (index >= audio.length) {
+                    return;
+                }
+                audio[index] = render.apply(index);
+            }
+        } catch (final RuntimeException error) {
+            failures.add(error);
+        }
+    }
+
+    /**
+     * Ranks stream failures by the smallest concurrency that could help.
+     *
+     * @param error clip failure
+     * @return concurrency threshold, with nonrecoverable failures taking precedence
+     */
     private static int retryBelow(final RuntimeException error) {
         return error instanceof ModelMemoryException memory ? memory.getConcurrentSpeechContexts() : 0;
     }
@@ -274,7 +289,7 @@ public class ChatTurnService {
      */
     private String run(final UUID id, final String operation, final int index,
             final Supplier<String> inference, final ExecutorService executor, final int concurrentContexts) {
-        return await(getOrStart(id, new Step(operation, index), (turn, admitted) -> inference.get(),
+        return await(attach(id, new Step(operation, index), (turn, admitted) -> inference.get(),
                 executor, concurrentContexts).result());
     }
 
@@ -286,8 +301,8 @@ public class ChatTurnService {
      * @return completed response
      */
     public String complete(final UUID id, final Function<Consumer<byte[]>, String> inference) {
-        return await(getOrStart(id, COMPLETION, (turn, admitted) -> inference.apply(turn.preview::writeBytes), worker,
-                NO_SPEECH_RETRY).result());
+        return await(attach(id, COMPLETION, (turn, admitted) -> inference.apply(turn.preview::writeBytes),
+                workers.inference, NO_SPEECH_RETRY).result());
     }
 
     /**
@@ -296,31 +311,53 @@ public class ChatTurnService {
      * @param id browser turn ID
      * @return preview, which is empty until the completion starts
      */
-    public synchronized ChatTurnPreview preview(final UUID id) {
+    public ChatTurnPreview preview(final UUID id) {
         final Turn turn = turns.get(id);
         final var work = turn == null ? null : turn.steps.get(COMPLETION);
         if (work == null) {
             return new ChatTurnPreview("", canceled.containsKey(id), List.of());
         }
         final var completion = work.result();
-        if (completion.isDone()) {
-            final var finished = turn.steps.entrySet().stream()
-                    .filter(entry -> STREAM_CLIP.equals(entry.getKey().operation()))
-                    .filter(entry -> entry.getValue().result().isDone()
-                            && !entry.getValue().result().isCompletedExceptionally())
-                    .map(entry -> entry.getKey().index()).sorted().toList();
-            return new ChatTurnPreview(completion.isCompletedExceptionally() ? "" : completion.join(), true, finished);
+        if (!completion.isDone()) {
+            // ByteArrayOutputStream copies under the same lock used to append token bytes.
+            return new ChatTurnPreview(decodePreview(turn.preview.toByteArray()), false, List.of());
         }
-        final byte[] bytes = turn.preview.toByteArray();
+        final String text = completion.isCompletedExceptionally() ? "" : completion.join();
+        return new ChatTurnPreview(text, true, completedClips(turn));
+    }
+
+    /**
+     * Reports only successful stream clips, in playback order.
+     *
+     * @param turn active turn
+     * @return indexes ready for playback
+     */
+    private static List<Integer> completedClips(final Turn turn) {
+        return turn.steps.entrySet().stream()
+                .filter(entry -> STREAM_CLIP.equals(entry.getKey().operation()))
+                .filter(entry -> entry.getValue().result().isDone()
+                        && !entry.getValue().result().isCompletedExceptionally())
+                .map(entry -> entry.getKey().index()).sorted().toList();
+    }
+
+    /**
+     * Leaves a partial UTF-8 code point for the next preview.
+     *
+     * @param bytes token pieces received so far
+     * @return complete characters
+     */
+    private static String decodePreview(final byte[] bytes) {
         final CharBuffer text = CharBuffer.allocate(bytes.length);
         StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPLACE)
                 .onUnmappableCharacter(CodingErrorAction.REPLACE)
                 .decode(ByteBuffer.wrap(bytes), text, false);
-        return new ChatTurnPreview(text.flip().toString(), false, List.of());
+        return text.flip().toString();
     }
 
     /**
+     * Propagates native runtime failures through the shared response future.
+     *
      * @param <T> output type
      * @param result shared step result
      * @return completed output with native exceptions propagated to the controller
@@ -344,7 +381,7 @@ public class ChatTurnService {
     public synchronized void release(final UUID id) {
         final Turn turn = turns.get(id);
         if (turn != null && finished(turn)) {
-            turns.remove(id);
+            removeTurn(id);
         }
     }
 
@@ -354,15 +391,38 @@ public class ChatTurnService {
      * @param id canceled turn
      */
     public synchronized void cancel(final UUID id) {
-        expire();
-        canceled.put(id, clock.instant());
-        final Turn turn = turns.remove(id);
+        if (closed) {
+            return;
+        }
+        final Instant now = clock.instant();
+        expire(now.minus(retention));
+        // A cancellation can arrive before the inference request it targets.
+        canceled.put(id, now);
+        final Turn turn = removeTurn(id);
         if (turn != null) {
             interrupt(turn);
         }
     }
 
-    /** @param turn cached turn whose workers should stop */
+    /**
+     * Returns capacity exactly once when a turn leaves the session.
+     *
+     * @param id turn to discard
+     * @return removed turn, if present
+     */
+    private Turn removeTurn(final UUID id) {
+        final Turn removed = turns.remove(id);
+        if (removed != null) {
+            workers.releaseTurn();
+        }
+        return removed;
+    }
+
+    /**
+     * Wakes both kinds of waiter before interrupting the native task.
+     *
+     * @param turn cached turn whose workers should stop
+     */
     private static void interrupt(final Turn turn) {
         turn.steps.values().forEach(work -> {
             work.result().completeExceptionally(canceledTurn());
@@ -371,7 +431,11 @@ public class ChatTurnService {
         });
     }
 
-    /** @return failure for a canceled turn */
+    /**
+     * Reports cancellation consistently to queued and reconnecting callers.
+     *
+     * @return failure for a canceled turn
+     */
     private static ResponseStatusException canceledTurn() {
         return new ResponseStatusException(HttpStatus.CONFLICT, "Chat generation was canceled");
     }
@@ -386,49 +450,102 @@ public class ChatTurnService {
      * @param concurrentContexts requested speech concurrency, or zero for other operations
      * @return shared step work
      */
-    private synchronized Work getOrStart(final UUID id, final Step step,
+    private synchronized Work attach(final UUID id, final Step step,
             final BiFunction<Turn, Runnable, String> inference, final ExecutorService executor,
             final int concurrentContexts) {
         if (step.index() < 0) {
             throw new IllegalArgumentException("Chat turn step must be nonnegative");
         }
-        expire();
-        if (canceled.containsKey(id)) {
-            throw canceledTurn();
-        }
-        final Turn turn = turns.computeIfAbsent(id, key -> {
-            if (turns.size() >= properties.maxTurns()) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Too many active chat turns");
-            }
-            return new Turn();
-        });
-        turn.lastAccess = clock.instant();
-        final Work cached = turn.steps.get(step);
-        if (concurrentContexts > 0 && cached != null && canRetrySpeech(cached.result(), concurrentContexts)) {
-            turn.steps.remove(step);
-        }
-        return turn.steps.computeIfAbsent(step, key -> {
-            final CompletableFuture<String> result = new CompletableFuture<>();
-            final CompletableFuture<Void> admitted = new CompletableFuture<>();
-            return new Work(result, admitted, executor.submit(() -> {
-                try {
-                    result.complete(inference.apply(turn, () -> admitted.complete(null)));
-                    admitted.complete(null);
-                } catch (final EncoderContextLimitException | SpeechCapacityException error) {
-                    synchronized (this) {
-                        turn.steps.remove(step);
-                        result.completeExceptionally(error);
-                        admitted.completeExceptionally(error);
-                    }
-                } catch (final Throwable error) {
-                    result.completeExceptionally(error);
-                    admitted.completeExceptionally(error);
-                }
-            }));
-        });
+        final Instant now = clock.instant();
+        expire(now.minus(retention));
+        requireActiveSession(id);
+        // Reserve capacity and publish the step before a release or cancellation can remove the turn.
+        final Turn turn = turns.computeIfAbsent(id, key -> createTurn());
+        turn.lastAccess = now;
+        discardRetryableFailure(turn, step, concurrentContexts);
+        return turn.steps.computeIfAbsent(step, key -> submit(turn, key, inference, executor));
     }
 
     /**
+     * Rejects late requests after cancellation or session invalidation.
+     *
+     * @param id browser turn ID
+     */
+    private void requireActiveSession(final UUID id) {
+        if (closed) {
+            throw new ResponseStatusException(HttpStatus.GONE, "The chat session ended");
+        }
+        if (canceled.containsKey(id)) {
+            throw canceledTurn();
+        }
+    }
+
+    /**
+     * Allocates a slot only for the first request of a turn.
+     *
+     * @return new empty turn
+     */
+    private Turn createTurn() {
+        workers.reserveTurn();
+        return new Turn();
+    }
+
+    /**
+     * Makes a failed clip eligible for a new attempt at lower concurrency.
+     *
+     * @param turn current turn
+     * @param step requested clip
+     * @param requested new concurrency
+     */
+    private static void discardRetryableFailure(final Turn turn, final Step step, final int requested) {
+        final Work cached = turn.steps.get(step);
+        if (requested > 0 && cached != null && canRetrySpeech(cached.result(), requested)) {
+            turn.steps.remove(step, cached);
+        }
+    }
+
+    /**
+     * Schedules a single native call with separate admission and completion signals.
+     *
+     * @param turn current turn
+     * @param step key for a potential retry
+     * @param inference native operation
+     * @param executor pool for this operation
+     * @return shared signals and the interruptible task
+     */
+    private Work submit(final Turn turn, final Step step, final BiFunction<Turn, Runnable, String> inference,
+            final ExecutorService executor) {
+        final CompletableFuture<String> result = new CompletableFuture<>();
+        final CompletableFuture<Void> admitted = new CompletableFuture<>();
+        final Future<?> task = executor.submit(() -> {
+            try {
+                result.complete(inference.apply(turn, () -> admitted.complete(null)));
+                admitted.complete(null);
+            } catch (final Throwable error) {
+                discardTransientFailure(turn, step, error);
+                result.completeExceptionally(error);
+                admitted.completeExceptionally(error);
+            }
+        });
+        return new Work(result, admitted, task);
+    }
+
+    /**
+     * Evicts a transient failure before waking clients that may retry immediately.
+     *
+     * @param turn session turn that owns the failed work
+     * @param step failed operation
+     * @param error worker failure
+     */
+    private synchronized void discardTransientFailure(final Turn turn, final Step step, final Throwable error) {
+        if (error instanceof EncoderContextLimitException || error instanceof SpeechCapacityException) {
+            turn.steps.remove(step);
+        }
+    }
+
+    /**
+     * Allows a retry only after the requested context count drops below the failed peak.
+     *
      * @param result cached result for a clip
      * @param requested concurrency on the new request
      * @return whether a user lowered concurrency after a recoverable speech allocation failure
@@ -441,25 +558,37 @@ public class ChatTurnService {
         return failure instanceof ModelMemoryException memory && requested < memory.getConcurrentSpeechContexts();
     }
 
-    /** Expires idle turns after all their submitted steps have finished. */
-    private synchronized void expire() {
-        final Instant cutoff = clock.instant().minus(properties.retention());
-        turns.values().removeIf(turn -> turn.lastAccess.isBefore(cutoff) && finished(turn));
+    /**
+     * Removes idle turns only after their work has finished.
+     *
+     * @param cutoff last access before which a turn is idle
+     */
+    synchronized void expire(final Instant cutoff) {
+        turns.forEach((id, turn) -> {
+            if (turn.lastAccess.isBefore(cutoff) && finished(turn)) {
+                removeTurn(id);
+            }
+        });
         canceled.values().removeIf(time -> time.isBefore(cutoff));
     }
 
-    /** @param turn cached turn
-     * @return whether it has any work still running or queued */
+    /**
+     * Checks whether the turn can be discarded without abandoning a worker.
+     *
+     * @param turn cached turn
+     * @return true when every submitted step has a terminal result
+     */
     private static boolean finished(final Turn turn) {
         return turn.steps.values().stream().allMatch(work -> work.result().isDone());
     }
 
-    /** Stops background work during application shutdown. */
+    /** Cancels this session's work on timeout, invalidation or application shutdown. */
     @PreDestroy
     public synchronized void shutdown() {
-        turns.values().forEach(ChatTurnService::interrupt);
-        turns.clear();
-        worker.shutdownNow();
-        speechWorkers.shutdownNow();
+        closed = true;
+        // Mark the cache closed before interrupting workers that may still try to attach clips.
+        turns.keySet().forEach(id -> interrupt(removeTurn(id)));
+        canceled.clear();
+        workers.unregister(this);
     }
 }

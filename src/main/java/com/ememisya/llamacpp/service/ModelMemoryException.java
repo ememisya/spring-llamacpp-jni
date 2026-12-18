@@ -29,6 +29,8 @@ public class ModelMemoryException extends IllegalStateException {
     private final int concurrentSpeechContexts;
 
     /**
+     * Records an allocation failure without a speech concurrency recommendation.
+     *
      * @param modelId registration ID of the model being used
      * @param modelLabel display name of the model being used
      * @param stage where memory ran out
@@ -41,6 +43,8 @@ public class ModelMemoryException extends IllegalStateException {
     }
 
     /**
+     * Captures the model and peak speech load for a failed allocation.
+     *
      * @param modelId registration ID
      * @param modelLabel model display name
      * @param stage allocation phase
@@ -57,27 +61,45 @@ public class ModelMemoryException extends IllegalStateException {
         this.concurrentSpeechContexts = concurrentSpeechContexts;
     }
 
-    /** @return registration ID of the affected model */
+    /**
+     * Identifies the registration whose allocation failed.
+     *
+     * @return registration ID of the affected model
+     */
     public Long getModelId() {
         return modelId;
     }
 
-    /** @return display name of the affected model */
+    /**
+     * Names the model in browser diagnostics.
+     *
+     * @return display name of the affected model
+     */
     public String getModelLabel() {
         return modelLabel;
     }
 
-    /** @return allocation phase */
+    /**
+     * Distinguishes loading failures from inference buffer failures.
+     *
+     * @return allocation phase
+     */
     public Stage getStage() {
         return stage;
     }
 
-    /** @return number of concurrent contexts, or zero if lowering concurrency cannot help */
+    /**
+     * Reports the concurrency threshold used to decide whether a retry can help.
+     *
+     * @return number of concurrent contexts, or zero if lowering concurrency cannot help
+     */
     public int getConcurrentSpeechContexts() {
         return concurrentSpeechContexts;
     }
 
     /**
+     * Selects recovery guidance for the allocation phase and resident weights.
+     *
      * @param label display name of affected model
      * @param stage allocation phase
      * @param concurrent whether other weights were resident

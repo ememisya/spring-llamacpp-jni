@@ -34,66 +34,114 @@ public class ChatRequest {
     public ChatRequest() {
     }
 
-    /** @return generation settings */
+    /**
+     * Reads the generation profile used for this inference call.
+     *
+     * @return generation settings
+     */
     public ChatParams getChatParams() {
         return chatParams;
     }
 
-    /** @param chatParams optional generation settings supplied with the request */
+    /**
+     * Applies an explicit profile while allowing JSON null to keep the defaults.
+     *
+     * @param chatParams optional generation settings supplied with the request
+     */
     @JsonSetter(nulls = Nulls.SKIP)
     public void setChatParams(final ChatParams chatParams) {
         this.chatParams = chatParams;
     }
 
-    /** @return requested model ID, if supplied */
+    /**
+     * Identifies the requested registration before any backend fallback.
+     *
+     * @return requested model ID, if supplied
+     */
     public @Nullable Long getModelEntryId() {
         return modelEntryId;
     }
 
-    /** @param modelEntryId requested model ID */
+    /**
+     * Selects the model for this inference call.
+     *
+     * @param modelEntryId requested model ID
+     */
     public void setModelEntryId(final Long modelEntryId) {
         this.modelEntryId = modelEntryId;
     }
 
-    /** @return prompt messages in order */
+    /**
+     * Reads the transcript in the order supplied to the model.
+     *
+     * @return prompt messages in order
+     */
     public List<ChatMessage> getMessages() {
         return messages;
     }
 
-    /** @param messages prompt messages */
+    /**
+     * Treats a missing prompt as an empty conversation.
+     *
+     * @param messages prompt messages
+     */
     public void setMessages(final List<ChatMessage> messages) {
         this.messages = messages == null ? List.of() : messages;
     }
 
-    /** @return optional T5 embeddings */
+    /**
+     * Reads the optional voice conditioning matrix.
+     *
+     * @return optional T5 embeddings
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public float[][] getEmbeddings() {
         return embeddings;
     }
 
-    /** @param embeddings optional T5 embeddings */
+    /**
+     * Attaches T5 output for speech generation.
+     *
+     * @param embeddings optional T5 embeddings
+     */
     public void setEmbeddings(final float[][] embeddings) {
         this.embeddings = embeddings;
     }
 
-    /** @return speech models to load with this request's model, if any */
+    /**
+     * Lists companion models requested for the current inference stage.
+     *
+     * @return speech models to load with this request's model, if any
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable SpeechModels getSpeechModels() {
         return speechModels;
     }
 
-    /** @param speechModels speech models to load together */
+    /**
+     * Selects which companion weights to keep resident.
+     *
+     * @param speechModels speech models to load together
+     */
     public void setSpeechModels(final SpeechModels speechModels) {
         this.speechModels = speechModels;
     }
 
-    /** @return whether the caller approved truncating an overflowing encoder prompt */
+    /**
+     * Checks whether the caller permits loss of excess encoder tokens.
+     *
+     * @return whether the caller approved truncating an overflowing encoder prompt
+     */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isTruncateEncoderInput() {
         return truncateEncoderInput;
     }
 
-    /** @param truncateEncoderInput encoder-specific overflow policy */
+    /**
+     * Records the caller's decision for an oversized encoder prompt.
+     *
+     * @param truncateEncoderInput encoder-specific overflow policy
+     */
     public void setTruncateEncoderInput(final boolean truncateEncoderInput) {
         this.truncateEncoderInput = truncateEncoderInput;
     }

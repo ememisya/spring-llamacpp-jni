@@ -122,4 +122,20 @@ class ModelCatalogValidationTest {
         when(models.findForUpdateById(id)).thenReturn(Optional.of(entry));
         return entry;
     }
+
+    /** The default chat selection should skip an encoder registered first. */
+    @Test
+    void prefersChatOverEarlierEncoder() {
+        final var encoder = locked(5L, ModelPurpose.T5_ENCODER);
+        final var chat = locked(6L, ModelPurpose.CHAT);
+        when(models.listWorkingModels()).thenReturn(List.of(encoder, chat));
+        assertEquals(6L, catalog.defaultModelId());
+    }
+
+    /** A chat profile never accepts speech description rules. */
+    @Test
+    void rejectsSpeechRuleEditsForChatModels() {
+        locked(5L, ModelPurpose.CHAT);
+        assertThrows(IllegalArgumentException.class, () -> catalog.patchTtsDescriptionRules(5L, rules -> rules));
+    }
 }

@@ -69,7 +69,13 @@ Completed rules and ordering changes are saved as you edit. Each rule has
 optional previous-model conditions, one or more emotion conditions, and a
 destination chat model.
 
-Chat Flow classifies the latest assistant reply on a 0–100 percentage scale.
+Chat Flow uses the latest assistant reply’s GoEmotions scores on a 0–100 scale.
+In **Sentence** mode, BERT processes each distinct sentence once. Each scored
+sentence counts equally in the average, including repeated sentences. Chat Flow
+uses the same average you see when editing the reply. Hover over a sentence
+to see its individual scores. If no sentence could be scored, Chat Flow keeps
+the current model.
+
 Select any number of previous models to match any one of them. Leave the field
 empty to match any chat model. AND takes precedence over OR in the emotion
 conditions. The first matching rule loads its destination for the next turn,
@@ -93,8 +99,8 @@ Rules compare GoEmotions percentages and run from top to bottom, with AND
 evaluated before OR. In **Feature Slots**, **Encoder + TTS** controls whether
 the first matching description applies to each sentence or the whole response.
 Whole-response speech uses the average of the sentence scores when **GoEmotion**
-is set to **Per sentence**. Per-sentence speech shares one set of emotion scores
-when **GoEmotion** is set to **Per response**.
+is set to **Sentence**. Per-sentence speech shares one set of emotion scores
+when **GoEmotion** is set to **Response**.
 
 #### Chat turn settings
 
@@ -115,11 +121,11 @@ chat-turn:
   speech-worker-count: 4
 ```
 
-`retention` is the idle time after the browser last attached to a turn.
-Cleanup only removes turns whose submitted steps have all finished. The
-speech worker count is the number of workers Spring keeps available. The
-worker pool grows as needed, and each Parler profile sets its own concurrent
-context count.
+The settings request establishes an HTTP session. Keep its session cookie
+for every turn request, including previews, retries and cancellation. A page
+reload or a dropped connection can resume work in the same session. Expiring
+or invalidating the session cancels its pending work and clears its results.
+The default `server.servlet.session.timeout` is one hour.
 
 #### Frontend API connection
 

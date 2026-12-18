@@ -41,12 +41,20 @@ public class ChatFlowModelCondition {
         this.model = model;
     }
 
-    /** @return model identifier used by the rule */
+    /**
+     * Identifies the previous model even after its registration is removed.
+     *
+     * @return model identifier used by the rule
+     */
     public Long getModelId() {
         return modelId;
     }
 
-    /** @return associated model */
+    /**
+     * Resolves the previous model within the rule's owning catalog.
+     *
+     * @return associated model
+     */
     public ModelEntry getModel() {
         return model;
     }

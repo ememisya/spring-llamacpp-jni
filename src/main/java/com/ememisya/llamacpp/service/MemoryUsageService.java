@@ -40,6 +40,8 @@ public class MemoryUsageService {
     }
 
     /**
+     * Configures the sampling source and the ordered event publisher.
+     *
      * @param residentMemory process memory reader
      * @param publisher ordered executor owned by this service
      */
@@ -54,7 +56,11 @@ public class MemoryUsageService {
         LlamaCpp.setMemoryListener(this::publish);
     }
 
-    /** @return the open stream, including a reading taken on subscription */
+    /**
+     * Registers a listener and queues its initial reading.
+     *
+     * @return the open stream, including a reading taken on subscription
+     */
     public synchronized SseEmitter subscribe() {
         if (publisher.isShutdown()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Memory publisher is shutting down");
@@ -82,14 +88,22 @@ public class MemoryUsageService {
         publisher.execute(() -> listeners.forEach(emitter -> send(emitter, usage)));
     }
 
-    /** @return resident process memory, if supported */
+    /**
+     * Converts unsupported native readings into an absent measurement.
+     *
+     * @return resident process memory, if supported
+     */
     private MemoryUsage current() {
         final long bytes = residentMemory.getAsLong();
         return new MemoryUsage(bytes < 0 ? null : bytes);
     }
 
-    /** @param emitter browser connection
-     * @param usage captured memory reading */
+    /**
+     * Delivers a reading to a live browser and retires a disconnected emitter.
+     *
+     * @param emitter browser connection
+     * @param usage captured memory reading
+     */
     private void send(final SseEmitter emitter, final MemoryUsage usage) {
         if (!subscribers.containsKey(emitter)) {
             return;

@@ -43,22 +43,38 @@ public class ChatFlowEmotionCondition {
         this.join = join;
     }
 
-    /** @return classifier label */
+    /**
+     * Identifies the GoEmotions score to compare.
+     *
+     * @return classifier label
+     */
     public String getCategory() {
         return category;
     }
 
-    /** @return comparison operator */
+    /**
+     * Specifies how the score is compared with the threshold.
+     *
+     * @return comparison operator
+     */
     public String getOperator() {
         return operator;
     }
 
-    /** @return score threshold */
+    /**
+     * Reads the percentage used as the comparison boundary.
+     *
+     * @return score threshold
+     */
     public Double getThreshold() {
         return threshold;
     }
 
-    /** @return connector to the previous comparison */
+    /**
+     * Indicates how this comparison combines with the preceding condition.
+     *
+     * @return connector to the previous comparison
+     */
     public String getJoin() {
         return join;
     }

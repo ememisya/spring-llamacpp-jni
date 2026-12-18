@@ -432,9 +432,10 @@ describe('ChatMessages.vue', () => {
       await wrapper.setProps({ editing: [3] })
       expect(text.element.textContent).toBe(content)
       expect(text.find('.emotion-sentence').exists()).toBe(false)
-      expect(
-        wrapper.getComponent(GoEmotionClassifier).find('.track').exists(),
-      ).toBe(true)
+      const card = wrapper.getComponent(GoEmotionClassifier)
+      expect(card.find('.track').exists()).toBe(true)
+      // Older replies can also carry an independent response classification.
+      expect(card.props('emotion')).toEqual({ joy: 41.15, anger: 7.25 })
     } finally {
       wrapper.unmount()
     }

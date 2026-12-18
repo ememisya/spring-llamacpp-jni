@@ -122,102 +122,174 @@ public class ModelEntry {
         this.purpose = purpose;
     }
 
-    /** @return stable model ID */
+    /**
+     * Identifies a registration independently of its display name.
+     *
+     * @return stable model ID
+     */
     public Long getId() {
         return id;
     }
 
-    /** @return display label */
+    /**
+     * Reads the name shown in the model picker.
+     *
+     * @return display label
+     */
     public String getLabel() {
         return label;
     }
 
-    /** @return path on the application host */
+    /**
+     * Locates the GGUF file for native loading.
+     *
+     * @return path on the application host
+     */
     public String getPath() {
         return path;
     }
 
-    /** @return offloaded layer count */
+    /**
+     * Reads the layer offload policy for this registration.
+     *
+     * @return offloaded layer count
+     */
     public int getGpuLayers() {
         return gpuLayers;
     }
 
-    /** @return application feature */
+    /**
+     * Identifies the inference stage served by this model.
+     *
+     * @return application feature
+     */
     public ModelPurpose getPurpose() {
         return purpose;
     }
 
-    /** @return saved defaults, if any */
+    /**
+     * Reads the persisted profile before applying built-in defaults.
+     *
+     * @return saved defaults, if any
+     */
     @JsonIgnore
     public ChatParams getDefaultChatParams() {
         return defaultChatParams;
     }
 
-    /** @param defaults reusable settings */
+    /**
+     * Associates a reusable generation profile with the registration.
+     *
+     * @param defaults reusable settings
+     */
     public void setDefaultChatParams(final ChatParams defaults) {
         this.defaultChatParams = defaults;
     }
 
-    /** @return summary settings when the model is registered for summaries */
+    /**
+     * Resolves the summary profile, supplying defaults for a new summary model.
+     *
+     * @return summary settings when the model is registered for summaries
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable SummaryParams getSummaryParams() {
         return purpose != ModelPurpose.SUMMARY ? null : summaryParams == null ? SummaryParams.DEFAULTS : summaryParams;
     }
 
-    /** @return speech settings when the model is registered for TTS */
+    /**
+     * Resolves the speech profile, supplying defaults for a new Parler model.
+     *
+     * @return speech settings when the model is registered for TTS
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable TtsParams getTtsParams() {
         return purpose != ModelPurpose.TTS ? null : ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
     }
 
-    /** @param source registration whose purpose-specific settings should be copied */
+    /**
+     * Copies the settings specific to the source model's role.
+     *
+     * @param source registration whose purpose-specific settings should be copied
+     */
     public void copyModelParams(final ModelEntry source) {
         summaryParams = source.getSummaryParams();
         ttsParams = source.getTtsParams();
     }
 
-    /** @return speech-description rules in evaluation order */
+    /**
+     * Reads the voice rules in first-match order.
+     *
+     * @return speech-description rules in evaluation order
+     */
     @JsonIgnore
     public List<TtsDescriptionRule> getTtsDescriptionRules() {
         return ttsDescriptionRules;
     }
 
-    /** @param rules replacement speech-description rules in priority order */
+    /**
+     * Replaces speech rules in place so JPA can remove orphaned entries.
+     *
+     * @param rules replacement speech-description rules in priority order
+     */
     public void setTtsDescriptionRules(final List<TtsDescriptionRule> rules) {
         final List<TtsDescriptionRule> replacement = new ArrayList<>(rules);
         ttsDescriptionRules.clear();
         ttsDescriptionRules.addAll(replacement);
     }
 
-    /** @return owning snapshot or null for a working registration */
+    /**
+     * Distinguishes saved model copies from working registrations.
+     *
+     * @return owning snapshot or null for a working registration
+     */
     @JsonIgnore
     public ChatState getSnapshotState() {
         return snapshotState;
     }
 
-    /** @param snapshotState owning snapshot */
+    /**
+     * Records the state that owns this model copy.
+     *
+     * @param snapshotState owning snapshot
+     */
     public void setSnapshotState(final ChatState snapshotState) {
         this.snapshotState = snapshotState;
     }
 
-    /** @return original working catalog ID */
+    /**
+     * Identifies the working registration that a copy came from.
+     *
+     * @return original working catalog ID
+     */
     @JsonIgnore
     public Long getSourceModelId() {
         return sourceModelId;
     }
 
-    /** @param sourceModelId original working catalog ID */
+    /**
+     * Preserves the original registration identity across restores.
+     *
+     * @param sourceModelId original working catalog ID
+     */
     public void setSourceModelId(final Long sourceModelId) {
         this.sourceModelId = sourceModelId;
     }
 
-    /** @return explicit catalog position, if assigned */
+    /**
+     * Reads the saved position used when rebuilding the model picker.
+     *
+     * @return explicit catalog position, if assigned
+     */
     @JsonIgnore
     public Integer getCatalogOrder() {
         return catalogOrder;
     }
 
-    /** @param catalogOrder explicit catalog position */
+    /**
+     * Stores the position independently of the generated registration ID.
+     *
+     * @param catalogOrder explicit catalog position
+     */
     public void setCatalogOrder(final Integer catalogOrder) {
         this.catalogOrder = catalogOrder;
     }

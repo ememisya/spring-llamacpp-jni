@@ -2,6 +2,9 @@ server:
   address: 127.0.0.1
   port: 8081
   shutdown: immediate
+  servlet:
+    session:
+      timeout: 1h
 
 frontend:
   api-base-url: /v1/

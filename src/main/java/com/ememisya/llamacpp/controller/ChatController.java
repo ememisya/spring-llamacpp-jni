@@ -32,15 +32,12 @@ import org.springframework.web.server.ResponseStatusException;
  */
 @RestController
 @RequestMapping("/v1/chat")
-public class ChatController {
+@CrossOrigin(originPatterns = {"http://localhost:[*]", "http://127.0.0.1:[*]"},
+        allowCredentials = "true", exposedHeaders = HttpHeaders.RETRY_AFTER)
+public class ChatController extends AbstractApplicationController {
 
     /** Binds browser inference requests to the cache that owns their turn. */
     private static final String TURN_SERVER_HEADER = "X-Chat-Server";
-
-    /**
-     * Native inference backend, when enabled.
-     */
-    private final Optional<LlamaCppService> llama;
 
     /**
      * Cached steps for reconnecting browsers.
@@ -48,11 +45,13 @@ public class ChatController {
     private final ChatTurnService turns;
 
     /**
+     * Connects inference endpoints to the requesting browser's turn cache.
+     *
      * @param llama native inference backend, when enabled
      * @param turns resumable turn service
      */
     public ChatController(final Optional<LlamaCppService> llama, final ChatTurnService turns) {
-        this.llama = llama;
+        super(llama);
         this.turns = turns;
     }
 
@@ -64,37 +63,41 @@ public class ChatController {
      * @param serverId instance that owns the browser turn
      * @return assistant response
      */
-    @CrossOrigin
     @PostMapping(value = "/turns/{turnId}/completion", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postCompletions(@RequestBody final ChatRequest requestBody,
             @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
         turns.requireServer(serverId);
+        // Reject disabled inference before reserving a turn slot.
         final LlamaCppService backend = requireBackend();
         return turns.complete(turnId, onPiece -> backend.generate(requestBody, onPiece));
     }
 
     /**
+     * Generates a single resumable summary for a turn.
+     *
      * @param requestBody prompt for the dedicated summary model
      * @param turnId resumable turn identifier
      * @param serverId instance that owns the browser turn
      * @return summary of the selected messages
      */
-    @CrossOrigin
     @PostMapping(value = "/turns/{turnId}/summary", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postSummary(@RequestBody final SummaryRequest requestBody, @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
         turns.requireServer(serverId);
+        // The browser can replay the same summary request after reconnecting.
         return turns.run(turnId, "summary", 0, () -> requireBackend().summarize(requestBody));
     }
 
     /**
+     * Returns a snapshot of generation progress without waiting for inference.
+     *
      * @param id browser turn ID
      * @return current completion preview
      */
-    @CrossOrigin
     @GetMapping("/turns/{id}/preview")
     public ResponseEntity<ChatTurnPreview> getTurnPreview(@PathVariable final UUID id) {
+        // A browser poll must see the latest token bytes.
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(turns.preview(id));
     }
 
@@ -107,13 +110,13 @@ public class ChatController {
      * @param step index of this encoder call in the turn
      * @return JSON encoder result
      */
-    @CrossOrigin
     @PostMapping(value = "/turns/{turnId}/encoders/{step}", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postEncoder(@RequestBody final ChatRequest requestBody,
             @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId,
             @PathVariable final int step) {
         turns.requireServer(serverId);
+        // Separate encoder calls in the same reply can have different prompts.
         return turns.run(turnId, "encoder", step,
                 () -> requireBackend().encode(requestBody));
     }
@@ -128,13 +131,13 @@ public class ChatController {
      * @return classifier scores as JSON
      * @throws ResponseStatusException when embeddings are missing
      */
-    @CrossOrigin
     @PostMapping(value = "/turns/{turnId}/classifiers/{step}", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postClassifier(@RequestBody final ClassifierRequest requestBody,
             @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId,
             @PathVariable final int step) {
         turns.requireServer(serverId);
+        // Reject incomplete input before a failed result can enter the step cache.
         if (requestBody.getEmbeddings() == null || requestBody.getEmbeddings().length == 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Embeddings are required");
@@ -154,54 +157,59 @@ public class ChatController {
      * @param step index of this speech clip in the turn
      * @return generated audio as base64 encoded PCM
      */
-    @CrossOrigin(exposedHeaders = HttpHeaders.RETRY_AFTER)
     @PostMapping(value = "/turns/{turnId}/speech-clips/{step}", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postTts(@RequestBody final TtsClipRequest requestBody,
             @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId,
             @PathVariable final int step) {
         turns.requireServer(serverId);
+        // A lower context count can make a failed allocation eligible for retry.
         return turns.runSpeech(turnId, step, requestBody.getTtsParams().concurrentContexts(),
                 () -> requireBackend().generateTts(requestBody));
     }
 
     /**
+     * Acknowledges a speech clip as soon as it acquires a context.
+     *
      * @param requestBody generation settings for the clip
      * @param turnId resumable turn identifier
      * @param serverId instance that owns the turn
      * @param step position of the clip
      */
-    @CrossOrigin(exposedHeaders = HttpHeaders.RETRY_AFTER)
     @PostMapping("/turns/{turnId}/speech-clips/{step}/admission")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void admitTts(@RequestBody final TtsClipRequest requestBody, @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId, @PathVariable final int step) {
         turns.requireServer(serverId);
+        // Admission lets the browser dispatch the next clip while this one renders.
         turns.admitSpeech(turnId, step, requestBody.getTtsParams().concurrentContexts(),
                 admitted -> requireBackend().generateTts(requestBody, admitted));
     }
 
     /**
+     * Waits for audio from a previously admitted clip.
+     *
      * @param turnId resumable turn identifier
      * @param serverId instance that owns the turn
      * @param step position of the admitted clip
      * @return base64 PCM for the clip
      */
-    @CrossOrigin
     @GetMapping(value = "/turns/{turnId}/speech-clips/{step}", produces = MediaType.TEXT_PLAIN_VALUE)
     public String getTts(@PathVariable final UUID turnId, @RequestHeader(TURN_SERVER_HEADER) final UUID serverId,
             @PathVariable final int step) {
         turns.requireServer(serverId);
+        // Retrieval must never start a missing clip.
         return turns.speechResult(turnId, step);
     }
 
     /**
+     * Combines the ordered clips for a reply into one WAV file.
+     *
      * @param requestBody ordered speech clips and shared conditioning
      * @param turnId resumable browser turn
      * @param serverId instance that owns the browser turn
      * @return one base64-encoded WAV for the reply
      */
-    @CrossOrigin
     @PostMapping(value = "/turns/{turnId}/speech-stream", produces = MediaType.TEXT_PLAIN_VALUE)
     public String postTtsStream(@RequestBody final TtsStreamRequest requestBody,
             @PathVariable final UUID turnId,
@@ -210,29 +218,34 @@ public class ChatController {
         if (requestBody.chatParams() == null) {
             throw new IllegalArgumentException("Parler generation settings are required");
         }
+        // Nested workers need the concrete session after the HTTP request disconnects.
         return turns.runSpeechStream(turnId, requestBody.ttsParams().concurrentContexts(),
-                () -> requireBackend().generateTtsStream(requestBody, turnId, turns));
+                session -> requireBackend().generateTtsStream(requestBody, turnId, session));
     }
 
     /**
+     * Releases completed results after the browser records the reply.
+     *
      * @param id acknowledged browser turn
      */
-    @CrossOrigin
     @DeleteMapping("/turns/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteTurn(@PathVariable final UUID id) {
+        // An early acknowledgement leaves unfinished work available for reconnection.
         turns.release(id);
     }
 
     /**
+     * Stops generation and rejects outstanding requests for the canceled turn.
+     *
      * @param id browser turn to cancel
      * @param serverId instance that owns the turn
      */
-    @CrossOrigin
     @DeleteMapping("/turns/{id}/generation")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void cancelTurn(@PathVariable final UUID id, @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
         turns.requireServer(serverId);
+        // The session retains the cancellation for requests still in transit.
         turns.cancel(id);
     }
 
@@ -242,17 +255,10 @@ public class ChatController {
      * @param requestBody prompt and model settings
      * @return prompt token count
      */
-    @CrossOrigin
+    @CrossOrigin(origins = "*", allowCredentials = "false")
     @PostMapping("/token-count")
     public Integer postTokenCount(@RequestBody final ChatRequest requestBody) {
+        // Prompt sizing runs independently of the resumable turn cache.
         return requireBackend().getTokenCount(requestBody);
-    }
-
-    /**
-     * @return native inference backend, when enabled
-     */
-    private LlamaCppService requireBackend() {
-        return llama.orElseThrow(()
-                -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Inference is disabled"));
     }
 }

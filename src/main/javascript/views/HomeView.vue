@@ -326,9 +326,9 @@
   import { blobToDataUrl } from '@/utils/blob'
   import { renderSpeechClips } from '@/utils/speech-clips'
   import {
-    averageSentenceEmotions,
     findChatFlowTarget,
     findTtsDescription,
+    replyEmotionScores,
   } from '@/utils/chat-flow'
   import {
     getRequestErrorMessage,
@@ -988,12 +988,6 @@
         return
       }
       await applyModelSettings(nextModelId, { load: true })
-      const label = chatModels.value.find(
-        (entry) => entry.id === nextModelId,
-      )?.label
-      if (warnings.length === 0) {
-        showSnackbar(t('chatFlowSwitchedModel', { label }), 'success', 2500)
-      }
     } catch (error: unknown) {
       if (interruptsTurn(error)) throw error
       warnings.push(getRequestErrorMessage(error, t('chatFlowSwitchFailed')))
@@ -1423,16 +1417,13 @@
     const speechSentences =
       ttsModelId === null ? [] : prepareParlerSentences(assistantText)
     const configuredBertId = slots?.bertModelId ?? null
-    const routingBertId = rules.length
-      ? (configuredBertId ?? registeredBertId)
-      : null
-    const bertId = configuredBertId ?? routingBertId
+    const bertId = configuredBertId ?? (rules.length ? registeredBertId : null)
     const useSpeechRules =
       configuredBertId !== null &&
       t5ModelId !== null &&
       ttsDescriptionRules.length > 0
     const classifyBySentence =
-      configuredBertId !== null && encoderScope === 'PER_SENTENCE'
+      bertId !== null && encoderScope === 'PER_SENTENCE'
     const emotionSentences = classifyBySentence
       ? splitSentences(assistantText)
       : []
@@ -1447,14 +1438,14 @@
 
     const scores = new Map<string, GoEmotionClassifier>()
     if (bertId !== null) {
-      const texts = new Set<string>()
-      if (routingBertId !== null || !classifyBySentence) {
-        texts.add(assistantText)
-      }
-      for (const { segment } of emotionSentences) {
-        const text = segment.trim()
-        if (text) texts.add(text)
-      }
+      // Classify repeated sentences once. Chat Flow never needs a second pass over the full reply.
+      const texts = classifyBySentence
+        ? new Set(
+            emotionSentences
+              .map(({ segment }) => segment.trim())
+              .filter(Boolean),
+          )
+        : [assistantText]
       progress.stage = 'analyzingEmotion'
       for (const [index, text] of [...texts].entries()) {
         try {
@@ -1470,7 +1461,7 @@
               index: index * 2,
             },
           )
-          if (result) scores.set(text, result)
+          if (result && Object.keys(result).length) scores.set(text, result)
         } catch (error: unknown) {
           step.signal.throwIfAborted()
           if (interruptsTurn(error)) throw error
@@ -1483,16 +1474,20 @@
       }
     }
 
-    const emotion = scores.get(assistantText)
     const sentenceEmotions = classifyBySentence
       ? emotionSentences.flatMap(({ segment, start }) => {
           const text = segment.trim()
           const result = scores.get(text)
-          if (!result || !Object.keys(result).length) return []
+          if (!result) return []
           const from = start + segment.length - segment.trimStart().length
           return [{ start: from, end: from + text.length, scores: result }]
         })
       : undefined
+    // Count every occurrence in the transcript, including sentences that shared a BERT request.
+    const emotion = replyEmotionScores(
+      sentenceEmotions,
+      scores.get(assistantText),
+    )
     const nextModelId =
       emotion && rules.length
         ? findChatFlowTarget(
@@ -1505,15 +1500,9 @@
     let audio: string[] | undefined
     if (slots && ttsModelId !== null && speechSentences.length) {
       const useSentenceVoice = classifyBySentence && ttsScope === 'PER_SENTENCE'
-      const responseVoiceScores =
-        useSpeechRules && classifyBySentence && !useSentenceVoice
-          ? averageSentenceEmotions(
-              sentenceEmotions?.map(({ scores }) => scores) ?? [],
-            )
-          : emotion
       const responseDescription =
-        useSpeechRules && !useSentenceVoice && responseVoiceScores
-          ? findTtsDescription(ttsDescriptionRules, responseVoiceScores)
+        useSpeechRules && !useSentenceVoice && emotion
+          ? findTtsDescription(ttsDescriptionRules, emotion)
           : undefined
       const descriptions = speechSentences.map(({ source }) => {
         if (!useSpeechRules || !useSentenceVoice) return responseDescription

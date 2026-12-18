@@ -31,10 +31,18 @@ public class LlamaCpp {
     /** Optional observer for changes in model and context allocations. */
     private static volatile Runnable memoryListener;
 
-    /** @return the backend process's resident memory in bytes, or -1 if unavailable */
+    /**
+     * Samples resident process memory for the browser monitor.
+     *
+     * @return the backend process's resident memory in bytes, or -1 if unavailable
+     */
     public static native long getResidentMemoryBytes();
 
-    /** @param listener callback to notify after native memory changes */
+    /**
+     * Registers the observer notified after native allocations change.
+     *
+     * @param listener callback to notify after native memory changes
+     */
     public static void setMemoryListener(final Runnable listener) {
         memoryListener = listener;
     }
@@ -122,6 +130,8 @@ public class LlamaCpp {
     }
 
     /**
+     * Generates a complete speech clip with optional voice conditioning.
+     *
      * @param modelPtr loaded speech model
      * @param params context and sampler settings
      * @param messages spoken text
@@ -152,6 +162,8 @@ public class LlamaCpp {
             final int playSteps, final int stride, final float repeatPenalty);
 
     /**
+     * Estimates a safe context count for the configured Parler memory budget.
+     *
      * @param modelPtr resident Parler model
      * @param params context and decoder settings
      * @param budgetMiB target for total device memory use

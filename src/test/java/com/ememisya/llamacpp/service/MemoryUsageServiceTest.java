@@ -6,9 +6,11 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MvcResult;
@@ -19,6 +21,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -96,5 +100,47 @@ class MemoryUsageServiceTest {
             release.countDown();
             memory.shutdown();
         }
+    }
+
+    /**
+     * A disconnect can race with the initial reading queued by subscribe.
+     *
+     * @throws Exception if the HTTP stream cannot be opened
+     */
+    @Test
+    void dropsQueuedReadingAfterDisconnect() throws Exception {
+        final var executor = mock(ExecutorService.class);
+        final var memory = new MemoryUsageService(() -> 1024L, executor);
+        final var mvc = MockMvcBuilders.standaloneSetup(new MemoryUsageController(memory)).build();
+        final var stream = mvc.perform(get("/v1/memory-usage/events")).andExpect(request().asyncStarted()).andReturn();
+        final var reading = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).execute(reading.capture());
+
+        stream.getRequest().getAsyncContext().complete();
+        reading.getValue().run();
+        assertEquals("", stream.getResponse().getContentAsString());
+        memory.shutdown();
+    }
+
+    /** Native notifications are harmless both during publisher shutdown and after listener removal. */
+    @Test
+    void ignoresLateNativeEvents() {
+        final var executor = Executors.newSingleThreadExecutor();
+        final var readings = new AtomicLong();
+        final var memory = new MemoryUsageService(readings::incrementAndGet, executor);
+        memory.start();
+        try {
+            final var stream = memory.subscribe();
+            // Simulate a stopped publisher while a native callback can still reach the service.
+            executor.shutdown();
+            ReflectionTestUtils.invokeMethod(LlamaCpp.class, "memoryChanged");
+            assertEquals(1L, readings.get());
+            stream.complete();
+        } finally {
+            LlamaCpp.setMemoryListener(null);
+            executor.shutdownNow();
+        }
+        ReflectionTestUtils.invokeMethod(LlamaCpp.class, "memoryChanged");
+        assertEquals(1L, readings.get());
     }
 }

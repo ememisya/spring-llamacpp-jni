@@ -18,10 +18,14 @@ import com.ememisya.llamacpp.model.ChatStateConfiguration;
 import com.ememisya.llamacpp.model.FeatureSlotsRequest;
 import com.ememisya.llamacpp.service.ChatStateService;
 import com.ememisya.llamacpp.service.ChatTurnService;
+import com.ememisya.llamacpp.service.ChatTurnWorkers;
 import com.ememisya.llamacpp.service.LlamaCppService;
 import com.ememisya.llamacpp.service.ModelCatalogService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.springframework.mock.web.MockHttpSession;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,11 +47,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +66,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -69,8 +76,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * MockMvc integration tests for {@link ChatController}.
  */
-@WebMvcTest({ChatController.class, ChatStateController.class})
-@Import(ChatTurnService.class)
+@WebMvcTest({ChatController.class, ChatStateController.class, FrontendConfigController.class})
+@Import(ChatTurnWorkers.class)
 class ChatControllerTest {
 
     /**
@@ -89,6 +96,38 @@ class ChatControllerTest {
     @Autowired
     private ChatTurnService turns;
 
+    /** Client threads for requests that overlap in a single session. */
+    private final ExecutorService clients = Executors.newFixedThreadPool(2);
+
+    /** Browser session shared across requests, including concurrent reconnects. */
+    private MockHttpSession session;
+
+    /** Server identity read on the request thread before starting concurrent clients. */
+    private UUID serverId;
+
+    /**
+     * Starts the session with the browser's normal settings request.
+     *
+     * @throws Exception if the settings cannot be read
+     */
+    @BeforeEach
+    void connectBrowser() throws Exception {
+        final var settings = mockMvc.perform(get("/v1/application-settings")).andExpect(status().isOk()).andReturn();
+        session = (MockHttpSession) settings.getRequest().getSession(false);
+        assertNotNull(session);
+        final var config = objectMapper.readTree(settings.getResponse().getContentAsString());
+        serverId = UUID.fromString(config.get("serverId").asText());
+    }
+
+    /** Releases cached turns as a servlet container would at the end of a session. */
+    @AfterEach
+    void disconnectBrowser() {
+        clients.shutdownNow();
+        if (session != null && !session.isInvalid()) {
+            session.invalidate();
+        }
+    }
+
     /** State persistence service. */
     @MockitoBean
     private ChatStateService states;
@@ -105,57 +144,151 @@ class ChatControllerTest {
     ChatControllerTest() {
     }
 
-    /** @param url inference route
-     * @return request for a new browser turn */
+    /**
+     * Posts the first step with the session and server identity established at bootstrap.
+     *
+     * @param url inference route
+     * @return request for a new browser turn
+     */
     private MockHttpServletRequestBuilder turnPost(final String url) {
-        return post("/v1/chat/turns/{id}/" + url, UUID.randomUUID()).header("X-Chat-Server", turns.getServerId());
+        return turnPost(UUID.randomUUID(), url);
     }
 
-    /** @throws Exception if a classification request fails */
+    /**
+     * Reuses the session and deployment identity for a specified turn.
+     *
+     * @param id browser turn ID
+     * @param url inference route
+     * @return request ready for a JSON payload
+     */
+    private MockHttpServletRequestBuilder turnPost(final UUID id, final String url) {
+        return post("/v1/chat/turns/{id}/" + url, id).session(session).header("X-Chat-Server", serverId)
+                .contentType(MediaType.APPLICATION_JSON);
+    }
+
+    /**
+     * Only trusted development origins may make credentialed requests to a turn.
+     *
+     * @throws Exception if the browser preflight fails
+     */
+    @Test
+    void restrictsCredentialedTurnRequests() throws Exception {
+        final String path = "/v1/chat/turns/" + UUID.randomUUID() + "/completion";
+        mockMvc.perform(options(path).header("Origin", "http://localhost:5173")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "X-Chat-Server, Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+        mockMvc.perform(options(path).header("Origin", "https://other.example")
+                .header("Access-Control-Request-Method", "POST")).andExpect(status().isForbidden());
+    }
+
+    /**
+     * Checks that classification accepts a matrix and rejects missing embeddings.
+     *
+     * @throws Exception if a classification request fails
+     */
     @Test
     void classifiesNonemptyEmbeddings() throws Exception {
         when(llamaCppService.classifyEmbeddings(any(float[][].class)))
                 .thenReturn("{\"joy\":80.0}");
         for (final String body : List.of("{}", "{\"embeddings\":[]}")) {
-            mockMvc.perform(turnPost("classifiers/0")
-                    .contentType(MediaType.APPLICATION_JSON).content(body))
+            mockMvc.perform(turnPost("classifiers/0").content(body))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("Embeddings are required"));
         }
-        mockMvc.perform(turnPost("classifiers/0")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"embeddings\":[[1.0]]}"))
+        mockMvc.perform(turnPost("classifiers/0").content("{\"embeddings\":[[1.0]]}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.joy").value(80.0));
-        mockMvc.perform(turnPost("classifiers/0")
-                .contentType(MediaType.APPLICATION_JSON).content("null"))
+        mockMvc.perform(turnPost("classifiers/0").content("null"))
                 .andExpect(status().isBadRequest());
     }
 
-    /** @throws Exception if an inference error response cannot be read */
+    /**
+     * Checks the error details needed to correct invalid encoder and speech requests.
+     *
+     * @throws Exception if an inference error response cannot be read
+     */
     @Test
     void returnsEncoderContextDetailsAndRejectsIncompleteStreamRequests() throws Exception {
         when(llamaCppService.encode(any(ChatRequest.class)))
                 .thenThrow(new EncoderContextLimitException(350, 256, 512));
-        mockMvc.perform(turnPost("encoders/0").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(turnPost("encoders/0").content("{}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.promptTokens").value(350))
                 .andExpect(jsonPath("$.contextSize").value(256))
                 .andExpect(jsonPath("$.modelContextSize").value(512));
-        mockMvc.perform(turnPost("speech-stream").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(turnPost("speech-stream").content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Parler generation settings are required"));
     }
 
-    /** @throws Exception if a cancel or preview request fails */
+    /**
+     * Cancels a turn before its first generation request arrives.
+     *
+     * @throws Exception if a cancel or preview request fails
+     */
     @Test
     void cancelsTurnAndRejectsLateInference() throws Exception {
         final UUID id = UUID.randomUUID();
-        mockMvc.perform(delete("/v1/chat/turns/{id}/generation", id)
-                .header("X-Chat-Server", turns.getServerId()))
+        mockMvc.perform(delete("/v1/chat/turns/{id}/generation", id).session(session)
+                .header("X-Chat-Server", serverId))
                 .andExpect(status().isNoContent());
-        mockMvc.perform(get("/v1/chat/turns/{id}/preview", id))
+        mockMvc.perform(get("/v1/chat/turns/{id}/preview", id).session(session))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.complete").value(true));
-        mockMvc.perform(post("/v1/chat/turns/{id}/completion", id)
-                .header("X-Chat-Server", turns.getServerId()).contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(turnPost(id, "completion").content("{}"))
                 .andExpect(status().isConflict());
+    }
+
+    /**
+     * Verifies a second browser cannot see, release or cancel the first browser's turn.
+     *
+     * @throws Exception if either session fails to complete its own request
+     */
+    @Test
+    void isolatesIdenticalTurnIdsAcrossSessions() throws Exception {
+        final String id = UUID.randomUUID().toString();
+        final var other = new MockHttpSession();
+        when(llamaCppService.generate(any(ChatRequest.class), any())).thenReturn("original", "independent");
+        try {
+            assertEquals("original", completionForTurn(id));
+            mockMvc.perform(get("/v1/chat/turns/{id}/preview", id).session(other))
+                    .andExpect(jsonPath("$.text").value("")).andExpect(jsonPath("$.complete").value(false));
+            mockMvc.perform(delete("/v1/chat/turns/{id}", id).session(other)).andExpect(status().isNoContent());
+            mockMvc.perform(post("/v1/chat/turns/{id}/completion", id).session(other)
+                    .header("X-Chat-Server", serverId).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(content().string("independent"));
+            mockMvc.perform(delete("/v1/chat/turns/{id}/generation", id).session(other)
+                    .header("X-Chat-Server", serverId)).andExpect(status().isNoContent());
+            assertEquals("original", completionForTurn(id));
+        } finally {
+            other.invalidate();
+        }
+    }
+
+    /**
+     * Confirms servlet invalidation interrupts admitted work and leaves the shared pool usable.
+     *
+     * @throws Exception if the speech worker fails to stop
+     */
+    @Test
+    void invalidatingTheSessionStopsItsSpeech() throws Exception {
+        final var stopped = new CountDownLatch(1);
+        when(llamaCppService.generateTts(any(TtsClipRequest.class), any(Runnable.class))).thenAnswer(call -> {
+            call.getArgument(1, Runnable.class).run();
+            try {
+                return stopped.await(5, TimeUnit.SECONDS) ? "finished" : "timeout";
+            } catch (final InterruptedException canceled) {
+                stopped.countDown();
+                throw canceled;
+            }
+        });
+        mockMvc.perform(turnPost("speech-clips/0/admission").content("{}"))
+                .andExpect(status().isNoContent());
+        session.invalidate();
+        assertTrue(stopped.await(5, TimeUnit.SECONDS));
+        connectBrowser();
+        when(llamaCppService.generate(any(ChatRequest.class), any())).thenReturn("new reply");
+        assertEquals("new reply", completionForTurn(UUID.randomUUID().toString()));
     }
 
     /** Token counting receives a stable error when native inference is disabled. */
@@ -170,7 +303,8 @@ class ChatControllerTest {
     @Test
     void delegatesModelSelectionAndDeletionToTheBackend() {
         final var catalog = mock(ModelCatalogService.class);
-        final var controller = new ModelEntryController(catalog, Optional.of(llamaCppService), new ObjectMapper(), mock(jakarta.validation.Validator.class));
+        final var controller = new ModelEntryController(catalog, Optional.of(llamaCppService),
+                new ObjectMapper(), mock(jakarta.validation.Validator.class));
         controller.postLoad(7L);
         controller.deleteModelEntry(7L);
         verify(llamaCppService).selectModel(7L);
@@ -178,7 +312,11 @@ class ChatControllerTest {
         verifyNoInteractions(catalog);
     }
 
-    /** @throws Exception if allocation diagnostics cannot be read over HTTP */
+    /**
+     * Verifies the model identity and concurrency reported after an allocation failure.
+     *
+     * @throws Exception if allocation diagnostics cannot be read over HTTP
+     */
     @Test
     void returnsModelSpecificMemoryDiagnostics() throws Exception {
         final var failure = mock(ModelMemoryException.class);
@@ -188,7 +326,7 @@ class ChatControllerTest {
         when(failure.getConcurrentSpeechContexts()).thenReturn(4);
         when(failure.getMessage()).thenReturn("Lower concurrent contexts");
         when(llamaCppService.generateTts(any())).thenThrow(failure);
-        mockMvc.perform(turnPost("speech-clips/0").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(turnPost("speech-clips/0").content("{}"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.code").value("MODEL_OUT_OF_MEMORY"))
                 .andExpect(jsonPath("$.modelLabel").value("Parler"))
@@ -277,7 +415,11 @@ class ChatControllerTest {
                 .andExpect(jsonPath("$.messages[0].content").value("Hello model"));
     }
 
-    /** @throws Exception if the restore request fails */
+    /**
+     * Checks that a restored selection reaches the native backend.
+     *
+     * @throws Exception if the restore request fails
+     */
     @Test
     void resetsNativeSelectionAfterRestoringTheCatalog() throws Exception {
         final Long modelId = 47L;
@@ -303,7 +445,6 @@ class ChatControllerTest {
         when(llamaCppService.generate(any(ChatRequest.class), any())).thenReturn("I am doing well!");
 
         mockMvc.perform(turnPost("completion")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"modelEntryId":47,"chatParams":{"contextSize":512,"uBatchSize":32,"topK":17},
                         "messages":[{"role":"user","content":"How are you?"}]}
@@ -311,7 +452,12 @@ class ChatControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("I am doing well!"));
 
-        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
+        verifyCompletionPrompt();
+    }
+
+    /** Verifies the selected model and sampling settings passed to the native backend. */
+    private void verifyCompletionPrompt() {
+        final var captor = ArgumentCaptor.forClass(ChatRequest.class);
         verify(llamaCppService).generate(captor.capture(), any());
         ChatRequest request = captor.getValue();
         assertEquals(47L, request.getModelEntryId());
@@ -321,12 +467,16 @@ class ChatControllerTest {
         assertEquals("How are you?", request.getMessages().get(0).getContent());
     }
 
-    /** @throws Exception if posting a summary request fails */
+    /**
+     * Checks both the summary model and the chat model to restore.
+     *
+     * @throws Exception if posting a summary request fails
+     */
     @Test
     void receivesBothModelIdsForSummary() throws Exception {
         when(llamaCppService.summarize(any(SummaryRequest.class))).thenReturn("Conversation summary");
 
-        mockMvc.perform(turnPost("summary").contentType(MediaType.APPLICATION_JSON)
+        mockMvc.perform(turnPost("summary")
                 .content("""
                         {"modelEntryId":51,"chatModelId":47,"chatParams":{"contextSize":512},
                         "messages":[{"role":"user","content":"Earlier message"}]}
@@ -343,55 +493,91 @@ class ChatControllerTest {
         assertEquals("Earlier message", request.messages().get(0).getContent());
     }
 
-    /** @throws Exception if a resumable request fails */
+    /**
+     * Exercises step identity across retries and acknowledgement.
+     *
+     * @throws Exception if a resumable request fails
+     */
     @Test
     void reattachesToTheSameInferenceStepUntilTheTurnIsReleased() throws Exception {
         final String turn = UUID.randomUUID().toString();
         when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenReturn("first clip", "second clip", "new clip");
 
-        mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/0", turn)
-                .header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isOk()).andExpect(content().string("first clip"));
-        mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/1", turn)
-                .header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isOk()).andExpect(content().string("second clip"));
-        mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/0", turn)
-                .header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isOk()).andExpect(content().string("first clip"));
-        mockMvc.perform(delete("/v1/chat/turns/" + turn)).andExpect(status().isNoContent());
-        mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/0", turn)
-                .header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isOk()).andExpect(content().string("new clip"));
+        assertEquals("first clip", clipForTurn(turn, 0, "{}"));
+        assertEquals("second clip", clipForTurn(turn, 1, "{}"));
+        assertEquals("first clip", clipForTurn(turn, 0, "{}"));
+        mockMvc.perform(delete("/v1/chat/turns/" + turn).session(session)).andExpect(status().isNoContent());
+        assertEquals("new clip", clipForTurn(turn, 0, "{}"));
     }
 
-    /** @throws Exception if an HTTP request fails */
+    /**
+     * Sends a speech request using the current browser's session.
+     *
+     * @param turn browser turn ID
+     * @param index clip position
+     * @param body serialized speech request
+     * @return clip response
+     * @throws Exception if synthesis fails
+     */
+    private String clipForTurn(final String turn, final int index, final String body) throws Exception {
+        return mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/{index}", turn, index).session(session)
+                .header("X-Chat-Server", serverId).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    }
+
+    /**
+     * Rejects stale server identities before dispatching native inference.
+     *
+     * @throws Exception if an HTTP request fails
+     */
     @Test
     void refusesToStartInferenceForTurnsFromAnotherServer() throws Exception {
         final UUID previousServer = UUID.randomUUID();
         for (final String endpoint : List.of("completion", "encoders/0", "classifiers/0", "speech-clips/0", "speech-stream")) {
-            mockMvc.perform(post("/v1/chat/turns/{id}/" + endpoint, UUID.randomUUID())
+            mockMvc.perform(post("/v1/chat/turns/{id}/" + endpoint, UUID.randomUUID()).session(session)
                     .header("X-Chat-Server", previousServer)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(endpoint.equals("speech-stream") ? "{}" : "{\"embeddings\":[[0.5]]}"))
                     .andExpect(status().isGone());
         }
-        mockMvc.perform(post("/v1/chat/turns/{id}/completion", UUID.randomUUID())
+        mockMvc.perform(post("/v1/chat/turns/{id}/completion", UUID.randomUUID()).session(session)
                 .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(llamaCppService);
     }
 
-    /** @throws Exception if a speech request or its reattachment fails */
+    /**
+     * Confirms distinct speech steps run concurrently in the same HTTP session.
+     *
+     * @throws Exception if a speech request or its reattachment fails
+     */
     @Test
     void runsSeparateSpeechStepsTogether() throws Exception {
         final String turn = UUID.randomUUID().toString();
         final CountDownLatch started = new CountDownLatch(2);
         final CountDownLatch finish = new CountDownLatch(1);
-        final var clients = Executors.newFixedThreadPool(2);
+        blockSpeech(started, finish);
+        try {
+            final var first = clients.submit(() -> clipForTurn(turn, 0, speechPrompt("first clip")));
+            final var second = clients.submit(() -> clipForTurn(turn, 1, speechPrompt("second clip")));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            finish.countDown();
+            assertEquals("first clip", first.get(5, TimeUnit.SECONDS));
+            assertEquals("second clip", second.get(5, TimeUnit.SECONDS));
+            assertEquals("second clip", clipForTurn(turn, 1, "{}"));
+            verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class));
+        } finally {
+            finish.countDown();
+        }
+    }
+
+    /**
+     * Holds both speech workers until the test has observed concurrent generation.
+     *
+     * @param started worker start signals
+     * @param finish permission to finish
+     */
+    private void blockSpeech(final CountDownLatch started, final CountDownLatch finish) {
         when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenAnswer(invocation -> {
             final TtsClipRequest request = invocation.getArgument(0);
             assertEquals(2, request.getTtsParams().concurrentContexts());
@@ -399,44 +585,32 @@ class ChatControllerTest {
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return request.getMessages().get(0).getContent();
         });
-        try {
-            final var first = clients.submit(() -> mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/0", turn)
-                    .header("X-Chat-Server", turns.getServerId())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content("""
-                            {"ttsParams":{"concurrentContexts":2,"streamGeneration":false,"repeatPenalty":1},"messages":[{"role":"user","content":"first clip"}]}
-                            """))
-                    .andExpect(status().isOk()).andExpect(content().string("first clip")));
-            final var second = clients.submit(() -> mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/1", turn)
-                    .header("X-Chat-Server", turns.getServerId())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content("""
-                            {"ttsParams":{"concurrentContexts":2,"streamGeneration":false,"repeatPenalty":1},"messages":[{"role":"user","content":"second clip"}]}
-                            """))
-                    .andExpect(status().isOk()).andExpect(content().string("second clip")));
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-            finish.countDown();
-            first.get(5, TimeUnit.SECONDS);
-            second.get(5, TimeUnit.SECONDS);
-            mockMvc.perform(post("/v1/chat/turns/{id}/speech-clips/1", turn)
-                    .header("X-Chat-Server", turns.getServerId())
-                    .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                    .andExpect(status().isOk()).andExpect(content().string("second clip"));
-            verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class));
-        } finally {
-            finish.countDown();
-            clients.shutdownNow();
-        }
     }
 
-    /** @throws Exception if the clip cannot be retried after a capacity response */
+    /**
+     * Builds a request for one of two concurrent clips.
+     *
+     * @param text spoken text
+     * @return JSON request body
+     */
+    private static String speechPrompt(final String text) {
+        return """
+                {"ttsParams":{"concurrentContexts":2,"streamGeneration":false,"repeatPenalty":1},
+                "messages":[{"role":"user","content":"%s"}]}
+                """.formatted(text);
+    }
+
+    /**
+     * Retries a refused clip once a speech context becomes available.
+     *
+     * @throws Exception if the clip cannot be retried after a capacity response
+     */
     @Test
     void declinesBusyContextsWithoutCachingTheFailure() throws Exception {
         final UUID turn = UUID.randomUUID();
         when(llamaCppService.generateTts(any(TtsClipRequest.class)))
                 .thenThrow(new SpeechCapacityException()).thenReturn("AQI=");
-        final var request = post("/v1/chat/turns/{id}/speech-clips/0", turn).header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}");
+        final var request = turnPost(turn, "speech-clips/0").content("{}");
         mockMvc.perform(request)
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", "1"))
@@ -446,21 +620,17 @@ class ChatControllerTest {
         verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class));
     }
 
-    /** @throws Exception if admission or result retrieval fails */
+    /**
+     * Confirms a client can rejoin admitted speech before audio is ready.
+     *
+     * @throws Exception if admission or result retrieval fails
+     */
     @Test
     void acknowledgesAdmissionBeforeAudioAndLetsRefusedClipsRetry() throws Exception {
         final UUID turn = UUID.randomUUID();
         final CountDownLatch finishAudio = new CountDownLatch(1);
-        when(llamaCppService.generateTts(any(TtsClipRequest.class), any(Runnable.class)))
-                .thenThrow(new SpeechCapacityException())
-                .thenAnswer(invocation -> {
-                    invocation.getArgument(1, Runnable.class).run();
-                    assertTrue(finishAudio.await(5, TimeUnit.SECONDS));
-                    return "AQI=";
-                });
-        final var admission = post("/v1/chat/turns/{id}/speech-clips/0/admission", turn)
-                .header("X-Chat-Server", turns.getServerId())
-                .contentType(MediaType.APPLICATION_JSON).content("{}");
+        deferAdmittedAudio(finishAudio);
+        final var admission = turnPost(turn, "speech-clips/0/admission").content("{}");
         try {
             mockMvc.perform(admission)
                     .andExpect(status().isTooManyRequests())
@@ -470,57 +640,118 @@ class ChatControllerTest {
         } finally {
             finishAudio.countDown();
         }
-        mockMvc.perform(get("/v1/chat/turns/{id}/speech-clips/0", turn)
-                .header("X-Chat-Server", turns.getServerId()))
+        mockMvc.perform(get("/v1/chat/turns/{id}/speech-clips/0", turn).session(session)
+                .header("X-Chat-Server", serverId))
                 .andExpect(status().isOk()).andExpect(content().string("AQI="));
         verify(llamaCppService, times(2)).generateTts(any(TtsClipRequest.class), any(Runnable.class));
     }
 
-    /** @throws Exception if either client fails to receive the shared result */
+    /**
+     * Rejects the first attempt and holds the successful retry open after admission.
+     *
+     * @param finishAudio signal to publish the final clip
+     */
+    private void deferAdmittedAudio(final CountDownLatch finishAudio) {
+        when(llamaCppService.generateTts(any(TtsClipRequest.class), any(Runnable.class)))
+                .thenThrow(new SpeechCapacityException())
+                .thenAnswer(invocation -> {
+                    invocation.getArgument(1, Runnable.class).run();
+                    assertTrue(finishAudio.await(5, TimeUnit.SECONDS));
+                    return "AQI=";
+                });
+    }
+
+    /**
+     * Verifies partial UTF-8 previews and deduplication across concurrent requests.
+     *
+     * @throws Exception if either client fails to receive the shared result
+     */
     @Test
     void previewsCompleteCharactersAndLetsAnotherRequestJoinTheCompletion() throws Exception {
         final String turn = UUID.randomUUID().toString();
-        final CountDownLatch started = new CountDownLatch(1);
-        final CountDownLatch nextPiece = new CountDownLatch(1);
-        final CountDownLatch published = new CountDownLatch(1);
-        final CountDownLatch finish = new CountDownLatch(1);
-        final var clients = Executors.newFixedThreadPool(2);
-        final byte[] emoji = "😀".getBytes(StandardCharsets.UTF_8);
+        final var preview = new PreviewSignals();
         final String reply = "One 😀 reply";
+        publishInPieces(preview, reply);
+        try {
+            final var initial = clients.submit(() -> completionForTurn(turn));
+            assertTrue(preview.started.await(5, TimeUnit.SECONDS));
+            final var resumed = clients.submit(() -> completionForTurn(turn));
+            verifyPartialPreviews(turn, preview);
+            assertEquals(reply, initial.get(5, TimeUnit.SECONDS));
+            assertEquals(reply, resumed.get(5, TimeUnit.SECONDS));
+            verifyPreview(turn, reply, true);
+            verify(llamaCppService).generate(any(ChatRequest.class), any());
+        } finally {
+            preview.unblock();
+        }
+    }
+
+    /** Coordinates the two halves of a split UTF-8 character. */
+    private static final class PreviewSignals {
+        /** First half published. */
+        private final CountDownLatch started = new CountDownLatch(1);
+        /** Permission to publish the second half. */
+        private final CountDownLatch nextPiece = new CountDownLatch(1);
+        /** Both halves published. */
+        private final CountDownLatch published = new CountDownLatch(1);
+        /** Permission to complete the response. */
+        private final CountDownLatch finish = new CountDownLatch(1);
+
+        /** Releases a blocked worker after a failed assertion. */
+        private void unblock() {
+            nextPiece.countDown();
+            finish.countDown();
+        }
+    }
+
+    /**
+     * Splits the emoji across consecutive token callbacks.
+     *
+     * @param preview worker synchronization
+     * @param reply final generated text
+     */
+    private void publishInPieces(final PreviewSignals preview, final String reply) {
+        final byte[] emoji = "😀".getBytes(StandardCharsets.UTF_8);
         when(llamaCppService.generate(any(ChatRequest.class), any())).thenAnswer(invocation -> {
             final Consumer<byte[]> onPiece = invocation.getArgument(1);
             onPiece.accept("One ".getBytes(StandardCharsets.UTF_8));
             onPiece.accept(Arrays.copyOfRange(emoji, 0, 2));
-            started.countDown();
-            assertTrue(nextPiece.await(5, TimeUnit.SECONDS));
+            preview.started.countDown();
+            assertTrue(preview.nextPiece.await(5, TimeUnit.SECONDS));
             onPiece.accept(Arrays.copyOfRange(emoji, 2, emoji.length));
-            published.countDown();
-            assertTrue(finish.await(5, TimeUnit.SECONDS));
+            preview.published.countDown();
+            assertTrue(preview.finish.await(5, TimeUnit.SECONDS));
             return reply;
         });
+    }
 
-        try {
-            final var initial = clients.submit(() -> completionForTurn(turn));
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-            final var resumed = clients.submit(() -> completionForTurn(turn));
-            mockMvc.perform(get("/v1/chat/turns/" + turn + "/preview"))
-                    .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                    .andExpect(jsonPath("$.text").value("One ")).andExpect(jsonPath("$.complete").value(false));
-            nextPiece.countDown();
-            assertTrue(published.await(5, TimeUnit.SECONDS));
-            mockMvc.perform(get("/v1/chat/turns/" + turn + "/preview"))
-                    .andExpect(jsonPath("$.text").value("One 😀")).andExpect(jsonPath("$.complete").value(false));
-            finish.countDown();
-            assertEquals(reply, initial.get(5, TimeUnit.SECONDS));
-            assertEquals(reply, resumed.get(5, TimeUnit.SECONDS));
-            mockMvc.perform(get("/v1/chat/turns/" + turn + "/preview"))
-                    .andExpect(jsonPath("$.text").value(reply)).andExpect(jsonPath("$.complete").value(true));
-            verify(llamaCppService).generate(any(ChatRequest.class), any());
-        } finally {
-            nextPiece.countDown();
-            finish.countDown();
-            clients.shutdownNow();
-        }
+    /**
+     * Checks both snapshots while the worker is blocked at known token boundaries.
+     *
+     * @param turn browser turn ID
+     * @param preview worker synchronization
+     * @throws Exception if polling fails
+     */
+    private void verifyPartialPreviews(final String turn, final PreviewSignals preview) throws Exception {
+        verifyPreview(turn, "One ", false);
+        preview.nextPiece.countDown();
+        assertTrue(preview.published.await(5, TimeUnit.SECONDS));
+        verifyPreview(turn, "One 😀", false);
+        preview.finish.countDown();
+    }
+
+    /**
+     * Verifies the uncached preview seen by the browser.
+     *
+     * @param turn browser turn ID
+     * @param text expected complete characters
+     * @param complete whether generation has finished
+     * @throws Exception if polling fails
+     */
+    private void verifyPreview(final String turn, final String text, final boolean complete) throws Exception {
+        mockMvc.perform(get("/v1/chat/turns/{id}/preview", turn).session(session))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.text").value(text)).andExpect(jsonPath("$.complete").value(complete));
     }
 
     /**
@@ -530,8 +761,8 @@ class ChatControllerTest {
      * @throws Exception if the request fails
      */
     private String completionForTurn(final String turn) throws Exception {
-        return mockMvc.perform(post("/v1/chat/turns/{id}/completion", turn)
-                .header("X-Chat-Server", turns.getServerId())
+        return mockMvc.perform(post("/v1/chat/turns/{id}/completion", turn).session(session)
+                .header("X-Chat-Server", serverId)
                 .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
     }
@@ -548,7 +779,6 @@ class ChatControllerTest {
         when(llamaCppService.generate(any(ChatRequest.class), any())).thenThrow(new IllegalStateException("Failed"));
 
         mockMvc.perform(turnPost("completion")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.message").value("Failed"));
@@ -567,7 +797,6 @@ class ChatControllerTest {
                 .thenReturn("{\"result\":\"encoded\"}");
 
         mockMvc.perform(turnPost("encoders/0")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
                 .andExpect(status().isOk())
                 .andExpect(content().string("{\"result\":\"encoded\"}"));
@@ -588,7 +817,6 @@ class ChatControllerTest {
                 .when(llamaCppService).encode(any(ChatRequest.class));
 
         mockMvc.perform(turnPost("encoders/0")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.message").value("Error"));
@@ -605,7 +833,6 @@ class ChatControllerTest {
         when(llamaCppService.generateTts(any(TtsClipRequest.class))).thenReturn("AQI=");
 
         mockMvc.perform(turnPost("speech-clips/0")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"modelEntryId":83,"chatParams":{"contextSize":8192,"batchSize":256,
                         "uBatchSize":64},"ttsParams":{"concurrentContexts":1,"streamGeneration":false,"repeatPenalty":1.2},
@@ -615,6 +842,11 @@ class ChatControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("AQI="));
 
+        verifySpeechPrompt();
+    }
+
+    /** Checks the optional T5 conditioning and the speech profile passed to Parler. */
+    private void verifySpeechPrompt() {
         final var captor = ArgumentCaptor.forClass(TtsClipRequest.class);
         verify(llamaCppService).generateTts(captor.capture());
         final TtsClipRequest request = captor.getValue();
@@ -627,29 +859,56 @@ class ChatControllerTest {
         assertEquals(0.75F, request.getEmbeddings()[0][1]);
     }
 
-    /** @throws Exception if the streamed request or its replay fails */
+    /**
+     * Checks stream replay and completed clip indexes against the same session.
+     *
+     * @throws Exception if the streamed request or its replay fails
+     */
     @Test
     void rejoinsTheServerSideSpeechStream() throws Exception {
         final UUID turn = UUID.randomUUID();
+        when(llamaCppService.generate(any(ChatRequest.class), any())).thenReturn("First sentence. Second sentence.");
+        completionForTurn(turn.toString());
+        when(llamaCppService.generateTtsStream(any(TtsStreamRequest.class), eq(turn), any(ChatTurnService.class)))
+                .thenAnswer(call -> {
+                    call.getArgument(2, ChatTurnService.class).runSpeechStreamClips(turn, 2, 1, clip -> "AQI=");
+                    return "UklGRg==";
+                });
+        replayStream(turn);
+        verifyStreamPlan(turn);
+        mockMvc.perform(get("/v1/chat/turns/{id}/preview", turn).session(session))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.completedSpeechClips[0]").value(0))
+                .andExpect(jsonPath("$.completedSpeechClips[1]").value(1));
+        mockMvc.perform(delete("/v1/chat/turns/" + turn).session(session)).andExpect(status().isNoContent());
+    }
+
+    /**
+     * Submits the same stream twice to simulate reconnecting.
+     *
+     * @param turn browser turn ID
+     * @throws Exception if either request fails
+     */
+    private void replayStream(final UUID turn) throws Exception {
         final String payload = """
                 {"modelEntryId":90,"chatParams":{"contextSize":512},"clips":[
                     {"text":"First clip.","embeddingIndex":0},{"text":"Second clip."}
                 ],"embeddings":[[[0.5,0.6]]],
                 "ttsParams":{"concurrentContexts":2,"streamGeneration":true,"repeatPenalty":1,"playSteps":96,"stride":8192}}
                 """;
-        final var captured = ArgumentCaptor.forClass(TtsStreamRequest.class);
-        turns.complete(turn, preview -> "First sentence. Second sentence.");
-        when(llamaCppService.generateTtsStream(any(TtsStreamRequest.class), eq(turn), eq(turns)))
-                .thenAnswer(call -> {
-                    turns.runSpeechStreamClips(turn, 2, 1, clip -> "AQI=");
-                    return "UklGRg==";
-                });
         for (int attempt = 0; attempt < 2; attempt++) {
-            mockMvc.perform(post("/v1/chat/turns/{id}/speech-stream", turn).header("X-Chat-Server", turns.getServerId())
-                    .contentType(MediaType.APPLICATION_JSON).content(payload))
+            mockMvc.perform(turnPost(turn, "speech-stream").content(payload))
                     .andExpect(status().isOk()).andExpect(content().string("UklGRg=="));
         }
-        verify(llamaCppService).generateTtsStream(captured.capture(), eq(turn), eq(turns));
+    }
+
+    /**
+     * Checks the single stream plan delivered to the backend.
+     *
+     * @param turn browser turn ID
+     */
+    private void verifyStreamPlan(final UUID turn) {
+        final var captured = ArgumentCaptor.forClass(TtsStreamRequest.class);
+        verify(llamaCppService).generateTtsStream(captured.capture(), eq(turn), any(ChatTurnService.class));
         final TtsStreamRequest request = captured.getValue();
         assertEquals(512, request.chatParams().getContextSize());
         assertEquals(96, request.ttsParams().playSteps());
@@ -657,10 +916,6 @@ class ChatControllerTest {
         assertEquals(List.of(new TtsStreamClip("First clip.", 0),
                 new TtsStreamClip("Second clip.", null)), request.clips());
         assertEquals(0.5f, request.embeddings().get(0)[0][0]);
-        mockMvc.perform(get("/v1/chat/turns/{id}/preview", turn))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.completedSpeechClips[0]").value(0))
-                .andExpect(jsonPath("$.completedSpeechClips[1]").value(1));
-        mockMvc.perform(delete("/v1/chat/turns/" + turn)).andExpect(status().isNoContent());
     }
 
     /**
@@ -693,7 +948,6 @@ class ChatControllerTest {
                 .thenThrow(new IllegalStateException("Failed"));
 
         mockMvc.perform(turnPost("speech-clips/0")
-                .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(requestParams)))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.message").value("Failed"));

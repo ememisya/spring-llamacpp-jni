@@ -12,13 +12,21 @@ import org.springframework.data.repository.query.Param;
 /** Persistence for the model catalog. */
 public interface ModelEntryRepository extends JpaRepository<ModelEntry, Long> {
 
-    /** @return working registrations in catalog order */
+    /**
+     * Excludes snapshot-owned registrations from the model picker.
+     *
+     * @return working registrations in catalog order
+     */
     @Query("select model from ModelEntry model where model.snapshotState is null "
             + "order by model.catalogOrder asc nulls last, model.id asc")
     List<ModelEntry> listWorkingModels();
 
-    /** @param id model ID
-     * @return working registration */
+    /**
+     * Looks up a single registration in the working catalog.
+     *
+     * @param id model ID
+     * @return working registration
+     */
     Optional<ModelEntry> findByIdAndSnapshotStateIsNull(Long id);
 
     /**

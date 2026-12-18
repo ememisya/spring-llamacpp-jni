@@ -18,7 +18,14 @@ export async function sendRequest<T>(
   const { bootstrap, ...settings } = options
   const client = bootstrap ? axios : request
   const url = bootstrap ? config.url : relativeUrl(config.url)
-  const { data } = await client.request<T>({ ...settings, ...config, url })
+  // Turn retries and previews must carry the same session cookie across origins.
+  const withCredentials = config.url.startsWith('/v1/chat/turns/')
+  const { data } = await client.request<T>({
+    ...settings,
+    ...config,
+    url,
+    withCredentials,
+  })
   return data
 }
 
