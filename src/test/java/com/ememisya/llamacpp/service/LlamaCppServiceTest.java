@@ -2,6 +2,7 @@ package com.ememisya.llamacpp.service;
 
 import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.config.ChatTurnProperties;
+import com.ememisya.llamacpp.domain.FluxParams;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.FeatureLoadOrder;
@@ -10,12 +11,17 @@ import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.jni.LlamaCpp;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.ImageProgress;
+import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.model.TtsStreamClip;
+import java.io.ByteArrayInputStream;
+import java.nio.file.Path;
+import javax.imageio.ImageIO;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -74,6 +80,9 @@ class LlamaCppServiceTest {
     /** Records calls to the native model. */
     private final LlamaCpp bridge = mock(LlamaCpp.class);
 
+    /** Readable fixture paths for the mocked image backend. */
+    private final Path fixture = Path.of("pom.xml");
+
     /** Backend under test. */
     private final LlamaCppService service = new LlamaCppService(catalog);
 
@@ -81,6 +90,83 @@ class LlamaCppServiceTest {
     @BeforeEach
     void replaceNativeBridge() {
         ReflectionTestUtils.setField(service, "llama", bridge);
+    }
+
+    /** Verifies that both guidance inputs and the graph budget cross the JNI boundary. */
+    @Test
+    void forwardsKleinBaseConditioning() {
+        final var model = new ModelEntry("Base", fixture.toString(), -1, ModelPurpose.FLUX_3_KLEIN_BASE);
+        ReflectionTestUtils.setField(model, "fluxParams", new FluxParams(64, 64, 5, 16, 4, 7, 65536, 0.6f));
+        when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
+                new ModelEntry("Qwen", fixture.toString(), -1, ModelPurpose.FLUX_ENCODER), model,
+                new ModelEntry("VAE", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 512, null, null, null, null));
+        when(bridge.generateImage(any(), any(), any(), eq("Sky".getBytes(StandardCharsets.UTF_8)),
+                eq(64), eq(64), eq(5), eq(16f), eq(512), eq(-1), eq(-1), eq(7), eq(3), eq(4f),
+                any(), eq(1f), any(), any(), any(), any(), eq(65536), eq(false), eq(0.6f),
+                eq("clouds".getBytes(StandardCharsets.UTF_8)), any())).thenAnswer(call -> {
+                    final var callback = call.getArgument(24, java.util.function.IntConsumer.class);
+                    callback.accept(0);
+                    callback.accept(1);
+                    callback.accept(5);
+                    return new int[64 * 64];
+                });
+        final var updates = new java.util.ArrayList<ImageProgress>();
+        assertTrue(service.generateImage(new ImageRequest("Sky", "clouds", null, false), updates::add).startsWith("iVBOR"));
+        assertEquals(List.of(new ImageProgress(ImageProgress.Stage.PREPARING),
+                new ImageProgress(ImageProgress.Stage.ENCODING), new ImageProgress(ImageProgress.Stage.DENOISING, 0, 5),
+                new ImageProgress(ImageProgress.Stage.DENOISING, 1, 5), new ImageProgress(ImageProgress.Stage.DECODING, 5, 5)),
+                updates);
+        model.configure("Distilled", fixture.toString(), -1, ModelPurpose.FLUX);
+        assertThrows(IllegalArgumentException.class, () -> service.generateImage(new ImageRequest("Sky", "clouds", null, false), updates::add));
+        service.shutdown();
+    }
+
+    /**
+     * Evicts the resident model and encodes RGB pixels without changing the selected model.
+     * @throws Exception if the returned PNG cannot be decoded
+     */
+    @Test
+    void generatesImageWithoutChangingChatSelection() throws Exception {
+        final var chat = model(10L, ModelPurpose.CHAT);
+        when(catalog.requireModel(10L)).thenReturn(chat);
+        when(bridge.loadModel(chat.getPath(), 0)).thenReturn(10L);
+        service.selectModel(10L);
+        final var transformer = new ModelEntry("Image", fixture.toString(), -1, ModelPurpose.FLUX);
+        ReflectionTestUtils.setField(transformer, "fluxParams", new FluxParams(64, 64, 4, 12.5f, 1.25f, 42));
+        when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
+                new ModelEntry("Encoder", fixture.toString(), 12, ModelPurpose.FLUX_ENCODER), transformer,
+                new ModelEntry("Decoder", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 320,
+                null, null, null, null));
+        final int[] pixels = new int[64 * 64];
+        pixels[0] = 0x987654;
+        when(bridge.generateImage(any(), any(), any(), eq("🌲".getBytes(StandardCharsets.UTF_8)),
+                eq(64), eq(64), eq(4), eq(12.5f), eq(320), eq(12), eq(-1), eq(42),
+                eq(3), eq(1.25f), any(), eq(1f), any(), any(), any(), any(), eq(32768), eq(false), eq(0.75f), any(), any())).thenReturn(pixels);
+        final var png = Base64.getDecoder().decode(service.generateImage(new ImageRequest("🌲", null, List.of(), false), ignored -> { }));
+        final var image = ImageIO.read(new ByteArrayInputStream(png));
+        assertEquals(64, image.getWidth());
+        assertEquals(0xff987654, image.getRGB(0, 0));
+        assertEquals(10L, service.getSelectedModelId());
+        final var order = inOrder(bridge);
+        order.verify(bridge).freeModel(10L);
+        order.verify(bridge).generateImage(any(), any(), any(), any(), eq(64), eq(64), eq(4), eq(12.5f),
+                eq(320), eq(12), eq(-1), eq(42),
+                eq(3), eq(1.25f), any(), eq(1f), any(), any(), any(), any(), eq(32768), eq(false), eq(0.75f), any(), any());
+        service.shutdown();
+    }
+
+    /** Rejects missing image files before allocating or releasing any weights. */
+    @Test
+    void rejectsMissingImageWeights() {
+        when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
+                new ModelEntry("Encoder", fixture.toString(), -1, ModelPurpose.FLUX_ENCODER),
+                new ModelEntry("Image", fixture.toString(), -1, ModelPurpose.FLUX),
+                new ModelEntry("Decoder", "missing.safetensors", -1, ModelPurpose.FLUX_VAE), 320,
+                null, null, null, null));
+        assertTrue(assertThrows(IllegalStateException.class, () -> service.generateImage(new ImageRequest("sky", null, List.of(), false), ignored -> { }))
+                .getMessage().contains("Decoder"));
+        assertThrows(IllegalArgumentException.class, () -> new FluxParams(513, 512, 16, 16, 1, null));
+        verifyNoInteractions(bridge);
     }
 
     /** Completes on the preferred chat model even when speech left Parler in memory. */

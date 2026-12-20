@@ -24,12 +24,15 @@ function isScoreMap(value: unknown): boolean {
 
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!isRecord(value)) return false
-  const { id, role, content, audio, emotion, sentenceEmotions } = value
+  const { id, role, content, audio, imageDetails, emotion, sentenceEmotions } =
+    value
   return (
     typeof content === 'string' &&
     (role === 'assistant' || role === 'user' || role === 'system') &&
     (id === undefined || typeof id === 'string' || isSafeInteger(id)) &&
     (audio === undefined || isStringList(audio)) &&
+    (imageDetails === undefined ||
+      (isRecord(imageDetails) && typeof imageDetails.prompt === 'string')) &&
     (emotion === undefined || isScoreMap(emotion)) &&
     (sentenceEmotions === undefined ||
       (Array.isArray(sentenceEmotions) &&
@@ -111,6 +114,8 @@ export function persistChatStores(
     const chatList = chat.messages.map((message) => {
       const copy = { ...message }
       delete copy.audio
+      delete copy.imagePng
+      delete copy.imageReferences
       return copy
     })
     const snapshot: StoredChat = {

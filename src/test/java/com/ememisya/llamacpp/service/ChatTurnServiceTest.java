@@ -3,6 +3,7 @@ package com.ememisya.llamacpp.service;
 import com.ememisya.llamacpp.config.ChatTurnProperties;
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
+import com.ememisya.llamacpp.model.ImageProgress;
 import java.time.Duration;
 import java.time.Clock;
 import java.time.Instant;
@@ -52,6 +53,34 @@ class ChatTurnServiceTest {
         workers = new ChatTurnWorkers(new ChatTurnProperties(capacity, Duration.ofSeconds(5), Duration.ofHours(1), 2),
                 clock);
         return workers.chatTurnService();
+    }
+
+    /** Progress must remain available to browser polls while native inference is busy. */
+    @Test
+    void readsLiveImageProgressWithoutWaitingForGeneration() {
+        final var session = openSession(2);
+        final var id = UUID.randomUUID();
+        final var ready = new CountDownLatch(1);
+        final var release = new CountDownLatch(1);
+        final var progress = new ImageProgress(ImageProgress.Stage.DENOISING, 4, 12);
+        assertEquals(ImageProgress.Stage.QUEUED, session.imageProgress(id).stage());
+        final var pending = CompletableFuture.supplyAsync(() -> session.image(id, publish -> {
+            publish.accept(progress);
+            ready.countDown();
+            await(release);
+            return "png";
+        }));
+        try {
+            await(ready);
+            assertEquals(progress, session.imageProgress(id));
+            assertEquals(ImageProgress.Stage.QUEUED, session.imageProgress(UUID.randomUUID()).stage());
+            assertFalse(pending.isDone());
+        } finally {
+            release.countDown();
+        }
+        assertEquals("png", pending.join());
+        assertEquals(ImageProgress.Stage.COMPLETE, session.imageProgress(id).stage());
+        assertEquals("png", session.image(id, publish -> "duplicate"));
     }
 
     /** Stops workers even when an assertion interrupts a concurrent scenario. */

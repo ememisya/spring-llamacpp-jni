@@ -114,7 +114,7 @@ public class ChatStateService {
         state.setChatFlow(copyFlow(copies));
         state.setActiveModel(findModel(copies, activeId));
         states.flush();
-        return describe(state, copies, registrations, activeId, savedConfiguration(state));
+        return describe(state, copies, registrations, activeId, savedConfiguration(state), Map.of());
     }
 
     /**
@@ -167,10 +167,14 @@ public class ChatStateService {
      */
     private FeatureSlots copySlots(final Map<Long, ModelEntry> copies) {
         final FeatureSlots slots = catalog.getFeatureSlots();
-        final FeatureSlots savedSlots = new FeatureSlots(findModel(copies, slots.getBertModelId()),
-                findModel(copies, slots.getT5ModelId()), findModel(copies, slots.getTtsModelId()),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder());
-        savedSlots.setSummaryModel(findModel(copies, slots.getSummaryModelId()));
+        final var savedSlots = new FeatureSlots();
+        savedSlots.configure(slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder());
+        for (final FeatureSlot slot : FeatureSlot.values()) {
+            final ModelEntry entry = slot.read.apply(slots);
+            if (entry != null) {
+                slot.assign.accept(savedSlots, findModel(copies, entry.getId()));
+            }
+        }
         return savedSlots;
     }
 
@@ -210,7 +214,8 @@ public class ChatStateService {
         final Long activeId = findId(restoredIds, activeSourceId(state));
         final Long selectedId = activeId != null ? activeId : working.values().stream()
                 .filter(model -> model.getPurpose() == ModelPurpose.CHAT).findFirst().map(ModelEntry::getId).orElse(null);
-        return describe(state, working, working, selectedId, new ChatStateConfiguration(restoredSlots, chatFlow.list()));
+        return describe(state, working, working, selectedId, new ChatStateConfiguration(restoredSlots, chatFlow.list()),
+                restoredIds);
     }
 
     /**
@@ -285,10 +290,7 @@ public class ChatStateService {
     private FeatureSlotsRequest restoreConfiguration(final ChatStateConfiguration settings,
             final Map<Long, Long> restoredIds, final Map<Long, ModelEntry> working) {
         final FeatureSlotsRequest slots = settings.featureSlots();
-        final FeatureSlotsRequest restored = new FeatureSlotsRequest(findId(restoredIds, slots.bertModelId()),
-                findId(restoredIds, slots.t5ModelId()), findId(restoredIds, slots.ttsModelId()),
-                slots.encoderScope(), slots.ttsScope(), slots.loadOrder(),
-                findId(restoredIds, slots.summaryModelId()));
+        final FeatureSlotsRequest restored = FeatureSlot.remap(slots, id -> findId(restoredIds, id));
         catalog.saveFeatureSlots(restored);
         chatFlow.restore(settings.chatFlow().stream().map(rule -> remapRule(rule, restoredIds)).toList(), working);
         return restored;
@@ -358,7 +360,7 @@ public class ChatStateService {
     private static ChatMessage summaryMessage(final Integer index, final List<ChatMessage> messages,
             final Set<Integer> assigned) {
         if (index == null || index < 0 || index >= messages.size() || !assigned.add(index)
-                || messages.get(index).getRole() == ChatMessageRole.SYSTEM) {
+                || messages.get(index).getRole() == ChatMessageRole.SYSTEM || messages.get(index).hasImage()) {
             throw new IllegalArgumentException("A summary must refer to distinct conversation messages");
         }
         return messages.get(index);
@@ -396,10 +398,7 @@ public class ChatStateService {
      */
     private static ChatStateConfiguration savedConfiguration(final ChatState state) {
         final FeatureSlots slots = state.getFeatureSlots();
-        return new ChatStateConfiguration(new FeatureSlotsRequest(sourceId(slots.getBertModel()),
-                sourceId(slots.getT5Model()), sourceId(slots.getTtsModel()),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder(),
-                sourceId(slots.getSummaryModel())),
+        return new ChatStateConfiguration(FeatureSlot.describe(slots, ChatStateService::sourceId),
                 state.getChatFlow().getRules().stream().map(ChatFlowService::describe).toList());
     }
 
@@ -411,16 +410,20 @@ public class ChatStateService {
      * @param working working registrations used as model references in the response
      * @param activeId selected registration ID
      * @param configuration effective slots and rules
+     * @param restoredIds registration ID changes to apply to image messages
      * @return HTTP state data
      */
     private static ChatStateView describe(final ChatState state, final Map<Long, ModelEntry> models,
-            final Map<Long, ModelEntry> working, final Long activeId, final ChatStateConfiguration configuration) {
+            final Map<Long, ModelEntry> working, final Long activeId, final ChatStateConfiguration configuration,
+            final Map<Long, Long> restoredIds) {
         final Map<Long, ChatParams> profiles = new LinkedHashMap<>();
         models.forEach((id, model) -> profiles.put(id, describeProfile(model.getDefaultChatParams(), working.get(id))));
         final ChatParams active = activeId == null
                 ? describeProfile(state.getUnassignedChatParams(), null) : profiles.get(activeId);
         return new ChatStateView(state.getId(), state.getTimestamp(), activeId, active, profiles,
-                describeRegistrations(models), configuration, state.getMessages(), describeSummaries(state));
+                describeRegistrations(models), configuration,
+                state.getMessages().stream().map(message -> message.restoreImageModel(restoredIds)).toList(),
+                describeSummaries(state));
     }
 
     /**
@@ -434,7 +437,8 @@ public class ChatStateService {
             final ModelEntry model = item.getValue();
             return new ModelRegistration(item.getKey(), model.getLabel(), model.getPath(), model.getGpuLayers(),
                     model.getPurpose(), ModelCatalogService.describeTtsDescriptionRules(model),
-                    model.getSummaryParams(), model.getTtsParams());
+                    model.getSummaryParams(), model.getTtsParams(), model.getAdapterWeight(),
+                    model.getFluxParams());
         }).toList();
     }
 

@@ -6,7 +6,7 @@ import com.ememisya.llamacpp.patch.Patchable;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The active model for each optional stage of speech generation.
+ * The active model for each optional stage of inference.
  *
  * @param bertModelId GoEmotions encoder ID, or null to skip classification
  * @param t5ModelId T5 encoder ID, or null to skip external conditioning
@@ -15,10 +15,28 @@ import org.jspecify.annotations.Nullable;
  * @param ttsScope scope of T5 voice conditioning and Parler synthesis
  * @param loadOrder model residency policy
  * @param summaryModelId optional summary model ID
+ * @param fluxEncoderId Qwen3-VL image text encoder ID
+ * @param fluxModelId FLUX transformer ID
+ * @param fluxVaeId FLUX autoencoder ID
+ * @param fluxClipId CLIP-L text encoder ID
+ * @param fluxT5Id T5-XXL text encoder ID
+ * @param fluxMistralId Mistral Small 3.2 text encoder ID
+ * @param fluxQwenId Qwen3 text encoder ID
+ * @param flux1VaeId FLUX.1 autoencoder ID
+ * @param fluxPupId FLUX.3 prompt upsampler ID
+ * @param fluxLoraId FLUX LoRA adapter ID
  */
 public record FeatureSlotsRequest(@Patchable @Nullable Long bertModelId, @Patchable @Nullable Long t5ModelId,
         @Patchable @Nullable Long ttsModelId, @Patchable SpeechScope encoderScope, @Patchable SpeechScope ttsScope,
         @Patchable FeatureLoadOrder loadOrder,
-        @Patchable @Nullable Long summaryModelId) {
+        @Patchable @Nullable Long summaryModelId, @Patchable @Nullable Long fluxEncoderId,
+        @Patchable @Nullable Long fluxModelId, @Patchable @Nullable Long fluxVaeId,
+        @Patchable @Nullable Long fluxClipId,
+        @Patchable @Nullable Long fluxT5Id,
+        @Patchable @Nullable Long fluxMistralId,
+        @Patchable @Nullable Long fluxQwenId,
+        @Patchable @Nullable Long flux1VaeId,
+        @Patchable @Nullable Long fluxPupId,
+        @Patchable @Nullable Long fluxLoraId) {
 
 }

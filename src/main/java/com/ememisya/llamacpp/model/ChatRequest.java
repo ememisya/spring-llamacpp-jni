@@ -86,7 +86,16 @@ public class ChatRequest {
      * @param messages prompt messages
      */
     public void setMessages(final List<ChatMessage> messages) {
-        this.messages = messages == null ? List.of() : messages;
+        this.messages = textMessages(messages);
+    }
+
+    /**
+     * Keeps image turns out of text inference even for clients that submit a full transcript.
+     * @param messages transcript entries
+     * @return messages for the text model
+     */
+    static List<ChatMessage> textMessages(final List<ChatMessage> messages) {
+        return messages == null ? List.of() : messages.stream().filter(message -> !message.hasImage()).toList();
     }
 
     /**

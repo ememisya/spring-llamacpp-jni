@@ -834,6 +834,17 @@ struct llm_graph_params {
 
     llm_graph_result * res;
 
+    // Borrowed, like the token and embedding inputs in ubatch.
+    struct {
+        ggml_tensor * latents    = nullptr;
+        ggml_tensor * text       = nullptr;
+        ggml_tensor * times      = nullptr;
+        ggml_tensor * positions  = nullptr;
+        ggml_tensor * references = nullptr;
+        ggml_tensor * pooled     = nullptr;
+        struct llama_diffusion_adapter * adapter = nullptr;
+    } diffusion = {};
+
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
     bool allow_reuse(const llm_graph_params & other) const {
@@ -1107,7 +1118,7 @@ struct llm_graph_context {
               ggml_tensor * cur) const;
 
     // do mat_mul, while optionally apply lora and per-tensor scale
-    ggml_tensor * build_lora_mm(
+    virtual ggml_tensor * build_lora_mm(
               ggml_tensor * w,
               ggml_tensor * cur,
               ggml_tensor * w_s = nullptr) const;

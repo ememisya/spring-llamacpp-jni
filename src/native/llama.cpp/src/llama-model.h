@@ -71,6 +71,7 @@ enum llm_type {
     LLM_TYPE_2_9B,
     LLM_TYPE_3B,
     LLM_TYPE_4B,
+    LLM_TYPE_5_6B,
     LLM_TYPE_6B,
     LLM_TYPE_6_9B,
     LLM_TYPE_7B,
@@ -931,7 +932,7 @@ protected:
     std::unique_ptr<impl> pimpl;
 };
 
-llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);
+llama_model * llama_model_create(llm_arch arch, const llama_model_params & params, const gguf_context * metadata = nullptr);
 llama_model * llama_model_create(llama_model_loader & ml, const llama_model_params & params);
 
 // model must inherit from this

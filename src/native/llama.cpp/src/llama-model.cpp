@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params, const gguf_context * metadata) {
     switch (arch) {
         case LLM_ARCH_CLIP:
             return new llama_model_clip(params);
@@ -126,6 +126,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_qwen3tts(params);
         case LLM_ARCH_POCKETTTS:
             return new llama_model_pockettts(params);
+        case LLM_ARCH_FLUX:
+            return llama_model_flux::create(params, metadata);
         case LLM_ARCH_PARLER_TTS:
             return new llama_model_parler_tts(params);
         case LLM_ARCH_PHI2:
@@ -378,8 +380,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
 
 }
 
-llama_model * llama_model_create(llm_arch arch, const llama_model_params & params) {
-    llama_model * model = llama_model_mapping(arch, params);
+llama_model * llama_model_create(llm_arch arch, const llama_model_params & params, const gguf_context * metadata) {
+    llama_model * model = llama_model_mapping(arch, params, metadata);
 
     if (model != nullptr) {
         model->arch = arch;
@@ -397,7 +399,7 @@ llama_model * llama_model_create(llama_model_loader & ml, const llama_model_para
         throw std::runtime_error("unknown model architecture: '" + ml.get_arch_name() + "'");
     }
 
-    return llama_model_create(arch, params);
+    return llama_model_create(arch, params, ml.metadata);
 }
 
 struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata) {
@@ -977,6 +979,7 @@ const char * llm_type_name(llm_type type) {
         case LLM_TYPE_2_9B:          return "2.9B";
         case LLM_TYPE_3B:            return "3B";
         case LLM_TYPE_4B:            return "4B";
+        case LLM_TYPE_5_6B:          return "5.6B";
         case LLM_TYPE_6B:            return "6B";
         case LLM_TYPE_6_9B:          return "6.9B";
         case LLM_TYPE_7B:            return "7B";
@@ -3648,6 +3651,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_NANBEIGE:
         case LLM_ARCH_POCKETTTS:
+        case LLM_ARCH_FLUX:
         case LLM_ARCH_PARLER_TTS:
             return LLAMA_ROPE_TYPE_NORM;
         case LLM_ARCH_BAILINGMOE3:

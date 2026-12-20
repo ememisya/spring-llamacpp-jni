@@ -71,7 +71,7 @@ class ModelCatalogValidationTest {
         ReflectionTestUtils.setField(entry, "id", 5L);
         when(models.findForUpdateById(5L)).thenReturn(Optional.of(entry));
         catalog.save(5L, new ModelEntryRequest("Encoder", "encoder.gguf", 0, ModelPurpose.BERT_ENCODER));
-        verify(slots).clearModel(5L);
+        verify(slots).findWorking();
         assertEquals(ModelPurpose.BERT_ENCODER, entry.getPurpose());
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class, () -> catalog.delete(8L))
                 .getStatusCode());

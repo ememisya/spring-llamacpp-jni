@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.service;
 
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
+import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
 import jakarta.annotation.PreDestroy;
 import java.io.ByteArrayOutputStream;
@@ -40,6 +41,9 @@ public class ChatTurnService {
 
     /** The single text generation step in each turn. */
     private static final Step COMPLETION = new Step("completion", 0);
+
+    /** The image result shared by reconnecting clients. */
+    private static final Step IMAGE = new Step("image", 0);
 
     /** Per-clip results retained during stream assembly. */
     private static final String STREAM_CLIP = "speech-stream-clip";
@@ -93,6 +97,9 @@ public class ChatTurnService {
 
         /** Native token pieces, which can split a UTF-8 character across tokens. */
         private final ByteArrayOutputStream preview = new ByteArrayOutputStream();
+
+        /** Published by the image worker for concurrent progress readers. */
+        private volatile ImageProgress imageProgress = new ImageProgress(ImageProgress.Stage.QUEUED);
 
         /** Last time a client attached to the turn. */
         private Instant lastAccess;
@@ -303,6 +310,32 @@ public class ChatTurnService {
     public String complete(final UUID id, final Function<Consumer<byte[]>, String> inference) {
         return await(attach(id, COMPLETION, (turn, admitted) -> inference.apply(turn.preview::writeBytes),
                 workers.inference, NO_SPEECH_RETRY).result());
+    }
+
+    /**
+     * Runs one image generation per turn, retaining progress across reconnects.
+     * @param id browser turn ID
+     * @param inference image operation receiving the progress consumer
+     * @return generated PNG
+     */
+    public String image(final UUID id, final Function<Consumer<ImageProgress>, String> inference) {
+        return await(attach(id, IMAGE, (turn, admitted) -> inference.apply(update -> turn.imageProgress = update),
+                workers.inference, NO_SPEECH_RETRY).result());
+    }
+
+    /**
+     * Reads the last published stage without taking the inference lock.
+     * @param id browser turn ID
+     * @return the current stage, including when the poll arrives before the upload
+     */
+    public ImageProgress imageProgress(final UUID id) {
+        final Turn turn = turns.get(id);
+        if (turn == null) {
+            return new ImageProgress(ImageProgress.Stage.QUEUED);
+        }
+        final Work work = turn.steps.get(IMAGE);
+        return work != null && work.result().isDone()
+                ? new ImageProgress(ImageProgress.Stage.COMPLETE) : turn.imageProgress;
     }
 
     /**

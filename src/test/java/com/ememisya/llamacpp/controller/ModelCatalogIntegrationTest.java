@@ -6,6 +6,7 @@ import com.ememisya.llamacpp.model.ChatFlowEmotionConditionSettings;
 import com.ememisya.llamacpp.model.ChatFlowJoin;
 import com.ememisya.llamacpp.model.TtsDescriptionRuleSettings;
 import com.ememisya.llamacpp.repository.ChatParamsRepository;
+import com.ememisya.llamacpp.service.ModelCatalogService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ememisya.llamacpp.model.patch.PatchOperation;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -14,9 +15,12 @@ import java.util.ArrayList;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
@@ -24,8 +28,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.util.JsonPathExpectationsHelper;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -45,6 +52,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class ModelCatalogIntegrationTest {
 
+    /** Resolves image pipelines in the same transaction boundaries as real requests. */
+    @Autowired
+    private ModelCatalogService catalog;
+
     /** HTTP test client. */
     @Autowired
     private MockMvc mvc;
@@ -60,6 +71,34 @@ class ModelCatalogIntegrationTest {
     /** Verifies how snapshots and rules are stored. */
     @Autowired
     private JdbcTemplate jdbc;
+
+    /**
+     * Reproduces a partially populated FLUX record on catalog startup.
+     *
+     * @param output captured server logs
+     * @throws Exception if the catalog requests cannot be performed
+     */
+    @Test
+    @DirtiesContext
+    @ExtendWith(OutputCaptureExtension.class)
+    void logsCatalogReadFailuresWithoutExposingDatabaseDetails(final CapturedOutput output) throws Exception {
+        final long id = registerModel("FLUX.3", "flux3", "FLUX");
+        jdbc.update("""
+                update model_entry set flux_width = 512, flux_height = 512, flux_steps = 16,
+                flux_shift = 16, flux_guidance_scale = null where id = ?
+                """, id);
+        for (final String path : List.of("/v1/model-entries", "/v1/model-entries/selection")) {
+            mvc.perform(get(path).queryParam("q", "private-query"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(content().json("""
+                            {"message":"Database operation failed. See the server logs for details."}
+                            """));
+            assertTrue(output.getAll().contains("Database operation failed for GET " + path));
+        }
+        assertTrue(output.getAll().contains("FluxParams"));
+        assertTrue(output.getAll().contains("Caused by: java.lang.IllegalArgumentException"));
+        assertFalse(output.getAll().contains("private-query"));
+    }
 
     /** @throws Exception if the unchanged resources cannot be read */
     @Test
@@ -454,6 +493,171 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.rules[1].description").value(quieter.description()));
 
         verifySnapshotOwnershipAndDeletion(firstState, second, firstPath, secondState);
+    }
+
+    /** @throws Exception if the catalog cannot route the active transformer to its own conditioning models */
+    @Test
+    @DirtiesContext
+    void selectsDevEncodersAndOptionalStages() throws Exception {
+        final String slots = "/v1/feature-slots";
+        final String models = "/v1/model-entries/";
+        final long first = registerModel("FLUX.1", "flux1", "FLUX_1");
+        final long clip = registerModel("CLIP", "clip", "FLUX_CLIP");
+        final long t5 = registerModel("T5", "xxl", "FLUX_T5");
+        final long vae1 = registerModel("VAE 1", "vae1", "FLUX_1_VAE");
+        final long second = registerModel("FLUX.2", "flux2", "FLUX_2");
+        final long mistral = registerModel("Mistral", "mistral", "FLUX_MISTRAL");
+        final long shared = registerModel("Shared", "vae", "FLUX_VAE");
+        final long third = registerModel("FLUX.3", "flux3", "FLUX");
+        registerModel("Qwen", "qwen", "FLUX_ENCODER");
+        final long pup = registerModel("PUP", "pup", "FLUX_PUP");
+        final long lora = registerModel("Adapter", "adapter", "FLUX_LORA");
+        final var one = catalog.requireImageModels();
+        assertEquals(first, one.model().getId());
+        assertEquals(clip, one.clip().getId());
+        assertEquals(t5, one.encoder().getId());
+        assertEquals(vae1, one.vae().getId());
+        assertEquals(3.5f, one.model().getFluxParams().guidanceScale());
+        assertNull(one.pup());
+        mvc.perform(patchSettings(models + lora, "{\"adapterWeight\":0.75}")).andExpect(status().isOk());
+        mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + second + "}")).andExpect(status().isOk());
+        mvc.perform(patchSettings(models + second, "/fluxParams", "{\"guidanceScale\":-1}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(models + second, "/fluxParams", "{\"guidanceScale\":2.75}")).andExpect(status().isOk());
+        final var two = catalog.requireImageModels();
+        assertEquals(mistral, two.encoder().getId());
+        assertEquals(shared, two.vae().getId());
+        assertEquals(2.75f, two.model().getFluxParams().guidanceScale());
+        assertEquals(0.75f, two.lora().getAdapterWeight());
+        mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + third + "}")).andExpect(status().isOk());
+        final var three = catalog.requireImageModels();
+        assertEquals(pup, three.pup().getId());
+        assertEquals(0.0f, three.profile().getTemperature());
+        assertEquals(1.0f, three.model().getFluxParams().guidanceScale());
+        mvc.perform(patchSettings(slots, "{\"fluxPupId\":null,\"fluxLoraId\":null}")).andExpect(status().isOk());
+        assertNull(catalog.requireImageModels().pup());
+        assertNull(catalog.requireImageModels().lora());
+    }
+
+    /** @throws Exception if a saved configuration leaks into the working catalog */
+    @Test
+    @DirtiesContext
+    void assignsKleinEncodersIndependentlyOfSnapshots() throws Exception {
+        final String slots = "/v1/feature-slots";
+        final String models = "/v1/model-entries/";
+        final long klein = registerModel("Klein 9B", "klein", "FLUX_2_KLEIN");
+        final long qwen = registerModel("Qwen3 8B", "qwen3", "FLUX_QWEN");
+        registerModel("VAE", "ae", "FLUX_VAE");
+        final long base = registerModel("Klein Base", "base", "FLUX_2_KLEIN_BASE");
+        final long third = registerModel("Image Base", "image-base", "FLUX_3_KLEIN_BASE");
+        final long vl = registerModel("Qwen3 VL", "vl", "FLUX_ENCODER");
+        final var first = catalog.requireImageModels();
+        assertEquals(klein, first.model().getId());
+        assertEquals(qwen, first.encoder().getId());
+        assertEquals(4, first.model().getFluxParams().steps());
+        mvc.perform(patchSettings(models + klein, "/fluxParams", """
+                {"capacity":65536,"strength":0.6}
+                """)).andExpect(status().isOk());
+        mvc.perform(patchSettings(models + klein, "/fluxParams", "{\"capacity\":32}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(models + klein, "/fluxParams", "{\"strength\":2}")).andExpect(status().isBadRequest());
+        final JsonNode saved = saveState("{\"chatParams\":{}}");
+        mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + base + "}")).andExpect(status().isOk());
+        final var second = catalog.requireImageModels();
+        assertEquals(qwen, second.encoder().getId());
+        assertEquals(4f, second.model().getFluxParams().guidanceScale());
+        mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + third + "}")).andExpect(status().isOk());
+        assertEquals(vl, catalog.requireImageModels().encoder().getId());
+        mvc.perform(delete(models + qwen)).andExpect(status().isNoContent());
+        mvc.perform(get(slots)).andExpect(jsonPath("$.fluxQwenId").isEmpty());
+        mvc.perform(post("/v1/chat-states/" + saved.get("id") + "/restore")).andExpect(status().isOk());
+        final var restored = catalog.requireImageModels();
+        assertEquals(klein, restored.model().getId());
+        assertEquals("Qwen3 8B", restored.encoder().getLabel());
+        assertEquals(65536, restored.model().getFluxParams().capacity());
+        assertEquals(0.6f, restored.model().getFluxParams().strength());
+    }
+
+    /** @throws Exception if a FLUX role, assignment or generation parameter fails to round-trip */
+    @Test
+    @DirtiesContext
+    void savesImageModelsAndRestoresAssignments() throws Exception {
+        final String slots = "/v1/feature-slots";
+        final String models = "/v1/model-entries/";
+        mvc.perform(patchSettings(slots, "{\"encoderScope\":\"PER_SENTENCE\"}")).andExpect(status().isOk());
+        final long encoder = registerModel("Qwen", "qwen", "FLUX_ENCODER");
+        mvc.perform(get(models + encoder + "/chat-params")).andExpect(jsonPath("$.contextSize").value(4096));
+        mvc.perform(patchSettings(models + encoder + "/chat-params", "{\"contextSize\":8000}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(models + encoder + "/chat-params", "{\"contextSize\":480}"))
+                .andExpect(status().isOk());
+        final long flux = registerModel("Klein", "klein", "FLUX");
+        final long vae = json.readTree(mvc.perform(post("/v1/model-entries").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"label":"VAE","path":"/models/ae.safetensors","purpose":"FLUX_VAE"}
+                        """)).andExpect(status().isCreated()).andExpect(jsonPath("$.gpuLayers").value(-1))
+                .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        final long other = registerModel("Other", "alternate", "FLUX");
+        mvc.perform(get(slots)).andExpect(jsonPath("$.fluxEncoderId").value(encoder))
+                .andExpect(jsonPath("$.fluxModelId").value(flux)).andExpect(jsonPath("$.fluxVaeId").value(vae))
+                .andExpect(jsonPath("$.encoderScope").value("PER_SENTENCE"));
+        mvc.perform(patchSettings(slots, "{\"fluxVaeId\":" + encoder + "}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + other + "}")).andExpect(status().isOk());
+        mvc.perform(patchSettings(models + other, "/fluxParams", "{\"width\":513}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(models + other, "/fluxParams", """
+                {"width":640,"height":384,"steps":12,"shift":14.5,"seed":123}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.fluxParams.width").value(640));
+        final JsonNode saved = saveState("{\"chatParams\":{}}");
+        mvc.perform(delete(models + vae)).andExpect(status().isNoContent());
+        mvc.perform(patchSettings(models + other, "{\"purpose\":\"CHAT\"}")).andExpect(status().isOk());
+        mvc.perform(get(slots)).andExpect(jsonPath("$.fluxVaeId").isEmpty()).andExpect(jsonPath("$.fluxModelId").isEmpty());
+        final JsonNode restored = json.readTree(mvc.perform(post("/v1/chat-states/" + saved.get("id") + "/restore"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.modelEntries[2].path").value("/models/ae.safetensors"))
+                .andExpect(jsonPath("$.modelEntries[3].fluxParams.steps").value(12))
+                .andExpect(jsonPath("$.modelEntries[3].fluxParams.shift").value(14.5))
+                .andExpect(jsonPath("$.modelEntries[3].fluxParams.seed").value(123))
+                .andExpect(jsonPath("$.modelEntries[3].fluxParams.height").value(384))
+                .andReturn().getResponse().getContentAsString());
+        mvc.perform(get(slots)).andExpect(jsonPath("$.fluxEncoderId").value(encoder))
+                .andExpect(jsonPath("$.fluxModelId").value(other))
+                .andExpect(jsonPath("$.fluxVaeId").value(restored.at("/modelEntries/2/id").asLong()));
+    }
+
+    /** Verifies image attachments survive snapshot copying and database restoration. */
+    @Test
+    void restoresAssistantImage() throws Exception {
+        final long modelId = registerModel("Klein", "klein", "FLUX_3_KLEIN_BASE");
+        final JsonNode state = saveState("""
+                {"chatParams":{},"messages":[{"role":"user","content":"Hello"},
+                {"role":"assistant","content":"Generated image","imagePng":"iVBORw0KGgo=",
+                 "imageDetails":{"prompt":"Sky","negativePrompt":"Clouds","modelId":%d,"model":"Klein","purpose":"FLUX_3_KLEIN_BASE","params":{
+                   "width":640,"height":384,"steps":12,"shift":14.5,"guidanceScale":1,"seed":0}},
+                 "imageReferences":["first","second"]},
+                {"role":"assistant","content":"Remix","imagePng":"iVBORw0KGgo=",
+                 "imageDetails":{"prompt":"Remix","purpose":"FLUX_2_KLEIN","imageToImage":true},
+                 "imageReferences":["source"]}]}
+                """.formatted(modelId));
+        assertEquals(modelId, state.at("/messages/1/imageDetails/modelId").asLong());
+        mvc.perform(delete("/v1/model-entries/" + modelId)).andExpect(status().isNoContent());
+        final String path = "/v1/chat-states/" + state.get("id").asLong();
+        final JsonNode restored = json.readTree(mvc.perform(post(path + "/restore")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages[0].imagePng").doesNotExist())
+                .andExpect(jsonPath("$.messages[0].imageDetails").doesNotExist())
+                .andExpect(jsonPath("$.messages[1].imageDetails.prompt").value("Sky"))
+                .andExpect(jsonPath("$.messages[1].imageDetails.model").value("Klein"))
+                .andExpect(jsonPath("$.messages[1].imageDetails.purpose").value("FLUX_3_KLEIN_BASE"))
+                .andExpect(jsonPath("$.messages[1].imageDetails.negativePrompt").value("Clouds"))
+                .andExpect(jsonPath("$.messages[1].imageDetails.params.capacity").value(32768))
+                .andExpect(jsonPath("$.messages[1].imageDetails.params.width").value(640))
+                .andExpect(jsonPath("$.messages[1].imageDetails.params.seed").value(0))
+                .andExpect(jsonPath("$.messages[1].imageReferences[0]").value("first"))
+                .andExpect(jsonPath("$.messages[1].imageReferences[1]").value("second"))
+                .andExpect(jsonPath("$.messages[1].imagePng").value("iVBORw0KGgo="))
+                .andExpect(jsonPath("$.messages[2].imageDetails.imageToImage").value(true))
+                .andExpect(jsonPath("$.messages[2].imageReferences[0]").value("source"))
+                .andReturn().getResponse().getContentAsString());
+        final long restoredId = restored.at("/modelEntries/0/id").asLong();
+        assertNotEquals(modelId, restoredId);
+        assertEquals(restoredId, restored.at("/messages/1/imageDetails/modelId").asLong());
+        mvc.perform(delete(path)).andExpect(status().isNoContent());
     }
 
     /** Verifies saved transcripts restore the offsets and scores for each classified sentence. */

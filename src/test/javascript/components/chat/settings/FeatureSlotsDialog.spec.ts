@@ -37,6 +37,20 @@ it('shows model load order on its own tab and saves feature settings on change',
     label: 'Summarizer',
     purpose: 'SUMMARY',
   }
+  const encoder: ModelEntry = {
+    ...bert,
+    id: 18,
+    label: 'Qwen',
+    purpose: 'FLUX_ENCODER',
+  }
+  const flux: ModelEntry = { ...bert, id: 19, label: 'Klein', purpose: 'FLUX' }
+  const vae: ModelEntry = {
+    ...bert,
+    id: 20,
+    label: 'Decoder',
+    path: '/ae.safetensors',
+    purpose: 'FLUX_VAE',
+  }
   const expected = {
     bertModelId: null,
     t5ModelId: t5.id,
@@ -44,6 +58,16 @@ it('shows model load order on its own tab and saves feature settings on change',
     encoderScope: 'PER_RESPONSE',
     ttsScope: 'PER_SENTENCE',
     loadOrder: 'ENCODERS_FIRST',
+    fluxEncoderId: encoder.id,
+    fluxModelId: flux.id,
+    fluxVaeId: vae.id,
+    fluxClipId: null,
+    flux1VaeId: null,
+    fluxT5Id: null,
+    fluxMistralId: null,
+    fluxQwenId: null,
+    fluxPupId: null,
+    fluxLoraId: null,
     summaryModelId: summary.id,
   } as const
   let slots: FeatureSlots = {
@@ -53,6 +77,16 @@ it('shows model load order on its own tab and saves feature settings on change',
     encoderScope: 'PER_SENTENCE',
     ttsScope: 'PER_RESPONSE',
     loadOrder: 'SEQUENTIAL',
+    fluxEncoderId: null,
+    fluxModelId: null,
+    fluxVaeId: null,
+    fluxClipId: null,
+    flux1VaeId: null,
+    fluxT5Id: null,
+    fluxMistralId: null,
+    fluxQwenId: null,
+    fluxPupId: null,
+    fluxLoraId: null,
     summaryModelId: null,
   }
   const getFlow = vi
@@ -76,7 +110,9 @@ it('shows model load order on its own tab and saves feature settings on change',
     })
     .mockResolvedValue({ rules: [] })
   const wrapper = mount(FeatureSlotsDialog, {
-    props: { models: [bert, t5, parler, alternate, summary] },
+    props: {
+      models: [bert, t5, parler, alternate, summary, encoder, flux, vae],
+    },
     global: { stubs: { Teleport: true } },
   })
 
@@ -119,6 +155,12 @@ it('shows model load order on its own tab and saves feature settings on change',
     await summarySelect.vm.$emit('update:modelValue', summary.id)
     await flushPromises()
     expect(wrapper.emitted('summary-selected')).toEqual([[summary.id]])
+    const imageSelectors = wrapper.findAllComponents(VSelect).slice(4)
+    for (const [index, entry] of [encoder, flux, vae].entries()) {
+      expect(imageSelectors[index].props('items')).toEqual([entry])
+      imageSelectors[index].vm.$emit('update:modelValue', entry.id)
+      await flushPromises()
+    }
     await orderTab.trigger('click')
     expect(
       wrapper.get<HTMLInputElement>('input[value="SEQUENTIAL"]').element
@@ -132,6 +174,9 @@ it('shows model load order on its own tab and saves feature settings on change',
       [[{ op: 'replace', path: '/encoderScope', value: 'PER_RESPONSE' }]],
       [[{ op: 'replace', path: '/ttsScope', value: 'PER_SENTENCE' }]],
       [[{ op: 'replace', path: '/summaryModelId', value: summary.id }]],
+      [[{ op: 'replace', path: '/fluxEncoderId', value: encoder.id }]],
+      [[{ op: 'replace', path: '/fluxModelId', value: flux.id }]],
+      [[{ op: 'replace', path: '/fluxVaeId', value: vae.id }]],
       [[{ op: 'replace', path: '/loadOrder', value: 'ENCODERS_FIRST' }]],
     ])
     expect(slots).toEqual(expected)

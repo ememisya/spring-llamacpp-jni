@@ -51,6 +51,29 @@ class LlamaCppNativeValidationTest {
                 piece -> { throw new AssertionError("An invalid request cannot yield a preview"); }));
     }
 
+    /** Rejects invalid image dimensions before attempting any model loads. */
+    @Test
+    void rejectsInvalidImageDimensions() {
+        final byte[] bytes = {65};
+        assertThrows(IllegalArgumentException.class,
+                () -> bridge.generateImage(bytes, bytes, bytes, bytes, 513, 512, 16, 16.0f, 4096, 0, 0, 42,
+                        3, 1, null, 1, null, null, null, null, 32768, false, 0.75f, null, null));
+    }
+
+    /** Image-to-image requires exactly one source and a supported transformer. */
+    @Test
+    void validatesImageModeBeforeLoadingWeights() {
+        final byte[] bytes = {65};
+        final int[] pixel = {1, 1, 0};
+        for (final int[][] images : new int[][][] {null, {pixel, pixel}, {pixel}}) {
+            final int version = images != null && images.length == 1 ? 3 : 2;
+            final var error = assertThrows(IllegalArgumentException.class,
+                    () -> bridge.generateImage(bytes, bytes, bytes, bytes, 128, 128, 2, 6.5f, 512, 0, 0, 42,
+                            version, 1, null, 1, null, null, images, null, 32768, true, 0.75f, null, null));
+            assertTrue(error.getMessage().contains("Image-to-image"));
+        }
+    }
+
     /** Confirms encoder and token count validate inputs. */
     @Test
     void rejectsMissingEncoderAndTokenCountInputs() {

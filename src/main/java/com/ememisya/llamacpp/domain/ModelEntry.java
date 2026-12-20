@@ -26,7 +26,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import org.jspecify.annotations.Nullable;
 
-/** Catalog entry for a GGUF file and its model-loading configuration. */
+/** Catalog entry for a model file and its model-loading configuration. */
 @Entity
 @Table(name = "model_entry")
 public class ModelEntry {
@@ -41,7 +41,7 @@ public class ModelEntry {
     @Patchable
     private String label;
 
-    /** GGUF path on the application host. */
+    /** Model path on the application host. */
     @Column(nullable = false, length = 4096)
     @Patchable
     private String path;
@@ -71,6 +71,14 @@ public class ModelEntry {
     /** Settings available to speech registrations. */
     @Embedded
     private TtsParams ttsParams;
+
+    /** Output settings owned by the image transformer. */
+    @Embedded
+    private FluxParams fluxParams;
+
+    /** Multiplier on the adapter's low-rank updates. */
+    @Patchable
+    private Float adapterWeight;
 
     /** Speech descriptions in priority order, including on snapshot copies. */
     @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
@@ -141,7 +149,7 @@ public class ModelEntry {
     }
 
     /**
-     * Locates the GGUF file for native loading.
+     * Locates the model file for native loading.
      *
      * @return path on the application host
      */
@@ -206,6 +214,18 @@ public class ModelEntry {
         return purpose != ModelPurpose.TTS ? null : ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
     }
 
+    /** @return image settings for a FLUX transformer, or null for other registrations */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public @Nullable FluxParams getFluxParams() {
+        return purpose.fluxVersion() == 0 ? null : fluxParams == null ? FluxParams.defaults(purpose) : fluxParams;
+    }
+
+    /** @return LoRA multiplier when this registration is an adapter */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public @Nullable Float getAdapterWeight() {
+        return purpose == ModelPurpose.FLUX_LORA ? (adapterWeight == null ? 1.0f : adapterWeight) : null;
+    }
+
     /**
      * Copies the settings specific to the source model's role.
      *
@@ -214,6 +234,11 @@ public class ModelEntry {
     public void copyModelParams(final ModelEntry source) {
         summaryParams = source.getSummaryParams();
         ttsParams = source.getTtsParams();
+        fluxParams = source.getFluxParams();
+        adapterWeight = source.getAdapterWeight();
+        if (adapterWeight != null && !Float.isFinite(adapterWeight)) {
+            throw new IllegalArgumentException("LoRA weight must be finite");
+        }
     }
 
     /**

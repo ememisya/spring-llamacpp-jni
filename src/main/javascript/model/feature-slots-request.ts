@@ -11,4 +11,14 @@ export interface FeatureSlotsRequest {
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder
   summaryModelId: number | null
+  fluxEncoderId: number | null
+  fluxModelId: number | null
+  fluxVaeId: number | null
+  fluxClipId: number | null
+  fluxT5Id: number | null
+  fluxMistralId: number | null
+  fluxQwenId: number | null
+  flux1VaeId: number | null
+  fluxPupId: number | null
+  fluxLoraId: number | null
 }

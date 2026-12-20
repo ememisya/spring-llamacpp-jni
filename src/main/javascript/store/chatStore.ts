@@ -1,5 +1,10 @@
 import { defineStore } from 'pinia'
-import type { ChatMessage, ChatMessageId } from '@/types'
+import {
+  canSummarize,
+  isImageMessage,
+  type ChatMessage,
+  type ChatMessageId,
+} from '@/types/chat-message'
 import type { ChatStateView } from '@/model'
 import type { ChatSummary } from '@/utils/chat-summary'
 import { createUuid } from '@/utils/uuid'
@@ -25,7 +30,8 @@ export const useChatStore = defineStore('chat', {
   }),
 
   getters: {
-    chatCount: (state) => state.messages.length,
+    chatCount: (state) =>
+      state.messages.filter((message) => !isImageMessage(message)).length,
   },
 
   actions: {
@@ -35,7 +41,7 @@ export const useChatStore = defineStore('chat', {
 
     updateMessage(id: ChatMessageId, content: string): void {
       const message = this.messages.find((message) => message.id === id)
-      if (message && message.content !== content) {
+      if (message && !isImageMessage(message) && message.content !== content) {
         message.content = content
         delete message.sentenceEmotions
       }
@@ -60,8 +66,10 @@ export const useChatStore = defineStore('chat', {
     ): void {
       if (this.summaries.some(({ id }) => id === summary.id)) return
       const covered = new Set(summary.messageIds)
-      const messageIds = this.messages.flatMap(({ id }) =>
-        id != null && covered.has(id) ? [id] : [],
+      const messageIds = this.messages.flatMap((message) =>
+        canSummarize(message) && message.id != null && covered.has(message.id)
+          ? [message.id]
+          : [],
       )
       if (
         !summary.content.trim() ||
@@ -96,7 +104,7 @@ export const useChatStore = defineStore('chat', {
     setMessageSummary(message: ChatMessage, summaryId: string | null): void {
       if (
         !this.messages.includes(message) ||
-        message.role === 'system' ||
+        !canSummarize(message) ||
         (summaryId !== null &&
           !this.summaries.some(({ id }) => id === summaryId))
       )
@@ -144,7 +152,7 @@ export const useChatStore = defineStore('chat', {
           ({ content, messageIndexes }, index) => {
             const messageIds = messageIndexes.flatMap((position) => {
               const message = messages[position]
-              return message?.role !== 'system' && message?.id != null
+              return message?.id != null && canSummarize(message)
                 ? [message.id]
                 : []
             })

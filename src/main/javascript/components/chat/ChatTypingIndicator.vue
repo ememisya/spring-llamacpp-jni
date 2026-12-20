@@ -12,7 +12,33 @@
         @click.stop="emit('cancel')"
       />
     </template>
+    <div v-if="progress?.stage === 'generatingImage'" class="pa-4 pr-8">
+      <div class="preview-text">{{ progress.text }}</div>
+      <div class="mt-2 text-caption" role="status">
+        {{
+          image
+            ? t(`imageProgress.${image.stage}`, {
+                step: image.step,
+                total: image.totalSteps,
+              })
+            : t('generatingImage')
+        }}
+        <div v-if="progress.stalled" class="text-warning">
+          {{ t('imageStalled') }}
+        </div>
+      </div>
+      <v-progress-linear
+        class="mt-1"
+        rounded
+        :aria-label="t('generatingImage')"
+        :indeterminate="image?.stage !== 'DENOISING'"
+        :max="image?.totalSteps || 1"
+        :model-value="image?.step ?? 0"
+        color="primary"
+      />
+    </div>
     <button
+      v-else
       class="typing-toggle"
       :class="{ 'pr-7': turnId }"
       type="button"
@@ -84,6 +110,7 @@
   const expanded = ref(false)
   const text = ref('')
   const preview = ref<HTMLElement | null>(null)
+  const image = computed(() => props.progress?.image)
   const visibleText = computed(() => props.progress?.text ?? text.value)
   const generatingSpeech = computed(
     () => props.progress?.stage === 'generatingSpeech',

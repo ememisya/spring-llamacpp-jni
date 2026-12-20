@@ -1,11 +1,5 @@
 <template>
-  <v-bottom-navigation height="56" app class="bottom-bar">
+  <v-footer app height="auto" class="pa-0" elevation="4">
     <slot />
-  </v-bottom-navigation>
+  </v-footer>
 </template>
-
-<style scoped>
-  .bottom-bar {
-    align-content: normal;
-  }
-</style>

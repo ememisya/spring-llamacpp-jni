@@ -6,6 +6,7 @@ import jakarta.persistence.CascadeType;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -18,6 +19,7 @@ import jakarta.persistence.Lob;
 import jakarta.persistence.MapKeyColumn;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -66,6 +68,23 @@ public class ChatMessage {
     @Column(nullable = false)
     private String content;
 
+    /** Optional base64 PNG kept separate from the text used for inference. */
+    @Lob
+    private String imagePng;
+
+    /** Generation details are available even before the browser restores cached pixels. */
+    @Embedded
+    private ImageDetails imageDetails;
+
+    /** Ordered FLUX input images used for this generation. */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "chat_message_reference", joinColumns = @JoinColumn(name = "message_id"))
+    @OrderColumn(name = "reference_index")
+    @BatchSize(size = 32)
+    @Lob
+    @Column(name = "image_base64")
+    private List<String> imageReferences = new ArrayList<>();
+
     /** Classifier scores associated with this assistant message. */
     @ElementCollection(fetch = FetchType.EAGER)
     @Fetch(FetchMode.SELECT)
@@ -108,8 +127,78 @@ public class ChatMessage {
      */
     public ChatMessage(final ChatMessage source) {
         this(source.getRole(), source.getContent());
+        setImagePng(source.getImagePng());
+        setImageDetails(source.getImageDetails());
+        setImageReferences(source.getImageReferences());
         setEmotion(source.getEmotion());
         setSentenceEmotions(source.getSentenceEmotions());
+    }
+
+    /**
+     * Maps the captured transformer to a restored registration without changing the saved transcript.
+     * @param restoredIds original and restored registration IDs
+     * @return this message if unchanged, or a copy for the restored view
+     */
+    public ChatMessage restoreImageModel(final Map<Long, Long> restoredIds) {
+        final ImageDetails details = getImageDetails();
+        if (details == null || details.modelId() == null) {
+            return this;
+        }
+        final Long restored = restoredIds.get(details.modelId());
+        if (restored == null || restored.equals(details.modelId())) {
+            return this;
+        }
+        final ChatMessage copy = new ChatMessage(this);
+        copy.id = getId();
+        copy.setImageDetails(new ImageDetails(details.prompt(), details.negativePrompt(), restored,
+                details.model(), details.purpose(), details.params(), details.imageToImage()));
+        return copy;
+    }
+
+    /**
+     * Reads an image attachment.
+     * @return base64 PNG, or null for text messages
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getImagePng() {
+        return imagePng;
+    }
+
+    /**
+     * Stores the assistant image with its transcript.
+     * @param imagePng base64 PNG
+     */
+    public void setImagePng(final String imagePng) {
+        this.imagePng = imagePng;
+    }
+
+    /** @return the original image prompt and settings, if recorded */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ImageDetails getImageDetails() {
+        return imageDetails;
+    }
+
+    /** @param imageDetails the image generation snapshot */
+    public void setImageDetails(final ImageDetails imageDetails) {
+        this.imageDetails = imageDetails;
+    }
+
+    /** @return ordered base64 reference images */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<String> getImageReferences() {
+        return imageReferences;
+    }
+
+    /** @param imageReferences ordered inputs for the generated image */
+    public void setImageReferences(final List<String> imageReferences) {
+        final var replacement = imageReferences == null ? List.<String>of() : List.copyOf(imageReferences);
+        this.imageReferences.clear();
+        this.imageReferences.addAll(replacement);
+    }
+
+    /** @return whether this entry belongs to the image pipeline */
+    public boolean hasImage() {
+        return imagePng != null || imageDetails != null;
     }
 
     /**

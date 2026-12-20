@@ -1,6 +1,7 @@
 <template>
   <ChatBubble
     :role="message.role"
+    :flush="isImage"
     :class="{ deleting }"
     @touchstart.passive="onTouchStart"
     @touchend.passive="onTouchEnd"
@@ -24,7 +25,27 @@
       />
     </template>
 
+    <template v-if="isImage" #image>
+      <button
+        ref="preview"
+        type="button"
+        class="image-preview"
+        :aria-label="$t('imageDetailsTitle')"
+        :aria-expanded="editing"
+        @click="startEditing"
+      >
+        <img
+          v-if="message.imagePng"
+          class="generated-image"
+          :src="`data:image/png;base64,${message.imagePng}`"
+          :alt="message.imageDetails?.prompt || message.content"
+          @load="imageLoaded"
+        />
+        <span v-else class="d-block pa-4">{{ $t('generatedImage') }}</span>
+      </button>
+    </template>
     <div
+      v-if="!isImage"
       ref="editor"
       class="text-field"
       :class="{ 'empty-text-field': !hasContent }"
@@ -43,10 +64,34 @@
       </template>
     </div>
 
-    <template v-if="editing">
-      <hr />
+    <div v-if="editing" ref="controls" :class="{ 'image-editor': isImage }">
+      <div v-if="isImage && message.role === 'assistant'" class="image-actions">
+        <v-btn
+          v-if="message.imageDetails?.prompt"
+          variant="tonal"
+          size="small"
+          :disabled="!canRecreate"
+          @click="emit('recreate')"
+          >{{ $t('recreateImage') }}</v-btn
+        >
+        <v-btn
+          v-if="imageModelId != null"
+          variant="tonal"
+          size="small"
+          :disabled="summaryActionsDisabled"
+          @click="emit('parameters', imageModelId)"
+          >{{ $t('imageParameters') }}</v-btn
+        >
+      </div>
+      <ChatImageDetails
+        v-if="isImage"
+        :details="message.imageDetails"
+        :dimensions="dimensions"
+        :references="message.imageReferences"
+      />
+      <hr v-else />
       <GoEmotionClassifier
-        v-if="message.role === 'assistant' && editingEmotion"
+        v-if="!isImage && message.role === 'assistant' && editingEmotion"
         :emotion="editingEmotion"
       />
       <v-row>
@@ -70,7 +115,7 @@
           </v-btn>
         </v-col>
       </v-row>
-    </template>
+    </div>
   </ChatBubble>
 </template>
 
@@ -82,9 +127,11 @@
     GoEmotionClassifier as EmotionScores,
   } from '@/types'
   import { useSwipeRight } from '@/composables/useSwipeRight'
+  import { canSummarize, isImageMessage } from '@/types/chat-message'
   import { replyEmotionScores } from '@/utils/chat-flow'
   import AudioTrackButton from './AudioTrackButton.vue'
   import ChatBubble from './ChatBubble.vue'
+  import ChatImageDetails from './ChatImageDetails.vue'
   import ChatSentenceEmotion from './ChatSentenceEmotion.vue'
   import GoEmotionClassifier from './GoEmotionClassifier.vue'
   import MessageSummaryMenu from './MessageSummaryMenu.vue'
@@ -94,12 +141,17 @@
     message: ChatMessage
     rowKey: string
     editing: boolean
+    canRecreate?: boolean
+    imageModelId: number | undefined
     summary: ChatSummary | undefined
     summaries: ChatSummary[]
     summaryActionsDisabled: boolean
   }>()
 
   const emit = defineEmits<{
+    'image-loaded': [event: Event]
+    recreate: []
+    parameters: [id: number]
     edit: [id: ChatMessageId]
     done: [id: ChatMessageId]
     delete: [id: ChatMessageId]
@@ -108,10 +160,14 @@
     'select-summary': [id: string | null]
   }>()
 
+  const preview = ref<HTMLButtonElement>()
+  const controls = ref<HTMLElement>()
+  const isImage = computed(() => isImageMessage(props.message))
+  const dimensions = ref<{ width: number; height: number }>()
   const editor = ref<HTMLElement | null>(null)
   const deleting = ref(false)
   const showSummaryMenu = computed(
-    () => props.message.role !== 'system' && props.summaries.length > 0,
+    () => canSummarize(props.message) && props.summaries.length > 0,
   )
   const hasContent = computed(() => Boolean(props.message.content?.trim()))
   const editable = computed(() => props.message.id != null && !deleting.value)
@@ -150,13 +206,35 @@
     }
     return parts
   })
-  const audioClips = computed(() => props.message.audio ?? [])
+  const audioClips = computed(() =>
+    isImage.value ? [] : (props.message.audio ?? []),
+  )
   let deleteTimer: ReturnType<typeof setTimeout> | undefined
 
   const { onTouchStart, onTouchEnd, cancelSwipe } = useSwipeRight(deleteMessage)
 
   watch(() => props.message, cancelPendingInteraction)
+  watch(
+    () => props.editing,
+    (open) => {
+      if (!isImage.value) return
+      const target = open ? controls.value : preview.value
+      target?.scrollIntoView({ block: open ? 'start' : 'nearest' })
+    },
+    { flush: 'post' },
+  )
   onBeforeUnmount(cancelPendingInteraction)
+
+  function imageLoaded(event: Event) {
+    const image = event.target
+    if (image instanceof HTMLImageElement && image.naturalWidth) {
+      dimensions.value = {
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      }
+    }
+    emit('image-loaded', event)
+  }
 
   function cancelPendingInteraction() {
     cancelSwipe()
@@ -208,6 +286,44 @@
 </script>
 
 <style scoped>
+  .image-preview,
+  .image-editor {
+    scroll-margin-top: calc(var(--v-layout-top, 0px) + 12px);
+    scroll-margin-bottom: calc(var(--v-layout-bottom, 0px) + 12px);
+  }
+
+  .image-preview {
+    display: block;
+    width: 100%;
+  }
+
+  .image-editor {
+    container-type: inline-size;
+    min-width: min(320px, 100%);
+    padding: 16px;
+  }
+
+  .image-actions:not(:empty) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(6.5rem, 100%), 1fr));
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .image-actions .v-btn {
+    padding-inline: 4px;
+    letter-spacing: normal;
+  }
+
+  .generated-image {
+    display: block;
+    margin-inline: auto;
+    max-width: 100%;
+    max-height: 62vh;
+    object-fit: contain;
+    cursor: pointer;
+  }
+
   .deleting {
     opacity: 0;
     transform: translateX(100%);

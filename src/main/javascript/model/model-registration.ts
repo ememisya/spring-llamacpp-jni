@@ -1,5 +1,6 @@
 // Generated from Java during Maven process-classes.
 
+import type { FluxParams } from '@/domain/flux-params'
 import type { ModelPurpose } from '@/domain/model-purpose'
 import type { SummaryParams } from '@/domain/summary-params'
 import type { TtsDescriptionRuleSettings } from './tts-description-rule-settings'
@@ -14,4 +15,6 @@ export interface ModelRegistration {
   ttsDescriptionRules: TtsDescriptionRuleSettings[]
   summaryParams?: SummaryParams | null
   ttsParams?: TtsParams | null
+  adapterWeight?: number | null
+  fluxParams?: FluxParams | null
 }
