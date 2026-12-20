@@ -196,6 +196,127 @@ struct llama_model_llama4 : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
+// FLUX GGUFs share one architecture name. Their tensor layouts distinguish
+// the three variants before hyperparameters or weights are loaded.
+struct llama_model_flux : public llama_model_base {
+    struct geometry {
+        int version;
+        llm_type size;
+        int hidden, feed_forward, depth;
+        int latent_dim, text_dim;
+        int axis_dim;
+        float rope_base;
+    };
+    const geometry config;
+    std::string tensor_prefix;
+    bool flow_map = false;
+    bool embedded_guidance() const;
+    // Populated only when measuring the model with no_alloc.
+    std::vector<size_t> layer_bytes;
+    size_t largest_weight = 0;
+    ggml_tensor * load_weight(const LLM_TN_IMPL & name, const std::initializer_list<int64_t> & shape, int flags);
+
+    static llama_model_flux * create(const llama_model_params & params, const gguf_context * metadata);
+    llama_model_flux(const llama_model_params & params, const geometry & config);
+    void load_hparams(llama_model_loader & ml) override;
+    void load_arch_hparams(llama_model_loader & ml) override;
+    ggml_tensor * build_layer_linear(const std::string & path, int in, int out, int layer = 0, int flags = 0);
+
+    struct graph : public llm_graph_context {
+        graph(const llama_model_flux & model, const llm_graph_params & params);
+
+        ggml_tensor * build_lora_mm(ggml_tensor * w, ggml_tensor * x, ggml_tensor * scale = nullptr) const override;
+        ggml_tensor * build_rope(ggml_tensor * x, int offset = 0) const;
+        ggml_tensor * build_modulate(ggml_tensor * x, ggml_tensor * mod, int il, int start = 0) const;
+        ggml_tensor * build_attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, int il) const;
+        ggml_tensor * slice(ggml_tensor * x, int part) const;
+
+        const geometry & config;
+        ggml_tensor * positions;
+        llama_diffusion_adapter * adapter;
+    };
+};
+
+struct llama_model_flux_3 : public llama_model_flux {
+    explicit llama_model_flux_3(const llama_model_params & params);
+    void load_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+
+    struct block {
+        ggml_tensor * q, * k, * v, * q_norm, * k_norm, * out, * mlp_in, * mlp_out;
+    };
+    struct stream {
+        ggml_tensor * input, * early, * single;
+        std::array<block, 5> blocks;
+    };
+    stream image, text, condition;
+    std::array<block, 28> shared;
+    ggml_tensor * time_in, * time_out, * ref_in, * ref_out, * final_mod, * final_out;
+
+    struct graph : public llama_model_flux::graph {
+        graph(const llama_model_flux_3 & model, const llm_graph_params & params);
+        ggml_tensor * build_block(ggml_tensor * x, const block & b, ggml_tensor * mod, int offset, int il) const;
+    };
+};
+
+struct llama_model_flux_dev : public llama_model_flux {
+    struct projection {
+        ggml_tensor * weight = nullptr;
+        ggml_tensor * bias   = nullptr;
+    };
+    struct embedder {
+        projection in, out;
+    };
+    struct qk_norm {
+        ggml_tensor * q, * k;
+    };
+    struct stream {
+        projection mod, qkv, out, mlp_in, mlp_out;
+        qk_norm norm;
+    };
+    struct double_block {
+        stream image, text;
+    };
+    struct single_block {
+        projection mod, linear1, linear2;
+        qk_norm norm;
+    };
+
+    std::vector<double_block> double_blocks;
+    std::vector<single_block> single_blocks;
+    projection image, text, image_mod, text_mod, single_mod, final_mod, final_out;
+    embedder time, guidance, pooled;
+    const llm_ffn_op_type activation;
+
+    llama_model_flux_dev(const llama_model_params & params, const geometry & config, int n_double, llm_ffn_op_type activation);
+    void load_arch_tensors(llama_model_loader & ml) override;
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+
+    projection load_projection(const std::string & path, int in, int out, int layer);
+    embedder load_embedder(const std::string & path, int in);
+    static std::string stream_prefix(int il, bool image);
+    static std::string single_prefix(int il);
+
+    struct graph : public llama_model_flux::graph {
+        graph(const llama_model_flux_dev & model, const llm_graph_params & params);
+        ggml_tensor * build_projection(const projection & p, ggml_tensor * x) const;
+        ggml_tensor * build_embedding(const embedder & e, ggml_tensor * x, int il) const;
+        llm_graph_qkv build_heads(ggml_tensor * qkv, const qk_norm & norm, int il) const;
+        ggml_tensor * build_joint_attention(llm_graph_qkv heads, int il) const;
+    };
+};
+
+struct llama_model_flux_1_dev : public llama_model_flux_dev {
+    explicit llama_model_flux_1_dev(const llama_model_params & params);
+    void load_arch_tensors(llama_model_loader & ml) override;
+};
+
+struct llama_model_flux_2 : public llama_model_flux_dev {
+    llama_model_flux_2(const llama_model_params & params, int hidden);
+    void load_arch_tensors(llama_model_loader & ml) override;
+};
+
 struct llama_model_parler_tts : public llama_model_base {
     llama_model_parler_tts(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;

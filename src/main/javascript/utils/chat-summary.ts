@@ -1,4 +1,8 @@
-import type { ChatMessage, ChatMessageId } from '@/types'
+import {
+  isImageMessage,
+  type ChatMessage,
+  type ChatMessageId,
+} from '@/types/chat-message'
 import type { ChatRequest, ChatSummaryGroup } from '@/model'
 
 export interface ChatSummary {
@@ -43,7 +47,11 @@ export function chatPrompt(
       ? []
       : context.map((content) => ({ role: summaryRole, content }))),
     ...messages
-      .filter(({ id }) => id == null || !summarized.has(id))
+      .filter(
+        (message) =>
+          !isImageMessage(message) &&
+          (message.id == null || !summarized.has(message.id)),
+      )
       .map(({ role, content }) => ({ role, content })),
   ]
 }
@@ -61,7 +69,7 @@ export function summaryPrompt(
   return [
     { role: 'system', content: systemMessage },
     ...previous.map(({ content }) => ({ role: 'user' as const, content })),
-    ...messages,
+    ...messages.filter((message) => !isImageMessage(message)),
     ...(finalMessage?.trim()
       ? [{ role: 'user' as const, content: finalMessage }]
       : []),

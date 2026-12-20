@@ -9,6 +9,8 @@ import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.jni.LlamaCpp;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.ImageProgress;
+import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
@@ -16,6 +18,13 @@ import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.service.ModelMemoryException.Stage;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,9 +37,11 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import javax.imageio.ImageIO;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.http.HttpStatus;
@@ -222,7 +233,11 @@ public class LlamaCppService {
         if (id == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Add a model entry first");
         }
-        return catalog.requireModel(id);
+        final ModelEntry entry = catalog.requireModel(id);
+        if (entry.getPurpose().isImage()) {
+            throw new IllegalArgumentException("Use Image mode for FLUX model registrations");
+        }
+        return entry;
     }
 
     /**
@@ -265,7 +280,9 @@ public class LlamaCppService {
         final var previous = modelLoads.get(target);
         if (previous == null || previous.isCompletedExceptionally()) {
             final long pointer = withModelMemoryDiagnostics(entry, Stage.WEIGHTS, false,
-                    () -> llama.loadModel(target.path(), target.gpuLayers()));
+                    () -> entry.getPurpose() == ModelPurpose.FLUX_PUP
+                            ? llama.loadPromptUpsampler(target.path(), target.gpuLayers())
+                            : llama.loadModel(target.path(), target.gpuLayers()));
             modelLoads.put(target, CompletableFuture.completedFuture(pointer));
         }
     }
@@ -406,6 +423,115 @@ public class LlamaCppService {
     }
 
     /**
+     * Runs the image stages exclusively. Keep the selected chat model ID
+     * so the next text turn can reload it on demand.
+     *
+     * @param request standalone prompts and optional PNG or JPEG inputs
+     * @param progress receives stage changes and completed diffusion steps
+     * @return base64 PNG for the assistant message
+     */
+    public synchronized String generateImage(final ImageRequest request, final Consumer<ImageProgress> progress) {
+        progress.accept(new ImageProgress(ImageProgress.Stage.PREPARING));
+        final String prompt = request.prompt();
+        final var stages = catalog.requireImageModels();
+        final var flux = stages.model().getFluxParams();
+        final byte[] encoder = imagePath(stages.encoder());
+        final byte[] model = imagePath(stages.model());
+        final byte[] vae = imagePath(stages.vae());
+        final int version = stages.model().getPurpose().fluxVersion();
+        if (request.negativePrompt() != null && (!stages.model().getPurpose().isKleinBase() || flux.guidanceScale() == 1)) {
+            throw new IllegalArgumentException("Negative prompts require Klein Base with guidance other than 1");
+        }
+        final int[][] images = ImageReferences.prepare(request, stages.model().getPurpose(), flux);
+        final byte[] adapter = stages.lora() == null ? null : imagePath(stages.lora());
+        final byte[] clip = stages.clip() == null ? null : imagePath(stages.clip());
+        final int[] clipTokens = clip == null ? null : ClipTokenizer.encode(prompt);
+        final byte[] tokenizer = version == 1 && stages.encoder().getPath().toLowerCase(java.util.Locale.ROOT)
+                .endsWith(".safetensors") ? t5Tokenizer() : null;
+        if (stages.pup() != null) {
+            imagePath(stages.pup());
+        }
+        awaitSpeechIdle();
+        requireOpenBackend();
+        freeModelsOutside(Set.of());
+        String caption = prompt;
+        if (stages.pup() != null) {
+            progress.accept(new ImageProgress(ImageProgress.Stage.EXPANDING_PROMPT));
+            caption = expandPrompt(stages.pup(), stages.profile(), prompt);
+        }
+        progress.accept(new ImageProgress(ImageProgress.Stage.ENCODING));
+        final int[] pixels = llama.generateImage(encoder, model, vae, caption.getBytes(StandardCharsets.UTF_8),
+                flux.width(), flux.height(), flux.steps(), flux.shift(), stages.tokenLimit(),
+                stages.encoder().getGpuLayers(), stages.model().getGpuLayers(),
+                flux.seed() == null ? ThreadLocalRandom.current().nextInt() : flux.seed(),
+                version, flux.guidanceScale(), adapter, adapter == null ? 1 : stages.lora().getAdapterWeight(),
+                clip, clipTokens, images, tokenizer, flux.capacity(), request.imageToImage(), flux.strength(),
+                request.negativePrompt() == null ? null : request.negativePrompt().getBytes(StandardCharsets.UTF_8),
+                step -> progress.accept(new ImageProgress(step == flux.steps()
+                        ? ImageProgress.Stage.DECODING : ImageProgress.Stage.DENOISING, step, flux.steps())));
+        if (pixels == null || pixels.length != flux.width() * flux.height()) {
+            throw new IllegalStateException("FLUX returned an incomplete image");
+        }
+        final BufferedImage image = new BufferedImage(flux.width(), flux.height(), BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, flux.width(), flux.height(), pixels, 0, flux.width());
+        try (var png = new ByteArrayOutputStream()) {
+            if (!ImageIO.write(image, "png", png)) {
+                throw new IllegalStateException("PNG encoding is unavailable");
+            }
+            return Base64.getEncoder().encodeToString(png.toByteArray());
+        } catch (final IOException error) {
+            throw new IllegalStateException("Could not encode the generated image", error);
+        }
+    }
+
+    /** @return standard T5 vocabulary omitted from the standalone safetensors weights */
+    private static byte[] t5Tokenizer() {
+        try (var input = new java.util.zip.GZIPInputStream(Objects.requireNonNull(
+                LlamaCppService.class.getResourceAsStream("/t5/tokenizer.json.gz")))) {
+            return input.readAllBytes();
+        } catch (final IOException error) {
+            throw new IllegalStateException("Could not load the T5 tokenizer", error);
+        }
+    }
+
+    /**
+     * @param pup prompt upsampler registration
+     * @param profile independent sampling settings
+     * @param prompt original user text
+     * @return expanded scene description
+     */
+    private String expandPrompt(final ModelEntry pup, final ChatParams profile, final String prompt) {
+        final ChatMessage user = new ChatMessage(ChatMessageRole.USER, prompt);
+        final String system = profile.getSystemMessage();
+        final var messages = system == null || system.isBlank() ? List.of(user)
+                : List.of(new ChatMessage(ChatMessageRole.SYSTEM, system), user);
+        try {
+            final String response = llama.generateChat(ensureModel(pup), profile, messages, null);
+            final String caption = response.substring(response.lastIndexOf("</think>") < 0
+                    ? 0 : response.lastIndexOf("</think>") + "</think>".length()).strip();
+            if (caption.isBlank() || caption.startsWith("<think>")) {
+                throw new IllegalStateException("The prompt upsampler produced no image caption");
+            }
+            return caption;
+        } finally {
+            freeModelsOutside(Set.of());
+        }
+    }
+
+    /**
+     * Validates each file before unloading the current chat model.
+     * @param entry image stage from the working catalog
+     * @return path encoded for the native bridge
+     */
+    private static byte[] imagePath(final ModelEntry entry) {
+        final Path path = Path.of(entry.getPath());
+        if (!Files.isRegularFile(path) || !Files.isReadable(path)) {
+            throw new IllegalStateException("Cannot read the model file for " + entry.getLabel());
+        }
+        return entry.getPath().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
      * Generates a chat summary.
      *
      * @param request summary prompt and generation settings
@@ -469,11 +595,7 @@ public class LlamaCppService {
      * @return prompt token count
      */
     public int getTokenCount(final ChatRequest request) {
-        final Long id = request.getModelEntryId() == null ? getSelectedModelId() : request.getModelEntryId();
-        if (id == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Add a model entry first");
-        }
-        final String path = catalog.requireModel(id).getPath();
+        final String path = resolveModel(request.getModelEntryId()).getPath();
         synchronized (tokenizerLock) {
             requireOpenBackend();
             if (tokenizer == null || !path.equals(tokenizer.path())) {

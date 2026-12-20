@@ -1,5 +1,6 @@
 // Generated from Java during Maven process-classes.
 
+import type { FluxParams } from './flux-params'
 import type { ModelPurpose } from './model-purpose'
 import type { SummaryParams } from './summary-params'
 import type { TtsParams } from './tts-params'
@@ -12,4 +13,6 @@ export interface ModelEntry {
   purpose: ModelPurpose
   summaryParams?: SummaryParams | null
   ttsParams?: TtsParams | null
+  fluxParams?: FluxParams | null
+  adapterWeight?: number | null
 }

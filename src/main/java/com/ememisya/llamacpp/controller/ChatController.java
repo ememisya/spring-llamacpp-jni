@@ -1,6 +1,8 @@
 package com.ememisya.llamacpp.controller;
 
 import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.ImageProgress;
+import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
 import com.ememisya.llamacpp.model.ClassifierRequest;
@@ -71,6 +73,35 @@ public class ChatController extends AbstractApplicationController {
         // Reject disabled inference before reserving a turn slot.
         final LlamaCppService backend = requireBackend();
         return turns.complete(turnId, onPiece -> backend.generate(requestBody, onPiece));
+    }
+
+    /**
+     * Generates a single image, reusing the result on reconnect.
+     *
+     * @param requestBody prompt without conversation history
+     * @param turnId browser turn identifier
+     * @param serverId instance that owns the turn
+     * @return base64 PNG
+     */
+    @PostMapping(value = "/turns/{turnId}/image", produces = MediaType.TEXT_PLAIN_VALUE)
+    public String postImage(@RequestBody final ImageRequest requestBody, @PathVariable final UUID turnId,
+            @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
+        turns.requireServer(serverId);
+        final LlamaCppService backend = requireBackend();
+        return turns.image(turnId, progress -> backend.generateImage(requestBody, progress));
+    }
+
+    /**
+     * Reports image progress independently of the long-running image request.
+     * @param turnId browser turn identifier
+     * @param serverId instance that owns the turn
+     * @return current stage and denoising step
+     */
+    @GetMapping("/turns/{turnId}/image/progress")
+    public ResponseEntity<ImageProgress> getImageProgress(@PathVariable final UUID turnId,
+            @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
+        turns.requireServer(serverId);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(turns.imageProgress(turnId));
     }
 
     /**

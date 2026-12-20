@@ -1,12 +1,17 @@
 import type { useChatStore } from '@/store/chatStore'
 import type { ChatMessage } from '@/types'
-import { isStringList } from '@/utils/json'
+import { isRecord, isStringList } from '@/utils/json'
 
+// Keep the existing IndexedDB keys so saved speech survives the upgrade.
 const databaseName = 'spring-llamacpp-jni-audio'
 const storeName = 'message-audio'
 
 type MessageId = NonNullable<ChatMessage['id']>
 type AudioTrack = NonNullable<ChatMessage['audio']>
+interface ImageMedia {
+  imagePng: string
+  imageReferences?: string[]
+}
 
 let connection: Promise<IDBDatabase> | undefined
 
@@ -33,7 +38,7 @@ function openDatabase() {
 }
 
 async function transact<T>(
-  operation: (audioStore: IDBObjectStore) => T,
+  operation: (store: IDBObjectStore) => T,
 ): Promise<T> {
   const database = await openDatabase()
   return new Promise((resolve, reject) => {
@@ -49,77 +54,92 @@ async function transact<T>(
   })
 }
 
-export async function cacheMessageAudio(
+export async function cacheMessageMedia(
   id: MessageId,
-  audio: AudioTrack,
+  media: AudioTrack | ImageMedia,
 ): Promise<void> {
   if (typeof indexedDB === 'undefined') return
-  await transact((audioStore) => audioStore.put(audio, id)).catch(reportError)
+  await transact((store) => store.put(media, id)).catch(reportError)
 }
 
 function reportError(error: unknown) {
-  console.debug('Could not access saved message audio', error)
+  console.debug('Could not access saved message media', error)
 }
 
-export function restoreCachedMessageAudio(
+export function restoreCachedMessageMedia(
   chat: ReturnType<typeof useChatStore>,
 ): void {
   if (typeof indexedDB === 'undefined') return
 
-  async function restoreTracks() {
+  async function restoreMedia() {
     const messages = new Map<MessageId, ChatMessage>()
     for (const message of chat.messages) {
       if (message.role === 'assistant' && message.id != null)
         messages.set(message.id, message)
     }
 
-    const requests = await transact((audioStore) => {
+    const requests = await transact((store) => {
       if (messages.size === 0) {
-        audioStore.clear()
+        store.clear()
         return []
       }
-      const keys = audioStore.getAllKeys()
+      const keys = store.getAllKeys()
       keys.onsuccess = () => {
         for (const key of keys.result) {
-          if (!messages.has(key as MessageId)) audioStore.delete(key)
+          if (!messages.has(key as MessageId)) store.delete(key)
         }
       }
       return Array.from(messages.keys(), (id) => ({
         id,
-        request: audioStore.get(id),
+        request: store.get(id),
       }))
     })
     const currentMessages = new Set(chat.messages)
     const tracks = new Map<MessageId, AudioTrack>()
     for (const { id, request } of requests) {
       const message = messages.get(id)
-      const audio: unknown = request.result
-      if (
-        message &&
-        currentMessages.has(message) &&
-        isStringList(audio) &&
-        audio.length
+      if (!message || !currentMessages.has(message)) continue
+      const cached: unknown = request.result
+      // Earlier versions cached only the PNG.
+      const media = typeof cached === 'string' ? { imagePng: cached } : cached
+      if (isStringList(media) && media.length) {
+        tracks.set(id, media)
+      } else if (
+        isRecord(media) &&
+        typeof media.imagePng === 'string' &&
+        media.imagePng.startsWith('iVBORw0KGgo')
       ) {
-        tracks.set(id, audio)
+        message.imagePng = media.imagePng
+        if (isStringList(media.imageReferences))
+          message.imageReferences = media.imageReferences
       }
     }
     if (tracks.size) chat.restoreMessageAudio(tracks)
   }
 
-  void restoreTracks().catch(reportError)
+  void restoreMedia().catch(reportError)
 
   chat.$onAction(({ name, args, after }) => {
     if (name === 'deleteMessage') {
       after(
         () =>
-          void transact((audioStore) => audioStore.delete(args[0])).catch(
-            reportError,
-          ),
+          void transact((store) => store.delete(args[0])).catch(reportError),
       )
     } else if (name === 'clearChat' || name === 'restoreTranscript') {
       after(
         () =>
-          void transact((audioStore) => audioStore.clear()).catch(reportError),
+          void transact((store) => {
+            store.clear()
+            for (const { id, imagePng, imageReferences } of chat.messages) {
+              if (id != null && imagePng) {
+                // IndexedDB cannot clone a reactive array.
+                store.put(
+                  { imagePng, imageReferences: imageReferences?.slice() },
+                  id,
+                )
+              }
+            }
+          }).catch(reportError),
       )
     }
   }, true)

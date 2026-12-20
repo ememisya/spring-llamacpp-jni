@@ -1,6 +1,6 @@
 import { createPinia } from 'pinia'
 import { persistChatStores } from '@/plugins/local-storage'
-import { restoreCachedMessageAudio } from '@/plugins/message-audio'
+import { restoreCachedMessageMedia } from '@/plugins/message-media'
 import { useChatStore } from './chatStore'
 import { useModelCatalogStore } from './modelCatalogStore'
 
@@ -9,6 +9,6 @@ export function createChatPinia() {
   const chat = useChatStore(pinia)
   const catalog = useModelCatalogStore(pinia)
   persistChatStores(chat, catalog)
-  restoreCachedMessageAudio(chat)
+  restoreCachedMessageMedia(chat)
   return pinia
 }

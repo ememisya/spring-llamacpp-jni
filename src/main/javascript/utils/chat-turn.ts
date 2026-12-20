@@ -2,10 +2,14 @@ import type { ChatFlowRules, ChatMessageId } from '@/types'
 import type {
   ChatParams,
   FeatureSlots,
+  ImageDetails,
+  ModelEntry,
   SummaryParams,
   TtsParams,
 } from '@/domain'
 import type {
+  ImageProgress,
+  ImageRequest,
   ChatRequest,
   SummaryRequest,
   TtsDescriptionRuleSettings,
@@ -31,6 +35,7 @@ type ChatTurnStage =
   | 'preparingReply'
   | 'summarizingChat'
   | 'generatingReply'
+  | 'generatingImage'
   | 'analyzingEmotion'
   | 'encodingSpeech'
   | 'generatingSpeech'
@@ -39,6 +44,8 @@ type ChatTurnStage =
 
 export interface ChatTurnProgress {
   stage: ChatTurnStage
+  image?: ImageProgress
+  stalled?: boolean
   text?: string
   trackStreamClips?: boolean
   speechClips?: {
@@ -48,7 +55,19 @@ export interface ChatTurnProgress {
   }[]
 }
 
+interface ImageTurn {
+  id: string
+  serverId: string
+  image: true
+  references?: string[]
+  settings?: Omit<ImageDetails, 'prompt'>
+  text: string
+}
+
+export type PendingTurn = ChatTurn | ImageTurn
+
 export interface ChatTurn {
+  image?: false
   id: string
   serverId: string
   modelId: number
@@ -72,7 +91,31 @@ export function createChatTurn(
   return { id: createUuid(), serverId, modelId, text }
 }
 
-export function readChatTurn(): ChatTurn | null {
+export function createImageTurn(
+  serverId: string,
+  { prompt, references, negativePrompt, imageToImage }: ImageRequest,
+  model?: ModelEntry,
+): ImageTurn {
+  return {
+    id: createUuid(),
+    serverId,
+    image: true,
+    text: prompt,
+    settings: {
+      ...(negativePrompt && { negativePrompt }),
+      ...(imageToImage != null && { imageToImage }),
+      ...(model && {
+        modelId: model.id,
+        model: model.label,
+        purpose: model.purpose,
+        ...(model.fluxParams && { params: { ...model.fluxParams } }),
+      }),
+    },
+    ...(references && { references }),
+  }
+}
+
+export function readChatTurn(): PendingTurn | null {
   try {
     const saved = sessionStorage.getItem(storageKey)
     const data: unknown = saved ? JSON.parse(saved) : null
@@ -81,10 +124,28 @@ export function readChatTurn(): ChatTurn | null {
     if (
       typeof id !== 'string' ||
       typeof serverId !== 'string' ||
-      !isSafeInteger(modelId) ||
       typeof text !== 'string'
     )
       return null
+    if (data.image === true) {
+      const references = data.references
+      if (
+        references !== undefined &&
+        (!Array.isArray(references) ||
+          references.length > 10 ||
+          !references.every((item) => typeof item === 'string'))
+      )
+        return null
+      return {
+        ...data,
+        id,
+        serverId,
+        image: true,
+        text,
+        ...(references && { references }),
+      }
+    }
+    if (!isSafeInteger(modelId) || data.image) return null
     // Only this client writes the optional inference snapshots in sessionStorage.
     return { ...data, id, serverId, modelId, text }
   } catch {
@@ -92,7 +153,7 @@ export function readChatTurn(): ChatTurn | null {
   }
 }
 
-export function saveChatTurn(turn: ChatTurn | null) {
+export function saveChatTurn(turn: PendingTurn | null) {
   try {
     if (turn) sessionStorage.setItem(storageKey, JSON.stringify(turn))
     else {

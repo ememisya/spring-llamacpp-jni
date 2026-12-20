@@ -32,6 +32,7 @@
     <SideDrawer v-model:drawer="drawer">
       <template #content>
         <ChatLoadModel
+          ref="modelEditor"
           :disabled="requestPending || savingState || !catalogReady"
           :allow-model-params="
             isTyping && !preparingTurn && !savingState && catalogReady
@@ -49,6 +50,7 @@
             <FeatureSlotsDialog
               :models="models"
               :disabled="requestPending || savingState || !catalogReady"
+              @slots-saved="imageSlots = $event"
               @summary-selected="summaryModelId = $event"
             />
             <ChatFlowDialog
@@ -91,7 +93,10 @@
         </div>
       </v-alert>
     </div>
-    <div v-else-if="catalogReady && chatModelId === null" class="pa-4">
+    <div
+      v-else-if="catalogReady && chatModelId === null && !imageMode"
+      class="pa-4"
+    >
       <v-alert variant="tonal" type="info">
         <div class="d-flex align-center flex-wrap ga-3">
           {{ t('noChatModel') }}
@@ -111,12 +116,16 @@
       ref="chatMessagesRef"
       :messages="messages"
       :editing="editing"
+      :models="models"
+      :can-recreate="!!transformer && !inputDisabled && !chatInput?.reading"
       :typing="isTyping"
       :typing-turn-id="typingTurnId"
       :typing-progress="typingProgress"
       :summaries="summaries"
       :summary-actions-disabled="preparingTurn || updatingState"
       :typing-preview-ready="requestConfigured"
+      @recreate-image="recreateImage"
+      @image-parameters="modelEditor?.openParameters($event)"
       @update-summary="chat.updateSummary($event.id, $event.content)"
       @set-message-summary="chat.setMessageSummary"
       @edit-message="editMessage"
@@ -202,19 +211,21 @@
       >
         <template #prepend>
           <ChatInput
-            :disabled="
-              requestPending ||
-              savingState ||
-              !catalogReady ||
-              chatModelId === null
-            "
+            ref="chatInput"
+            v-model:image="imageMode"
+            :transformer="transformer"
+            :disabled="inputDisabled"
+            :chat-unavailable="chatModelId === null"
             @send-message="sendMessage"
           />
         </template>
         <template #append>
-          <span class="text-no-wrap" :title="t('backendRamTitle')">
-            {{ t('backendRamUsage', { amount: memoryUsage }) }}
-          </span>
+          <div :title="t('backendRamTitle')">
+            <div class="text-caption text-medium-emphasis">
+              {{ t('backendRamUsage') }}
+            </div>
+            <div>{{ memoryUsage }}</div>
+          </div>
         </template>
       </ChatBottom>
     </BottomBar>
@@ -236,6 +247,7 @@
   import { useChatStore } from '@/store/chatStore'
   import { useModelCatalogStore } from '@/store/modelCatalogStore'
   import {
+    canSummarize,
     type ChatFlowRules,
     type ChatMessage,
     type ChatMessageId,
@@ -255,6 +267,7 @@
   import type {
     ChatRequest,
     SaveChatStateRequest,
+    ImageRequest,
     SpeechModels,
     TtsClipRequest,
   } from '@/model'
@@ -286,6 +299,7 @@
     synthesizeSpeechClip,
     synthesizeSpeechStream,
     completeChat,
+    generateImage,
     summarizeChat,
     type ChatTurnStep,
     type EncoderContextLimit,
@@ -310,18 +324,21 @@
   import { scrollToBottom, useAudio } from '@/composables'
   import {
     createChatTurn,
+    createImageTurn,
+    type PendingTurn,
     readChatTurn,
     saveChatTurn,
     type ChatTurn,
     type ChatTurnFeatures,
     type ChatTurnProgress,
   } from '@/utils/chat-turn'
-  import { cacheMessageAudio } from '@/plugins/message-audio'
+  import { cacheMessageMedia } from '@/plugins/message-media'
   import {
     getTtsDescriptionRules,
     patchModelEntry,
     postLoad,
   } from '@/api/model-entry'
+  import { availableTransformer, TRANSFORMERS } from '@/types/image'
   import { getFeatureSlots } from '@/api/feature-slots'
   import { blobToDataUrl } from '@/utils/blob'
   import { renderSpeechClips } from '@/utils/speech-clips'
@@ -357,6 +374,8 @@
   }
 
   const chatStateIdentifierMap = ref<ChatStateIdentifierMap>(new Map())
+  const modelEditor = ref<InstanceType<typeof ChatLoadModel>>()
+  const chatInput = ref<InstanceType<typeof ChatInput>>()
   const chatMessagesRef = ref<{
     playMessageAudio: (
       messageId: ChatMessageId,
@@ -373,9 +392,17 @@
   const editing = ref<ChatMessageId[]>([])
   const drawer = ref(false)
   const activeTurn = shallowRef(readChatTurn())
+  const imageMode = ref(false)
   const typingTurnId = computed(() => activeTurn.value?.id ?? null)
   const isTyping = computed(() => activeTurn.value !== null)
-  const typingProgress = ref<ChatTurnProgress | null>(null)
+  const replyProgress = ref<ChatTurnProgress | null>(null)
+  const typingProgress = computed<ChatTurnProgress | null>(
+    () =>
+      replyProgress.value ??
+      (activeTurn.value?.image
+        ? { stage: 'generatingImage', text: activeTurn.value.text }
+        : null),
+  )
   const preparingTurn = ref(false)
   const requestConfigured = ref(false)
   const turnAbort = new AbortController()
@@ -465,6 +492,34 @@
   // Derived state
   const { messages, summaries, chatCount, requestPending } = storeToRefs(chat)
   const catalogReady = ref(false)
+  const inputDisabled = computed(
+    () => requestPending.value || savingState.value || !catalogReady.value,
+  )
+  const imageSlots = ref<FeatureSlots | null>(null)
+
+  const transformer = computed(() =>
+    availableTransformer(models.value, imageSlots.value),
+  )
+  watch(
+    () =>
+      models.value
+        .filter(({ purpose }) => purpose.startsWith('FLUX'))
+        .map(({ id, purpose, path }) => [id, purpose, path].join(':'))
+        .join('|'),
+    async (_, __, onCleanup) => {
+      if (!models.value.some(({ purpose }) => TRANSFORMERS.includes(purpose))) {
+        imageSlots.value = null
+        return
+      }
+      let current = true
+      onCleanup(() => {
+        current = false
+      })
+      const slots = await getFeatureSlots().catch(() => null)
+      if (current) imageSlots.value = slots
+    },
+  )
+
   const saveStateDisabled = computed(
     () =>
       savingState.value ||
@@ -638,13 +693,13 @@
   }
 
   // Chat message operations
-  function setActiveTurn(turn: ChatTurn | null) {
+  function setActiveTurn(turn: PendingTurn | null) {
     reconnectAttempts = 0
     saveChatTurn(turn)
     activeTurn.value = turn
     if (!turn) {
       cancelReconnect()
-      typingProgress.value = null
+      replyProgress.value = null
     }
   }
 
@@ -666,17 +721,26 @@
     })
   }
 
-  async function sendMessage(text: string) {
+  async function sendMessage(input: string | ImageRequest) {
     const modelId = chatModelId.value
     if (
       requestPending.value ||
       savingState.value ||
       !catalogReady.value ||
-      !backendServerId ||
-      modelId === null
+      !backendServerId
     )
       return
-    const turn = createChatTurn(backendServerId, modelId, text)
+    const turn =
+      typeof input !== 'string'
+        ? createImageTurn(
+            backendServerId,
+            input,
+            models.value.find(({ id }) => id === imageSlots.value?.fluxModelId),
+          )
+        : modelId === null
+          ? null
+          : createChatTurn(backendServerId, modelId, input)
+    if (!turn) return
     setActiveTurn(turn)
     await doChatFlow(turn)
   }
@@ -693,6 +757,16 @@
     content: string
   }) {
     chat.updateMessage(id, content)
+  }
+
+  function recreateImage(message: ChatMessage) {
+    if (!message.imageDetails || !transformer.value || inputDisabled.value)
+      return
+    void chatInput.value?.recreate(
+      message.imageDetails,
+      message.imageReferences,
+    )
+    if (message.id != null) finishEditingMessage(message.id)
   }
 
   function finishEditingMessage(id: ChatMessageId) {
@@ -714,6 +788,7 @@
       const data = await postRestore(id)
       stopMessageAudio()
       catalog.restoreCatalog(data)
+      imageSlots.value = data.configuration.featureSlots
       summaryModelId.value = data.configuration.featureSlots.summaryModelId
       chat.restoreTranscript(data.messages, data.summaries)
       editing.value = []
@@ -752,9 +827,20 @@
       messages: [
         system,
         ...messages.value.map(
-          ({ role, content, emotion, sentenceEmotions }: ChatMessage) => ({
+          ({
             role,
             content,
+            imagePng,
+            imageDetails,
+            imageReferences,
+            emotion,
+            sentenceEmotions,
+          }: ChatMessage) => ({
+            role,
+            content,
+            ...(imagePng && { imagePng }),
+            ...(imageDetails && { imageDetails }),
+            ...(imageReferences?.length && { imageReferences }),
             ...(emotion && { emotion }),
             ...(sentenceEmotions && { sentenceEmotions }),
           }),
@@ -816,7 +902,7 @@
     if (emotion) message.emotion = emotion
     if (sentenceEmotions?.length) message.sentenceEmotions = sentenceEmotions
     if (audio) {
-      await cacheMessageAudio(id, audio)
+      await cacheMessageMedia(id, audio)
       message.audio = audio
     }
     signal.throwIfAborted()
@@ -833,7 +919,7 @@
     }
   }
 
-  async function doChatFlow(turn: ChatTurn) {
+  async function doChatFlow(turn: PendingTurn) {
     if (turnAbort.signal.aborted || runningTurn) return
     const controller = new AbortController()
     runningTurn = controller
@@ -841,15 +927,11 @@
     turnAbort.signal.addEventListener('abort', abort, { once: true })
     const { signal } = controller
     const step = { id: turn.id, serverId: turn.serverId, signal }
-    const { modelId } = turn
     const userId = `${turn.id}:user`
     const assistantId = `${turn.id}:assistant`
     chat.requestPending = true
-    const progress = reactive<ChatTurnProgress>({
-      stage: 'preparingReply',
-    })
-    typingProgress.value = progress
-    preparingTurn.value = !turn.request || !turn.features?.profiles
+    preparingTurn.value =
+      !turn.image && (!turn.request || !turn.features?.profiles)
     let shouldPlayBeep = false
     let waitingToReconnect = false
     let backendRestarted = false
@@ -861,20 +943,55 @@
         )
       )
         return
+      if (turn.image) {
+        const progress = reactive<ChatTurnProgress>({
+          stage: 'generatingImage',
+          text: turn.text,
+        })
+        replyProgress.value = progress
+        scrollToBottom('chat-messages')
+        const { negativePrompt, imageToImage } = turn.settings ?? {}
+        const imagePng = await generateImage(
+          {
+            prompt: turn.text,
+            ...(turn.references?.length && { references: turn.references }),
+            ...(negativePrompt && { negativePrompt }),
+            ...(imageToImage != null && { imageToImage }),
+          },
+          step,
+          (update, stalled) => {
+            progress.image = update
+            progress.stalled = stalled
+          },
+        )
+        signal.throwIfAborted()
+        const media = {
+          imagePng,
+          ...(turn.references?.length && { imageReferences: turn.references }),
+        }
+        await cacheMessageMedia(assistantId, media)
+        signal.throwIfAborted()
+        chat.addMessage({
+          id: assistantId,
+          role: 'assistant',
+          content: t('generatedImage'),
+          imageDetails: { ...turn.settings, prompt: turn.text },
+          ...media,
+        })
+        shouldPlayBeep = true
+        return
+      }
+      const progress = reactive<ChatTurnProgress>({ stage: 'preparingReply' })
+      replyProgress.value = progress
       if (!turn.prompt && !turn.request) {
-        if (
-          !messages.value.some((message: ChatMessage) => message.id === userId)
-        ) {
-          chat.addMessage({
-            id: userId,
-            role: 'user',
-            content: turn.text,
-          })
+        if (!messages.value.some((message) => message.id === userId)) {
+          chat.addMessage({ id: userId, role: 'user', content: turn.text })
         }
         turn.prompt = conversationMessages()
         saveChatTurn(turn)
       }
       scrollToBottom('chat-messages')
+      const { modelId } = turn
       if (!turn.features?.profiles) {
         const previousRole = summaryParams.value.role
         turn.features = await readTurnFeatures()
@@ -1021,7 +1138,7 @@
         const covered = summariesByMessage(summaries.value)
         const candidates = messages.value.flatMap((message, index) => {
           if (
-            message.role === 'system' ||
+            !canSummarize(message) ||
             message.id === `${turn.id}:user` ||
             (message.id != null && covered.has(message.id))
           )
@@ -1144,7 +1261,10 @@
     }
 
     const slots = slotResult.status === 'fulfilled' ? slotResult.value : null
-    if (slots) summaryModelId.value = slots.summaryModelId
+    if (slots) {
+      imageSlots.value = slots
+      summaryModelId.value = slots.summaryModelId
+    }
     const summary = summaryParams.value
     const speech =
       models.value.find(({ id }) => id === slots?.ttsModelId)?.ttsParams ??

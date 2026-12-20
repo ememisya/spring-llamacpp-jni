@@ -111,6 +111,30 @@
                 />
               </v-card-text>
             </v-card>
+            <v-card
+              :title="t('imageFeatureTitle')"
+              variant="outlined"
+              class="mt-3"
+            >
+              <v-card-text>
+                <v-select
+                  v-for="stage in imageStages"
+                  :key="stage.field"
+                  :model-value="draft[stage.field]"
+                  :label="t(stage.label)"
+                  :items="stage.models"
+                  :placeholder="t('featureSlotsOff')"
+                  item-title="label"
+                  item-value="id"
+                  clearable
+                  density="compact"
+                  persistent-placeholder
+                  :disabled="saving"
+                  :menu-props="menuProps"
+                  @update:model-value="updateSetting(stage.field, $event)"
+                />
+              </v-card-text>
+            </v-card>
           </v-window-item>
           <v-window-item value="order">
             <v-radio-group
@@ -168,6 +192,12 @@
   import { getFeatureSlots, patchFeatureSlots } from '@/api/feature-slots'
   import { replaceFields } from '@/utils/json-patch'
   import { DEFAULT_FEATURE_SLOT_OPTIONS } from '@/types'
+  import {
+    IMAGE_STAGES,
+    TRANSFORMERS,
+    requiredStages,
+    isFlux3,
+  } from '@/types/image'
   import type { ModelEntry, FeatureSlots } from '@/domain'
   import { getRequestErrorMessage } from '@/utils/request'
 
@@ -175,9 +205,32 @@
     models: ModelEntry[]
     disabled?: boolean
   }>()
-  const emit = defineEmits<{ 'summary-selected': [id: number | null] }>()
+  const emit = defineEmits<{
+    'summary-selected': [id: number | null]
+    'slots-saved': [slots: FeatureSlots]
+  }>()
 
   const { t } = useI18n()
+  const imageStages = computed(() => {
+    const active = props.models.find(
+      ({ id }) => id === draft.value?.fluxModelId,
+    )?.purpose
+    return IMAGE_STAGES.filter(
+      ({ purpose }) =>
+        purpose === 'FLUX' ||
+        purpose === 'FLUX_LORA' ||
+        (purpose === 'FLUX_PUP' && isFlux3(active)) ||
+        requiredStages(active).includes(purpose),
+    ).map((stage) => ({
+      ...stage,
+      label: stage.field === 'fluxModelId' ? 'fluxTransformer' : stage.label,
+      models: props.models.filter(({ purpose }) =>
+        stage.field === 'fluxModelId'
+          ? TRANSFORMERS.includes(purpose)
+          : purpose === stage.purpose,
+      ),
+    }))
+  })
   const summaryModels = computed(() =>
     props.models.filter(({ purpose }) => purpose === 'SUMMARY'),
   )
@@ -304,6 +357,7 @@
         ...DEFAULT_FEATURE_SLOT_OPTIONS,
         ...(await patchFeatureSlots(replaceFields(changes))),
       }
+      emit('slots-saved', draft.value)
       if (field === 'summaryModelId') {
         emit('summary-selected', draft.value.summaryModelId)
       }

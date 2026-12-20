@@ -41,6 +41,12 @@ add_library(llama_jni SHARED
     src/chat/sampler/sampler.cpp
     src/chat/messages.cpp
     src/chat/generate.cpp
+    src/image/flux.cpp
+    src/image/vae.cpp
+    src/util/weights.cpp
+    src/image/adapter.cpp
+    src/image/clip.cpp
+    src/image/t5.cpp
     src/tts/codebook.cpp
     src/tts/codec.cpp
 )
@@ -64,15 +70,10 @@ target_link_libraries(llama_jni
     ${JNI_LIBRARIES}
     Threads::Threads
     llama
+    ggml
+    ggml-base
+    ggml-cpu
 )
-
-if (APPLE)
-    target_link_libraries(llama_jni
-        ggml
-        ggml-base
-        ggml-cpu
-    )
-endif()
 
 if (WIN32)
     target_link_libraries(llama_jni psapi)

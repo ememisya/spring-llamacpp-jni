@@ -20,6 +20,6 @@ public record SummaryRequest(long modelEntryId, long chatModelId, ChatParams cha
             throw new IllegalArgumentException("Choose a summary model and a chat model");
         }
         chatParams = chatParams == null ? new ChatParams() : chatParams;
-        messages = messages == null ? List.of() : messages;
+        messages = ChatRequest.textMessages(messages);
     }
 }

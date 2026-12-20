@@ -169,6 +169,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
     { LLM_ARCH_NANBEIGE,         "nanbeige"         },
     { LLM_ARCH_QWEN3TTS,         "qwen3tts"         },
     { LLM_ARCH_POCKETTTS,        "pockettts"        },
+    { LLM_ARCH_FLUX,             "flux"             },
     { LLM_ARCH_PARLER_TTS,       "parler-tts"       },
     { LLM_ARCH_K2_HORIZON,       "k2-horizon"       },
     { LLM_ARCH_BEAM,             "beam"             },
@@ -832,6 +833,9 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
     { LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_IN_PROJ, "audio_encoder.quantizers.%d.in_proj" },
     { LLM_TENSOR_AUDIO_ENCODER_QUANTIZER_OUT_PROJ, "audio_encoder.quantizers.%d.out_proj" },
     { LLM_TENSOR_DEC_EMBED_POSITIONS, "decoder.embed_positions" },
+    { LLM_TENSOR_FLUX_LINEAR, "%s.weight" },
+    { LLM_TENSOR_FLUX_NORM,   "%s.scale"  },
+    { LLM_TENSOR_FLUX_BIAS,   "%s.bias"   },
     { LLM_TENSOR_DEC_EMBED_PROMPTS, "decoder.embed_prompts" },
     { LLM_TENSOR_DEC_EMBED_TOKENS, "decoder.embed_tokens.%d" },
     { LLM_TENSOR_DEC_POSITIONAL_EMBED, "decoder.positional_embed" },
@@ -1199,6 +1203,10 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
     {LLM_TENSOR_LILICORR_OUT_HEAD,          {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
     {LLM_TENSOR_LILICORR_IN_HEAD,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
     {LLM_TENSOR_LILICORR_ANCHOR_OUT_HEAD,   {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_FLUX_LINEAR, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_FLUX_NORM,   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_CPY}},
+    {LLM_TENSOR_FLUX_BIAS,   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ADD}},
+
 // Parler-TTS Tensors
     {LLM_TENSOR_AUDIO_ENCODER_DECODER_BLOCK_FINAL,   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
     {LLM_TENSOR_AUDIO_ENCODER_RESIDUAL_UNIT_FINAL,   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_IM2COL}},
@@ -1255,7 +1263,13 @@ std::string LLM_TN_IMPL::str() const {
         GGML_ABORT("unknown tensor name for tensor id %d", static_cast<int>(tensor));
     }
 
-    std::string name = ::format(LLM_TENSOR_NAMES.at(tensor), bid, xid);
+    const char * pattern = LLM_TENSOR_NAMES.at(tensor);
+    // A named module path can span several submodules within one offload layer.
+    if (pattern[0] == '%' && pattern[1] == 's') {
+        GGML_ASSERT(suffix != nullptr);
+        return ::format(pattern, suffix);
+    }
+    std::string name = ::format(pattern, bid, xid);
     if (suffix != nullptr) {
         name += ".";
         name += suffix;
@@ -1339,6 +1353,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
 
 bool llm_arch_is_diffusion(const llm_arch & arch) {
     switch (arch) {
+        case LLM_ARCH_FLUX:
         case LLM_ARCH_DREAM:
         case LLM_ARCH_LLADA:
         case LLM_ARCH_LLADA_MOE:

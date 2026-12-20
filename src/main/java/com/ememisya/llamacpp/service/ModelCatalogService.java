@@ -24,6 +24,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class ModelCatalogService {
 
+    /** Maximum supported token count including the Qwen chat template. */
+    private static final int FLUX_CONTEXT = 4096;
+
     /** Persistent model entries. */
     private final ModelEntryRepository models;
 
@@ -70,12 +73,12 @@ public class ModelCatalogService {
     /**
      * Prefers a chat registration when choosing the initial model.
      *
-     * @return the first chat model, or the first available registration
+     * @return the first chat model, or the first non-image registration
      */
     public Long defaultModelId() {
         final List<ModelEntry> entries = list();
         return entries.stream().filter(entry -> entry.getPurpose() == ModelPurpose.CHAT)
-                .findFirst().or(() -> entries.stream().findFirst())
+                .findFirst().or(() -> entries.stream().filter(entry -> !entry.getPurpose().isImage()).findFirst())
                 .map(ModelEntry::getId).orElse(null);
     }
 
@@ -90,7 +93,14 @@ public class ModelCatalogService {
     public ModelEntry save(final Long id, final ModelEntryRequest request) {
         final ModelEntryRequest settings = validatedSettings(request);
         if (id == null) {
-            return models.save(new ModelEntry(settings.label(), settings.path(), settings.gpuLayers(), settings.purpose()));
+            final ModelEntry entry = models.save(new ModelEntry(settings.label(), settings.path(),
+                    settings.gpuLayers(), settings.purpose()));
+            // A user who already saved speech slots should also be able to
+            // generate as soon as the first three image models are added.
+            if (entry.getPurpose().isImage() && models.countByPurposeAndSnapshotStateIsNull(entry.getPurpose()) == 1) {
+                featureSlots.findWorking().ifPresent(slots -> FeatureSlot.fillAvailable(slots, entry));
+            }
+            return entry;
         }
         return updateRegistration(id, settings);
     }
@@ -108,14 +118,15 @@ public class ModelCatalogService {
         }
         if (request.path() == null || request.path().isBlank()
                 || request.path().strip().length() > 4096) {
-            throw new IllegalArgumentException("Enter a GGUF file path of up to 4096 characters");
+            throw new IllegalArgumentException("Enter a model file path of up to 4096 characters");
         }
         final String path = Path.of(request.path().strip()).toString();
-        final int layers = request.gpuLayers() == null ? 0 : request.gpuLayers();
+        final ModelPurpose purpose = request.purpose() == null ? ModelPurpose.CHAT : request.purpose();
+        final int defaultLayers = purpose.isImage() ? -1 : 0;
+        final int layers = request.gpuLayers() == null ? defaultLayers : request.gpuLayers();
         if (layers < -1) {
             throw new IllegalArgumentException("GPU layers must be -1 or a non-negative integer");
         }
-        final ModelPurpose purpose = request.purpose() == null ? ModelPurpose.CHAT : request.purpose();
         return new ModelEntryRequest(request.label().strip(), path, layers, purpose);
     }
 
@@ -129,7 +140,10 @@ public class ModelCatalogService {
     private ModelEntry updateRegistration(final Long id, final ModelEntryRequest settings) {
         final ModelEntry model = requireModelForUpdate(id);
         if (model.getPurpose() != settings.purpose()) {
-            featureSlots.clearModel(id);
+            featureSlots.findWorking().ifPresent(slots -> FeatureSlot.clear(slots, id));
+            if (settings.purpose() == ModelPurpose.FLUX_ENCODER && model.getDefaultChatParams() != null) {
+                model.getDefaultChatParams().setContextSize(FLUX_CONTEXT);
+            }
         }
         model.configure(settings.label(), settings.path(), settings.gpuLayers(), settings.purpose());
         return model;
@@ -163,7 +177,7 @@ public class ModelCatalogService {
     @Transactional
     public void delete(final Long id) {
         final ModelEntry model = requireModelForUpdate(id);
-        featureSlots.clearModel(id);
+        featureSlots.findWorking().ifPresent(slots -> FeatureSlot.clear(slots, id));
         chatParams.detachModel(id);
         models.delete(model);
     }
@@ -175,10 +189,10 @@ public class ModelCatalogService {
      */
     @Transactional(readOnly = true)
     public FeatureSlots getFeatureSlots() {
-        return featureSlots.findById(1).orElseGet(() -> {
-            final List<ModelEntry> entries = list();
-            return new FeatureSlots(firstModelFor(entries, ModelPurpose.BERT_ENCODER),
-                    firstModelFor(entries, ModelPurpose.T5_ENCODER), firstModelFor(entries, ModelPurpose.TTS));
+        return featureSlots.findWorking().orElseGet(() -> {
+            final var slots = new FeatureSlots();
+            list().forEach(entry -> FeatureSlot.fillAvailable(slots, entry));
+            return slots;
         });
     }
 
@@ -190,16 +204,13 @@ public class ModelCatalogService {
      */
     @Transactional
     public FeatureSlots saveFeatureSlots(final FeatureSlotsRequest selection) {
-        final ModelEntry bert = requireFeatureModel(selection.bertModelId(), ModelPurpose.BERT_ENCODER);
-        final ModelEntry t5 = requireFeatureModel(selection.t5ModelId(), ModelPurpose.T5_ENCODER);
-        final ModelEntry tts = requireFeatureModel(selection.ttsModelId(), ModelPurpose.TTS);
-        final FeatureSlots slots = new FeatureSlots(bert, t5, tts,
-                selection.encoderScope(), selection.ttsScope(), selection.loadOrder());
-        slots.setSummaryModel(requireFeatureModel(selection.summaryModelId(), ModelPurpose.SUMMARY));
-        featureSlots.saveSelection(selection.bertModelId(), selection.t5ModelId(), selection.ttsModelId(),
-                slots.getEncoderScope().name(), slots.getTtsScope().name(), slots.getLoadOrder().name(),
-                selection.summaryModelId());
-        return slots;
+        final var slots = featureSlots.findWorking().orElseGet(FeatureSlots::new);
+        slots.configure(selection.encoderScope(), selection.ttsScope(), selection.loadOrder());
+        for (final FeatureSlot slot : FeatureSlot.values()) {
+            final Long id = slot.selected.apply(selection);
+            slot.assign.accept(slots, requireFeatureModel(id, slot.purpose));
+        }
+        return featureSlots.save(slots);
     }
 
     /**
@@ -211,22 +222,71 @@ public class ModelCatalogService {
     @Transactional
     public FeatureSlots patchFeatureSlots(final UnaryOperator<FeatureSlotsRequest> patch) {
         final FeatureSlots slots = getFeatureSlots();
-        final var current = new FeatureSlotsRequest(slots.getBertModelId(), slots.getT5ModelId(), slots.getTtsModelId(),
-                slots.getEncoderScope(), slots.getTtsScope(), slots.getLoadOrder(), slots.getSummaryModelId());
+        final var current = FeatureSlot.describe(slots, ModelEntry::getId);
         final FeatureSlotsRequest updated = patch.apply(current);
         return updated == current ? slots : saveFeatureSlots(updated);
     }
 
     /**
-     * Finds the default entry in catalog order.
-     *
-     * @param entries ordered model catalog
-     * @param purpose speech stage
-     * @return model entry, or null for an empty slot
+     * Image registrations resolved together before native inference starts.
+     * @param encoder Qwen3-VL encoder
+     * @param model FLUX transformer
+     * @param vae autoencoder
+     * @param tokenLimit Qwen prompt limit including the chat template
+     * @param clip additional FLUX.1 text encoder
+     * @param pup optional FLUX.3 prompt upsampler
+     * @param profile prompt expansion defaults
+     * @param lora optional transformer adapter
      */
-    private ModelEntry firstModelFor(final List<ModelEntry> entries, final ModelPurpose purpose) {
-        return entries.stream().filter(entry -> entry.getPurpose() == purpose)
-                .findFirst().orElse(null);
+    public record ImageModels(ModelEntry encoder, ModelEntry model, ModelEntry vae, int tokenLimit,
+            ModelEntry clip, ModelEntry pup, ChatParams profile, ModelEntry lora) {
+    }
+
+    /** @return the active image pipeline, initialized while its JPA session is open */
+    @Transactional(readOnly = true)
+    public ImageModels requireImageModels() {
+        final FeatureSlots slots = getFeatureSlots();
+        final ModelEntry model = imageStage(slots.getFluxModel(), ModelPurpose.FLUX);
+        final int version = model.getPurpose().fluxVersion();
+        final ModelEntry encoder = switch (version) {
+            case 1 -> imageStage(slots.getFluxT5(), ModelPurpose.FLUX_T5);
+            case 2 -> model.getPurpose() == ModelPurpose.FLUX_2
+                    ? imageStage(slots.getFluxMistral(), ModelPurpose.FLUX_MISTRAL)
+                    : imageStage(slots.getFluxQwen(), ModelPurpose.FLUX_QWEN);
+            default -> imageStage(slots.getFluxEncoder(), ModelPurpose.FLUX_ENCODER);
+        };
+        final ModelEntry vae = version == 1 ? imageStage(slots.getFlux1Vae(), ModelPurpose.FLUX_1_VAE)
+                : imageStage(slots.getFluxVae(), ModelPurpose.FLUX_VAE);
+        final ModelEntry clip = version == 1 ? imageStage(slots.getFluxClip(), ModelPurpose.FLUX_CLIP) : null;
+        final ModelEntry pup = version == 3 && slots.getFluxPup() != null
+                ? imageStage(slots.getFluxPup(), ModelPurpose.FLUX_PUP) : null;
+        final ModelEntry lora = slots.getFluxLora() == null ? null : imageStage(slots.getFluxLora(), ModelPurpose.FLUX_LORA);
+        final int limit = version != 3 ? 512 : encoder.getDefaultChatParams() == null
+                ? FLUX_CONTEXT : encoder.getDefaultChatParams().getContextSize();
+        return new ImageModels(encoder, model, vae, limit, clip, pup,
+                pup == null ? null : new ChatParams(getDefaults(pup.getId())), lora);
+    }
+
+    /**
+     * @param entry candidate registration
+     * @param purpose requested slot
+     * @return whether this slot accepts the registration
+     */
+    private static boolean matches(final ModelEntry entry, final ModelPurpose purpose) {
+        return entry.getPurpose().slotPurpose() == purpose;
+    }
+
+    /**
+     * @param entry assigned registration
+     * @param purpose expected image stage
+     * @return initialized model and its settings
+     */
+    private static ModelEntry imageStage(final ModelEntry entry, final ModelPurpose purpose) {
+        if (entry == null || !matches(entry, purpose)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Add the " + purpose + " model and select it in Feature Slots before generating images.");
+        }
+        return Hibernate.unproxy(entry, ModelEntry.class);
     }
 
     /**
@@ -241,7 +301,7 @@ public class ModelCatalogService {
             return null;
         }
         final ModelEntry model = requireModelForUpdate(id);
-        if (model.getPurpose() != purpose) {
+        if (!matches(model, purpose)) {
             throw new IllegalArgumentException("The selected model does not have the required role: " + purpose);
         }
         return model;
@@ -269,6 +329,25 @@ public class ModelCatalogService {
     ChatParams builtInChatParams(final ModelEntry model) {
         final ChatParams params = new ChatParams();
         switch (model.getPurpose()) {
+            case FLUX_PUP -> {
+                params.setSystemMessage("Rewrite the request as one precise image caption. Preserve the subject, wording "
+                        + "of visible text, relationships and any references. Describe composition, lighting, color, "
+                        + "materials and perspective. Return only the caption, without commentary.");
+                params.setContextSize(8192);
+                params.setBatchSize(512);
+                params.setMaxTokens(3584);
+                params.setSoftLimit(0);
+                params.setSoftLimitPenalty(0);
+                params.setTemperature(0);
+                params.setDynamicTemperature(0);
+                params.setTopK(1);
+                params.setDryMultiplier(0);
+                params.setRepeatPenalty(1);
+                params.setPresencePenalty(1.5f);
+                params.setPenaltyLastN(8192);
+                params.setFreqPenalty(0);
+            }
+            case FLUX_ENCODER -> params.setContextSize(FLUX_CONTEXT);
             case BERT_ENCODER, T5_ENCODER -> {
                 params.setContextSize(512);
                 params.setBatchSize(512);
@@ -316,6 +395,9 @@ public class ModelCatalogService {
         final ChatParams current = saved == null ? builtInChatParams(model) : Hibernate.unproxy(saved, ChatParams.class);
         final ChatParams updated = patch.apply(current);
         if (updated != current) {
+            if (model.getPurpose() == ModelPurpose.FLUX_ENCODER && updated.getContextSize() > FLUX_CONTEXT) {
+                throw new IllegalArgumentException("FLUX prompts support up to " + FLUX_CONTEXT + " Qwen tokens");
+            }
             current.applySettings(updated);
             model.setDefaultChatParams(current);
         }

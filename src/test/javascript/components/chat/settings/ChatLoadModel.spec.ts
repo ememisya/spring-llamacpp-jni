@@ -10,6 +10,7 @@ import {
   VCheckbox,
   VNumberInput,
   VSelect,
+  VSwitch,
   VTextarea,
 } from 'vuetify/components'
 import OrderedRuleCard from '@/components/chat/settings/OrderedRuleCard.vue'
@@ -108,6 +109,212 @@ describe('ChatLoadModel.vue', () => {
       api.restore()
     }
   })
+  const imageEntries = [
+    {
+      id: 81,
+      label: 'Qwen',
+      purpose: 'FLUX_ENCODER',
+      path: '/qwen.gguf',
+      gpuLayers: -1,
+    },
+    {
+      id: 82,
+      label: 'Klein',
+      purpose: 'FLUX',
+      path: '/flux.gguf',
+      gpuLayers: -1,
+      fluxParams: {
+        width: 512,
+        height: 512,
+        steps: 16,
+        shift: 16,
+        guidanceScale: 1,
+        capacity: 32768,
+        strength: 0.75,
+        seed: null,
+      },
+    },
+    {
+      id: 83,
+      label: 'Decoder',
+      purpose: 'FLUX_VAE',
+      path: '/ae.safetensors',
+      gpuLayers: -1,
+    },
+  ] as const
+
+  it.each(imageEntries)(
+    'adds $purpose with GPU offload enabled',
+    async (entry) => {
+      const api = new MockAdapter(request)
+      api.onPost('/model-entries').reply(201, entry)
+      const wrapper = mount(ChatLoadModel, {
+        props: { models: [], activeModelId: null },
+        global: { stubs: { Teleport: true } },
+      })
+      try {
+        await wrapper.get('button').trigger('click')
+        const role = wrapper.getComponent(VSelect)
+        expect(role.props('items')).toContainEqual(
+          expect.objectContaining({ value: entry.purpose }),
+        )
+        role.vm.$emit('update:modelValue', entry.purpose)
+        await nextTick()
+        const fields = wrapper.findAll('input[required]')
+        await fields[0].setValue(entry.label)
+        await fields[1].setValue(entry.path)
+        expect(wrapper.text()).toContain(
+          entry.purpose === 'FLUX_VAE' ? 'Safetensors path' : 'GGUF path',
+        )
+        await wrapper.get('form').trigger('submit')
+        await flushPromises()
+        expect(JSON.parse(api.history.post[0].data)).toEqual({
+          label: entry.label,
+          purpose: entry.purpose,
+          path: entry.path,
+          gpuLayers: -1,
+        })
+      } finally {
+        wrapper.unmount()
+        api.restore()
+      }
+    },
+  )
+
+  it('saves adapter strength and keeps the upsampler sampler separate from chat', async () => {
+    const api = new MockAdapter(request)
+    const adapter = {
+      id: 84,
+      label: 'LoRA',
+      purpose: 'FLUX_LORA' as const,
+      path: '/lora.safetensors',
+      gpuLayers: -1,
+      adapterWeight: 1,
+    }
+    const pup = {
+      id: 85,
+      label: 'PUP',
+      purpose: 'FLUX_PUP' as const,
+      path: '/pup.gguf',
+      gpuLayers: -1,
+    }
+    api
+      .onPatch('/model-entries/84')
+      .reply(200, { ...adapter, adapterWeight: 0.75 })
+    api.onGet('/model-entries/85/chat-params').reply(200, {
+      ...chatSettings,
+      systemMessage: 'Describe the image',
+      temperature: 0,
+    })
+    const wrapper = mount(ChatLoadModel, {
+      props: { models: [adapter, pup], activeModelId: null },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      const button = (title: string) =>
+        wrapper.findAll('button').find((b) => b.text() === title)!
+      await button('Registered models').trigger('click')
+      const select = async (id: number) => {
+        wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', id)
+        await nextTick()
+        await button('Model parameters').trigger('click')
+        await flushPromises()
+      }
+      await select(adapter.id)
+      const strength = wrapper.getComponent(VNumberInput)
+      expect(strength.props('label')).toBe('Adapter weight')
+      strength.vm.$emit('update:modelValue', 0.75)
+      await flushPromises()
+      expect(JSON.parse(api.history.patch[0].data)).toEqual([
+        { op: 'replace', path: '/adapterWeight', value: 0.75 },
+      ])
+      await select(pup.id)
+      expect(wrapper.text()).toMatch(/temperature/i)
+      expect(wrapper.text()).not.toMatch(/banned phrases/i)
+      expect(wrapper.getComponent(VTextarea).props('modelValue')).toBe(
+        'Describe the image',
+      )
+    } finally {
+      wrapper.unmount()
+      api.restore()
+    }
+  })
+
+  it('edits only applicable parameters for each image registration', async () => {
+    const api = new MockAdapter(request)
+    const [encoder, flux, vae] = imageEntries
+    api
+      .onGet('/model-entries/81/chat-params')
+      .reply(200, { ...chatSettings, contextSize: 4096 })
+    api
+      .onPatch('/model-entries/81/chat-params')
+      .reply(200, { ...chatSettings, contextSize: 320 })
+    api
+      .onPatch('/model-entries/82')
+      .reply(200, { ...flux, fluxParams: { ...flux.fluxParams, seed: 42 } })
+    const wrapper = mount(ChatLoadModel, {
+      props: { models: [...imageEntries], activeModelId: null },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      const button = (title: string) =>
+        wrapper.findAll('button').find((b) => b.text() === title)!
+      await button('Registered models').trigger('click')
+      const choose = async (id: number) => {
+        wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', id)
+        await nextTick()
+        await button('Model parameters').trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).not.toMatch(
+          /Banned phrases|Temperature|Batch Size/i,
+        )
+        return wrapper.findAllComponents(VNumberInput)
+      }
+      const qwenFields = await choose(encoder.id)
+      expect(qwenFields.map((input) => input.props('label'))).toEqual([
+        'GPU layers',
+        'Prompt token limit',
+      ])
+      qwenFields[1].vm.$emit('update:modelValue', 320)
+      await flushPromises()
+      const fields = await choose(flux.id)
+      expect(fields.map((input) => input.props('label'))).toEqual([
+        'GPU layers',
+        'Width',
+        'Height',
+        'Diffusion steps',
+        'Schedule shift',
+        'Guidance scale (CFG)',
+        'RNG Seed',
+        'Graph capacity',
+      ])
+      fields[6].vm.$emit('update:modelValue', 42)
+      await flushPromises()
+      wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', vae.id)
+      await nextTick()
+      expect(button('Model parameters')).toBeUndefined()
+      expect(wrapper.findComponent(VSwitch).exists()).toBe(false)
+      expect(api.history.get.map((r) => r.url)).toEqual([
+        '/model-entries/81/chat-params',
+      ])
+      expect(api.history.patch.map((r) => [r.url, JSON.parse(r.data)])).toEqual(
+        [
+          [
+            '/model-entries/81/chat-params',
+            [{ op: 'replace', path: '/contextSize', value: 320 }],
+          ],
+          [
+            '/model-entries/82',
+            [{ op: 'replace', path: '/fluxParams/seed', value: 42 }],
+          ],
+        ],
+      )
+    } finally {
+      wrapper.unmount()
+      api.restore()
+    }
+  })
+
   it('edits GPU layers on change and waits for the request before closing', async () => {
     const parler = defaultProps.models[1]
     const updated = { ...parler, gpuLayers: 24 }

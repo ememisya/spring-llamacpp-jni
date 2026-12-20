@@ -10,7 +10,7 @@ import {
 } from 'vuetify/components/VAppBar'
 import { VAutocomplete } from 'vuetify/components/VAutocomplete'
 import { VAvatar } from 'vuetify/components/VAvatar'
-import { VBottomNavigation } from 'vuetify/components/VBottomNavigation'
+import { VFooter } from 'vuetify/components/VFooter'
 import { VBtn } from 'vuetify/components/VBtn'
 import { VBtnToggle } from 'vuetify/components/VBtnToggle'
 import { VCalendar } from 'vuetify/components/VCalendar'
@@ -61,7 +61,7 @@ export default createVuetify({
     VAppBarTitle,
     VAutocomplete,
     VAvatar,
-    VBottomNavigation,
+    VFooter,
     VBtn,
     VBtnToggle,
     VCalendar,

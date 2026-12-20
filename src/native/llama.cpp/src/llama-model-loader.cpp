@@ -948,6 +948,10 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
     ggml_tensor * op_tensor = nullptr;
 
     switch (op) {
+        case GGML_OP_CPY:
+            // FLUX converts BF16 Q/K scales to F32 before applying them.
+            op_tensor = ggml_cast(ctx, w, GGML_TYPE_F32);
+            break;
         case GGML_OP_GET_ROWS:
             {
                 ggml_tensor * b = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 512);

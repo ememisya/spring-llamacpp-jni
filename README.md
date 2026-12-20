@@ -25,8 +25,8 @@ By running the models locally you own your data and preserve your privacy.
 #### Model catalog and saved chats
 
 Open the settings drawer and choose **Add model**. Enter a display name, the
-path to a GGUF file on the backend host, the GPU-layer count, and the model's
-role. Use `0` for CPU only or `-1` to offload all layers. Choose **Load** to
+model role, and the path to the weights on the backend host. Use `0` for CPU
+only or `-1` for full offload (automatic fitting for image models). Choose **Load** to
 switch chat models using the picker above **System Message**.
 
 Under **Manage Settings**, open **Registered models** and select an entry.
@@ -37,8 +37,114 @@ The new layer count applies the next time the app uses that model.
 
 **Save state** creates a restore point. Each restore point
 owns its database records. **Load state** replaces the working configuration
-and transcript with those values, including saved GGUF paths and GPU layers.
-The GGUF files still need to be available at the saved paths.
+and transcript with those values, including saved model paths and GPU layers.
+The model files still need to be available at the saved paths.
+
+#### FLUX image generation
+
+Build llama.cpp and JNI together. In **Add model**, register each file on the
+server separately. Choose the transformer in **Feature Slots → Image
+generation**. The first registration for each stage is selected automatically.
+Changing the transformer switches the encoder and VAE controls to that family.
+
+| Transformer | Required text encoders | Required autoencoder |
+| --- | --- | --- |
+| [FLUX.1 dev](https://huggingface.co/unsloth/FLUX.1-dev-GGUF) | [CLIP-L](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/clip_l.safetensors) safetensors and T5-XXL GGUF or safetensors, including `t5xxl_fp8_e4m3fn.safetensors` | 16-channel FLUX.1 VAE, e.g. `flux.1-schnell-ae.safetensors` |
+| [FLUX.2 dev](https://huggingface.co/unsloth/FLUX.2-dev-GGUF) | [Mistral Small 3.2 24B Instruct](https://huggingface.co/unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF) GGUF | 32-channel FLUX.2 VAE |
+| [FLUX.2 Klein or Klein Base](https://github.com/black-forest-labs/flux2/blob/main/src/flux2/util.py) | Qwen3-4B for 4B or Qwen3-8B for 9B, registered as the FLUX.2 Klein text encoder | Same FLUX.2 VAE |
+| [FLUX.3 Image](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) (distilled) or [FLUX.3 Image Klein Base](https://github.com/black-forest-labs/flux-3-image-klein) | Qwen3-VL 4B Instruct GGUF | Same FLUX.2 VAE |
+
+Both VAEs use BFL safetensors. Check the channel count when two files share
+the name `ae.safetensors`. The FLUX.1 text encoders have their own roles,
+separate from the speech encoder. For standalone safetensors the application
+includes the [CLIP BPE vocabulary](https://github.com/openai/CLIP) and
+[T5 tokenizer](https://huggingface.co/google-t5/t5-small/blob/main/tokenizer.json).
+Register the actual model weights locally.
+
+**Text** is the default. The **Image** tab appears when every required stage
+has a matching registration in **Feature Slots**. The backend reports missing
+files when generation starts. A chat model is optional.
+Describe the scene and press Enter. Use the paperclip to attach JPEG or PNG files.
+
+- **Reference** is the default, even for a single attachment. Generation
+  starts from noise and uses your prompt and the attached images as guidance.
+  Without an attachment, the prompt alone guides generation.
+- Choose **Image-to-image** on FLUX.1 or FLUX.2 to start from exactly one
+  attached image. The server center-crops and resizes it to the output grid.
+  **Denoising strength** applies only in this mode (default 0.75).
+  Lower values preserve more of the original. At 1 the source has no influence.
+  You can switch modes without reattaching the image. Remove extra references
+  before switching to Image-to-image.
+- FLUX.1 dev accepts one reference. This is experimental on the standard dev
+  checkpoint and uses the [Kontext reference layout](https://github.com/black-forest-labs/flux/blob/main/src/flux/sampling.py).
+- FLUX.2 Klein and Klein Base accept up to four references. This app allows up to ten for dev.
+  [Black Forest Labs recommends six or fewer for dev](https://docs.bfl.ai/flux_2/flux2_overview).
+  Use a GGUF with architecture `qwen3` for Klein. The similarly named
+  `qwen3-vl-flux2-8b` declares `qwen3vl` and cannot replace Qwen3-8B.
+- FLUX.3 accepts up to ten ordered references and only offers Reference mode.
+  All models fit references to a combined 512 × 512 pixel budget and encode
+  each separately with the VAE. The combined upload limit is 3 MB after browser compression.
+- API requests use `references` for both modes. Set `imageToImage` to `true`
+  to use the single attachment as the starting image. Omitting the flag
+  keeps the default reference behavior.
+- Select **Klein Base** for an undistilled checkpoint. The **Negative prompt**
+  field beside the paperclip lets you describe what to exclude. An empty
+  field uses unconditional guidance. A scale of 1 disables the negative pass.
+
+Each tab keeps its own draft. During generation, the assistant bubble shows the
+current stage and completed diffusion steps. The browser checks every two seconds
+and reconnects to the same turn if a check times out. Refreshing also resumes
+a pending turn.
+
+Select a generated image to view the prompt, settings and references.
+**Recreate** copies the inputs and attachment mode to an editable Image draft
+when the current pipeline supports that mode. Press Enter to submit it.
+**Parameters** opens the original
+transformer's current settings while it remains registered. The browser caches
+the PNG and references in IndexedDB and includes them in **Save state**.
+
+Optional stages are used when assigned. Clear a slot to disable it.
+
+- The [FLUX.3 prompt upsampler](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-pup-Uncensored-GGUF)
+  expands the text before Qwen encoding. Reference pixels go directly through
+  the VAE. Edit the upsampler's system message and sampler in **Registered
+  models → Model parameters**.
+- A **FLUX LoRA adapter** can target the active transformer. Choose a
+  compatible GGUF or safetensors adapter and set **Adapter weight** (default
+  1, zero disables it). The graph applies the adapter at inference.
+  It accepts matching transformer projection names with GGUF A/B, PEFT A/B
+  or Kohya down/up pairs. The same slot accepts dense LoKr safetensors
+  with `lokr_w1` and `lokr_w2` matrices. These use **Adapter weight** directly,
+  without LoRA rank scaling. Decomposed LoKr factors are unsupported.
+  It also recognizes common Diffusers dev attention
+  and MLP names and FLUX.1 modulation layers (`norm.linear`, `norm1.linear`
+  and `norm1_context.linear`).
+  Unmatched targets and incompatible dimensions raise an error. Change or
+  clear the adapter when switching transformer families.
+
+The transformer parameters include width, height, steps, schedule shift,
+guidance scale and seed. Dimensions must be multiples of 16 from 64 to 1024.
+A blank seed randomizes each image. FLUX.1 and FLUX.2 dev embed guidance
+directly (defaults 3.5 and 4). Distilled FLUX.2 Klein and FLUX.3 default to
+4 and 16 steps respectively with guidance 1. Both Klein Base families
+default to 50 steps with guidance 4. **Graph capacity** sets the maximum
+node count across the generation and memory-planning graphs. Start with
+32,768 and increase it up to 262,144 for larger graphs. Higher values
+reserve more host memory.
+
+CLIP-L and the VAE automatically try the GPU and fall back to CPU if the
+device is unavailable or allocation or execution fails. For the transformer
+and main text encoder, set **GPU layers** to `-1` for automatic placement, `0` for CPU, or a
+positive number to set the offload count. Automatic placement measures
+the transformer workspace for the requested image size, prompt and
+references before deciding how many layers to keep in VRAM.  However it may clash
+with the size of your context.
+
+The GPU can also run operations on weights streamed from system memory. Large dev
+GGUFs can still use substantial system RAM and disk bandwidth.
+
+The back end loads stages sequentially and reloads the selected chat model
+on the next text turn.
 
 #### Speech features
 

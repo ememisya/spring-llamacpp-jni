@@ -22,11 +22,17 @@
       >
         <path d="M14 0V18L0 9L14 0Z" fill="var(--bubble-color)" />
       </svg>
-      <v-card class="chat-bubble" elevation="2" rounded="lg">
+      <v-card
+        class="chat-bubble"
+        :class="{ 'image-bubble': $slots.image }"
+        elevation="2"
+        rounded="lg"
+      >
         <div v-if="$slots.actions" class="bubble-actions">
           <slot name="actions" />
         </div>
         <v-card-text :class="flush ? 'pa-0' : 'px-5'">
+          <slot name="image" />
           <slot />
         </v-card-text>
       </v-card>
@@ -96,6 +102,26 @@
     max-width: 60%;
     min-width: 210px;
     background-color: var(--bubble-color) !important;
+  }
+
+  @media (width <= 600px) {
+    .chat-bubble-row {
+      padding-inline: 4px;
+
+      :deep(.v-list-item__prepend > .v-list-item__spacer) {
+        width: 8px;
+      }
+    }
+
+    .chat-bubble {
+      min-width: min(210px, calc(100% - 14px));
+      max-width: calc(100% - 14px);
+    }
+  }
+
+  .image-bubble {
+    max-width: calc(100% - 14px);
+    min-width: 0;
   }
 
   .bubble-actions {

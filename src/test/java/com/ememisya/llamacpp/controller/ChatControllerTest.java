@@ -7,6 +7,7 @@ import com.ememisya.llamacpp.jni.EncoderContextLimitException;
 import com.ememisya.llamacpp.service.ModelMemoryException;
 import com.ememisya.llamacpp.service.SpeechCapacityException;
 import com.ememisya.llamacpp.model.ChatRequest;
+import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.ChatStateView;
 import com.ememisya.llamacpp.model.SaveChatStateRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
@@ -164,6 +165,43 @@ class ChatControllerTest {
     private MockHttpServletRequestBuilder turnPost(final UUID id, final String url) {
         return post("/v1/chat/turns/{id}/" + url, id).session(session).header("X-Chat-Server", serverId)
                 .contentType(MediaType.APPLICATION_JSON);
+    }
+
+    /**
+     * Retries reuse one image and never request a completion or speech clip.
+     * @throws Exception if the image request fails
+     */
+    @Test
+    void resumesImageTurn() throws Exception {
+        final UUID turn = UUID.randomUUID();
+        when(llamaCppService.generateImage(eq(new ImageRequest("blue sky", null, List.of(), false)), any())).thenReturn("iVBORw0KGgo=");
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(turnPost(turn, "image").content("{\"prompt\":\" blue sky \"}"))
+                    .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+        }
+        verify(llamaCppService).generateImage(eq(new ImageRequest("blue sky", null, List.of(), false)), any());
+        final String progress = "/v1/chat/turns/{id}/image/progress";
+        mockMvc.perform(get(progress, turn).session(session).header("X-Chat-Server", serverId))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.stage").value("COMPLETE"));
+        mockMvc.perform(get(progress, turn).session(session).header("X-Chat-Server", UUID.randomUUID()))
+                .andExpect(status().isGone());
+        mockMvc.perform(turnPost("image").content("{\"prompt\":\" \"}")).andExpect(status().isBadRequest());
+    }
+
+    /** @throws Exception if the attachment mode is lost while decoding the JSON request */
+    @Test
+    void sendsSingleReferenceUnlessImageToImageIsSelected() throws Exception {
+        for (final boolean initial : List.of(false, true)) {
+            final var request = new ImageRequest("sky", null, List.of("photo"), initial);
+            when(llamaCppService.generateImage(eq(request), any())).thenReturn("iVBORw0KGgo=");
+            final String flag = initial ? ",\"imageToImage\":true" : "";
+            mockMvc.perform(turnPost("image").content("{\"prompt\":\"sky\",\"references\":[\"photo\"]" + flag + "}"))
+                    .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+            verify(llamaCppService).generateImage(eq(request), any());
+        }
+        mockMvc.perform(turnPost("image").content("{\"prompt\":\"sky\",\"imageToImage\":true}"))
+                .andExpect(status().isBadRequest());
     }
 
     /**
@@ -424,7 +462,8 @@ class ChatControllerTest {
     void resetsNativeSelectionAfterRestoringTheCatalog() throws Exception {
         final Long modelId = 47L;
         final ChatStateConfiguration configuration = new ChatStateConfiguration(
-                new FeatureSlotsRequest(null, null, null, null, null, null, null), List.of());
+                new FeatureSlotsRequest(null, null, null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null, null), List.of());
         when(states.restore(3L)).thenReturn(new ChatStateView(3L, LocalDateTime.now(), modelId,
                 new ChatParams(), Map.of(), List.of(), configuration, List.of(), List.of()));
 

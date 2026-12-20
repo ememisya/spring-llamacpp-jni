@@ -3,6 +3,8 @@ import * as api from '@/api/chat'
 import type {
   ChatRequest,
   ClassifierRequest,
+  ImageProgress,
+  ImageRequest,
   SummaryRequest,
   TtsClipRequest,
   TtsStreamRequest,
@@ -103,6 +105,63 @@ export async function synthesizeSpeechStream(
 ): Promise<string> {
   const response = await api.postTtsStream(id, data, serverId, { signal })
   return getTextResponse(response, 'Parler TTS stream')
+}
+
+const IMAGE_POLL_MS = 2000
+const IMAGE_CHECK_TIMEOUT_MS = 5000
+const IMAGE_STALL_MS = 60_000
+
+export async function generateImage(
+  data: ImageRequest,
+  { id, serverId, signal: parent }: ChatTurnStep,
+  onProgress?: (progress: ImageProgress, stalled: boolean) => void,
+): Promise<string> {
+  // Stop this pair of requests on disconnect without cancelling the resumable turn.
+  const controller = new AbortController()
+  const { signal } = controller
+  const abort = () => controller.abort()
+  parent.throwIfAborted()
+  parent.addEventListener('abort', abort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let last: ImageProgress | undefined
+  let changedAt = Date.now()
+  const monitor = new Promise<never>((_, reject) => {
+    async function check() {
+      if (signal.aborted) return
+      try {
+        const update = await api.getImageProgress(id, serverId, {
+          signal,
+          timeout: IMAGE_CHECK_TIMEOUT_MS,
+        })
+        if (signal.aborted) return
+        if (last?.stage !== update.stage || last.step !== update.step) {
+          changedAt = Date.now()
+          last = update
+        }
+        const stalled = Date.now() - changedAt >= IMAGE_STALL_MS
+        // The server has the PNG but the original response was lost. Reattach by ID.
+        if (stalled && update.stage === 'COMPLETE') {
+          throw new axios.AxiosError('Image response timed out', 'ETIMEDOUT')
+        }
+        onProgress?.(update, stalled)
+        timer = setTimeout(check, IMAGE_POLL_MS)
+      } catch (error) {
+        reject(error)
+      }
+    }
+    timer = setTimeout(check, IMAGE_POLL_MS)
+  })
+  try {
+    const image = api.postImage(id, data, serverId, { signal })
+    const png = getTextResponse(await Promise.race([image, monitor]), 'FLUX')
+    if (!png.startsWith('iVBORw0KGgo'))
+      throw new Error('FLUX returned an invalid PNG.')
+    return png
+  } finally {
+    clearTimeout(timer)
+    parent.removeEventListener('abort', abort)
+    controller.abort()
+  }
 }
 
 export async function completeChat(

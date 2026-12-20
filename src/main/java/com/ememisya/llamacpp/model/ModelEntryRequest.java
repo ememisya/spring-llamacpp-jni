@@ -6,7 +6,7 @@ import com.ememisya.llamacpp.domain.ModelPurpose;
  * Model settings supplied by the catalog form.
  *
  * @param label display label
- * @param path path to the GGUF file on the server
+ * @param path path to the model file on the server
  * @param gpuLayers number of layers to offload, or -1 for all
  * @param purpose application feature
  */

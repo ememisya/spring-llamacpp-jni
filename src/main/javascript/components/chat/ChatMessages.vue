@@ -6,10 +6,15 @@
         :key="messageKey(message, index)"
         :row-key="messageKey(message, index)"
         :message="message"
+        :can-recreate="!!canRecreate"
+        :image-model-id="imageModelId(message.imageDetails, props.models)"
         :summary="message.id == null ? undefined : groups.get(message.id)"
         :summaries="props.summaries"
         :summary-actions-disabled="!!summaryActionsDisabled"
         :editing="message.id != null && editing.includes(message.id)"
+        @recreate="emit('recreate-image', message)"
+        @parameters="emit('image-parameters', $event)"
+        @image-loaded="revealImage(index, $event)"
         @edit="emit('edit-message', $event)"
         @delete="emit('delete-message', $event)"
         @save="emit('update-message-content', $event)"
@@ -30,6 +35,8 @@
 
 <script setup lang="ts">
   import { computed, nextTick } from 'vue'
+  import type { ModelEntry } from '@/domain'
+  import { imageModelId } from '@/types/image'
   import type { ChatMessage, ChatMessageId } from '@/types'
   import { useAudio } from '@/composables'
   import ChatMessageItem from './ChatMessageItem.vue'
@@ -44,6 +51,8 @@
       typingProgress?: ChatTurnProgress | null
       typingPreviewReady?: boolean
       messages: ChatMessage[]
+      models?: ModelEntry[]
+      canRecreate?: boolean
       editing: ChatMessageId[]
       summaries?: ChatSummary[]
       summaryActionsDisabled?: boolean
@@ -52,6 +61,7 @@
       typingTurnId: null,
       typingProgress: null,
       typingPreviewReady: true,
+      models: () => [],
       summaries: () => [],
       summaryActionsDisabled: false,
     },
@@ -59,6 +69,8 @@
 
   const emit = defineEmits<{
     'cancel-generation': []
+    'recreate-image': [message: ChatMessage]
+    'image-parameters': [id: number]
     'edit-message': [id: ChatMessageId]
     'delete-message': [id: ChatMessageId]
     'finish-editing-message': [id: ChatMessageId]
@@ -69,6 +81,14 @@
 
   const audio = useAudio()
   const groups = computed(() => summariesByMessage(props.summaries))
+
+  function revealImage(index: number, event: Event) {
+    if (
+      index === props.messages.length - 1 &&
+      event.target instanceof HTMLImageElement
+    )
+      event.target.scrollIntoView({ block: 'nearest' })
+  }
 
   function messageKey(message: ChatMessage, index: number): string {
     const { id } = message
@@ -102,6 +122,12 @@
     height: 50%;
     flex-direction: column;
     scroll-margin-bottom: 80px;
+  }
+
+  @media (width <= 600px) {
+    .chat-messages {
+      padding-inline: 8px;
+    }
   }
 
   .chat-messages[class~='v-theme--dark'] {

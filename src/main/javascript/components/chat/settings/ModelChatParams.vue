@@ -1,5 +1,15 @@
 <template>
   <div>
+    <ChatSettingsTextarea
+      v-if="purpose === 'FLUX_PUP'"
+      :model-value="settings.systemMessage ?? ''"
+      :label="$t('systemMessageTitle')"
+      :disabled="!!disabled"
+      density="compact"
+      rows="3"
+      auto-grow
+      @update:model-value="updateSetting('systemMessage', $event)"
+    />
     <template v-if="purpose === 'SUMMARY'">
       <ChatSettingsTextarea
         :model-value="settings.systemMessage ?? ''"
@@ -317,6 +327,8 @@
     const contextFields = ['contextSize', 'batchSize', 'uBatchSize']
     if (props.purpose === 'CHAT' || props.purpose === 'SUMMARY')
       return generationFields
+    if (props.purpose === 'FLUX_PUP')
+      return generationFields.filter(({ key }) => key !== 'bannedPhrases')
     const supported =
       props.purpose === 'TTS'
         ? [

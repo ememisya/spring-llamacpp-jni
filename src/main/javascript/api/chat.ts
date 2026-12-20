@@ -4,6 +4,8 @@ import { sendRequest, type RequestOptions } from '@/utils/api-transport'
 import type { ChatRequest } from '@/model/chat-request'
 import type { ChatTurnPreview } from '@/model/chat-turn-preview'
 import type { ClassifierRequest } from '@/model/classifier-request'
+import type { ImageProgress } from '@/model/image-progress'
+import type { ImageRequest } from '@/model/image-request'
 import type { SummaryRequest } from '@/model/summary-request'
 import type { TtsClipRequest } from '@/model/tts-clip-request'
 import type { TtsStreamRequest } from '@/model/tts-stream-request'
@@ -132,6 +134,47 @@ export function postEncoder(
       data: requestBody,
       headers: { 'X-Chat-Server': serverId },
       responseType: 'text',
+    },
+    options,
+  )
+}
+
+/**
+ * HTTP POST /v1/chat/turns/{turnId}/image
+ * Java method: com.ememisya.llamacpp.controller.ChatController.postImage
+ */
+export function postImage(
+  turnId: string,
+  requestBody: ImageRequest,
+  serverId: string,
+  options?: RequestOptions,
+): Promise<string> {
+  return sendRequest<string>(
+    {
+      method: 'POST',
+      url: `/v1/chat/turns/${encodeURIComponent(turnId)}/image`,
+      data: requestBody,
+      headers: { 'X-Chat-Server': serverId },
+      responseType: 'text',
+    },
+    options,
+  )
+}
+
+/**
+ * HTTP GET /v1/chat/turns/{turnId}/image/progress
+ * Java method: com.ememisya.llamacpp.controller.ChatController.getImageProgress
+ */
+export function getImageProgress(
+  turnId: string,
+  serverId: string,
+  options?: RequestOptions,
+): Promise<ImageProgress> {
+  return sendRequest<ImageProgress>(
+    {
+      method: 'GET',
+      url: `/v1/chat/turns/${encodeURIComponent(turnId)}/image/progress`,
+      headers: { 'X-Chat-Server': serverId },
     },
     options,
   )

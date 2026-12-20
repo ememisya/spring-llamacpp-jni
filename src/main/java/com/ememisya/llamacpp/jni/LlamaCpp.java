@@ -5,6 +5,7 @@ import com.ememisya.llamacpp.domain.ChatParams;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * JNI bridge for interacting with the native llama.cpp library.
@@ -83,7 +84,17 @@ public class LlamaCpp {
      * @throws IllegalStateException if the model cannot be loaded
      */
     public long loadModel(final String modelPath, final int gpuLayers) {
-        return loadModelFile(modelPath == null ? null : modelPath.getBytes(StandardCharsets.UTF_8), gpuLayers, false);
+        return loadModelFile(modelPath == null ? null : modelPath.getBytes(StandardCharsets.UTF_8), gpuLayers, false, false);
+    }
+
+    /**
+     * Loads the image prompt model with the image pipeline's VRAM budget.
+     * @param path prompt upsampler path
+     * @param layers requested GPU layers or -1 for automatic sizing
+     * @return pointer to the loaded model
+     */
+    public long loadPromptUpsampler(final String path, final int layers) {
+        return loadModelFile(path.getBytes(StandardCharsets.UTF_8), layers, false, true);
     }
 
     /**
@@ -93,7 +104,7 @@ public class LlamaCpp {
      * @return pointer usable for counting tokens
      */
     public long loadTokenizer(final String modelPath) {
-        return loadModelFile(modelPath == null ? null : modelPath.getBytes(StandardCharsets.UTF_8), 0, true);
+        return loadModelFile(modelPath == null ? null : modelPath.getBytes(StandardCharsets.UTF_8), 0, true, false);
     }
 
     /**
@@ -102,9 +113,11 @@ public class LlamaCpp {
      * @param modelPath UTF-8 path bytes
      * @param gpuLayers number of layers to offload
      * @param vocabOnly whether to skip loading model weights
+     * @param fitGpu use available VRAM for automatic offload
      * @return loaded model pointer
      */
-    private native long loadModelFile(final byte[] modelPath, final int gpuLayers, final boolean vocabOnly);
+    private native long loadModelFile(final byte[] modelPath, final int gpuLayers, final boolean vocabOnly,
+            final boolean fitGpu);
 
     /**
      * Frees a previously loaded model or tokenizer.
@@ -112,6 +125,44 @@ public class LlamaCpp {
      * @param modelPtr pointer returned by {@link #loadModel(String, int)} or {@link #loadTokenizer(String)}
      */
     public native void freeModel(final long modelPtr);
+
+    /**
+     * Generates an image, releasing each set of native weights after its stage.
+     *
+     * @param encoder UTF-8 text encoder path
+     * @param model UTF-8 FLUX transformer path
+     * @param vae UTF-8 autoencoder path
+     * @param prompt UTF-8 scene description
+     * @param width output width
+     * @param height output height
+     * @param steps number of flow map steps
+     * @param shift flow schedule shift
+     * @param tokenLimit encoder context size
+     * @param encoderLayers encoder layers to offload
+     * @param modelLayers diffusion layers to offload
+     * @param seed initial noise seed
+     * @param version transformer generation
+     * @param guidance guidance scale
+     * @param adapter optional UTF-8 LoRA path
+     * @param weight adapter multiplier
+     * @param clip optional UTF-8 CLIP-L path
+     * @param clipTokens CLIP-L input including BOS and EOS
+     * @param capacity maximum graph nodes
+     * @param imageToImage initialize the denoising grid from the single attachment
+     * @param strength initial image noise fraction
+     * @param negativePrompt optional UTF-8 negative conditioning
+     * @param onStep receives zero at denoising start and each completed step count
+     * @param t5Tokenizer standard T5 tokenizer JSON for a safetensors encoder
+     * @param references ordered arrays of width, height and RGB pixels
+     * @return packed RGB pixels in row-major order
+     */
+    public native int[] generateImage(final byte[] encoder, final byte[] model, final byte[] vae,
+            final byte[] prompt, final int width, final int height, final int steps, final float shift, final int tokenLimit,
+            final int encoderLayers, final int modelLayers, final int seed,
+            final int version, final float guidance, final byte[] adapter, final float weight,
+            final byte[] clip, final int[] clipTokens, final int[][] references,
+            final byte[] t5Tokenizer, final int capacity, final boolean imageToImage, final float strength, final byte[] negativePrompt,
+            final IntConsumer onStep);
 
     /**
      * Generates chat text or Parler audio with a request-owned context.

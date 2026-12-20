@@ -6,6 +6,11 @@
 #include "bert-emotion-classifier.h"
 #include "codebook.hpp"
 #include "ggml-cpp.h"
+#include "llama-flux.h"
+#include "image/adapter.hpp"
+#include <fstream>
+#include <filesystem>
+#include <chrono>
 
 #include <array>
 #include <cmath>
@@ -67,6 +72,277 @@ std::vector<llama_token> tokenize(const llama_vocab* vocab, const std::string& t
     require(count > 0, "fixture text should tokenize");
     tokens.resize(static_cast<size_t>(count));
     return tokens;
+}
+
+/** Builds the full FLUX graph from virtual weights without allocating the 5.6B parameters. */
+void test_flux_graph(bool base) {
+    gguf_context_ptr metadata(gguf_init_empty());
+    gguf_set_val_str(metadata.get(), "general.architecture", "flux");
+    auto params = llama_model_default_params();
+    params.no_alloc = true;
+    params.n_gpu_layers = 0;
+    auto load = [&] {
+        return std::unique_ptr<llama_model, decltype(&llama_model_free)>(
+                llama_model_init_from_user(metadata.get(), nullptr, nullptr, params), llama_model_free);
+    };
+    require(!load(), "an unrelated flux checkpoint should not load as FLUX.3");
+    llama_diffusion_context graph(false, 65536);
+    auto ctx = graph.get_ctx();
+    if (!base) {
+        gguf_add_tensor(metadata.get(), ggml_set_name(ggml_new_tensor_2d(ctx, GGML_TYPE_BF16, 256, 3072),
+                "model.diffusion_model.ref_time_in.in_layer.weight"));
+    }
+    gguf_add_tensor(metadata.get(), ggml_set_name(ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 3072, 3072),
+            base ? "single_blocks.27.q_proj.weight" : "model.diffusion_model.single_blocks.27.q_proj.weight"));
+
+    auto model = load();
+    require(model && llama_model_is_diffusion(model.get()), "expected a diffusion architecture");
+    require(llama_model_n_embd(model.get()) == 3072 && llama_model_n_layer(model.get()) == 33,
+            "expected five early and 28 shared layers");
+    require(llama_vocab_type(llama_model_get_vocab(model.get())) == LLAMA_VOCAB_TYPE_NONE,
+            "FLUX.3 has no text tokenizer");
+    auto latents = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 128, 256);
+    auto features = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 20480, 80);
+    auto times = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 3);
+    auto positions = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 256 + 80, 3);
+    auto velocity = llama_flux_velocity(model.get(), graph, latents, features, times, positions);
+    require(ggml_are_same_shape(latents, velocity), "FLUX must predict one velocity per latent");
+    require_throws<std::invalid_argument>([&] {
+        llama_flux_velocity(model.get(), graph, latents, features, times, nullptr);
+    }, "FLUX must reject missing position IDs");
+    auto refs = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 128, 16);
+    auto extended = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 256 + 16 + 80, 3);
+    auto conditioned = llama_flux_velocity(model.get(), graph, latents, features, times, extended, {refs});
+    require(ggml_are_same_shape(latents, conditioned), "references must not add output patches");
+    require_throws<std::invalid_argument>([&] {
+        llama_flux_velocity(model.get(), graph, latents, features, times, positions, {refs});
+    }, "reference patches require their own positions");
+}
+
+/** Target and text stay at time zero. Each reference has its own time and patch grid. */
+void test_reference_positions() {
+    flux::Settings settings{64, 64, 4, 6.5f, 512, 42};
+    settings.version = 2;
+    settings.references = {{32, 16, {}}, {16, 32, {}}};
+    constexpr int length = 16 + 4 + 2;
+    auto ids = flux::position_ids(settings, 4, 2);
+    require(ids.size() == 4 * length, "FLUX.2 requires four position coordinates with references");
+    require(ids[15] == 0 && ids[16] == 10 && ids[17] == 10 && ids[18] == 20 && ids[19] == 20 && ids[20] == 0,
+            "FLUX.2 reference time IDs must increase by ten");
+    require(ids[length + 19] == 1 && ids[2*length + 17] == 1 && ids[2*length + 18] == 0,
+            "reference grids must restart at the origin");
+    require(ids[3*length + 19] == 0 && ids[3*length + 20] == 0 && ids[3*length + 21] == 1,
+            "text positions must follow reference patches");
+    settings.version = 3;
+    ids = flux::position_ids(settings, 4, 2);
+    require(ids.size() == 3 * length && ids[2*length + 16] == -1 && ids[2*length + 18] == -2,
+            "FLUX.3 must retain negative sequence IDs");
+    settings.version = 1;
+    settings.references.resize(1);
+    ids = flux::position_ids(settings, 2, 2);
+    constexpr int first_length = 16 + 2 + 2;
+    require(ids.size() == 3 * first_length && ids[15] == 0 && ids[16] == 1 && ids[17] == 1 && ids[18] == 0 &&
+            ids[first_length + 17] == 0 && ids[2*first_length + 17] == 1,
+            "FLUX.1 must place reference patches on their own grid at time one");
+}
+
+/** Exercise all joint-attention layouts without allocating a checkpoint. */
+void test_joint_graph(int version, int hidden, int layers, int features, bool guidance, int references = 0) {
+    const bool first = version == 1;
+    llama_diffusion_context graph(false);
+    auto ctx = graph.get_ctx();
+    gguf_context_ptr metadata(gguf_init_empty());
+    gguf_set_val_str(metadata.get(), "general.architecture", "flux");
+    gguf_add_tensor(metadata.get(), ggml_set_name(ggml_new_tensor_2d(ctx, GGML_TYPE_BF16,
+            first ? 64 : 128, hidden), "img_in.weight"));
+    if (first) gguf_add_tensor(metadata.get(), ggml_set_name(ggml_new_tensor_2d(ctx, GGML_TYPE_BF16,
+            768, 3072), "vector_in.in_layer.weight"));
+    auto params = llama_model_default_params();
+    params.no_alloc = true;
+    params.n_gpu_layers = 0;
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+            llama_model_init_from_user(metadata.get(), nullptr, nullptr, params), llama_model_free);
+    require(llama_flux_version(model.get()) == version, "incorrect FLUX dev family");
+    require(llama_model_n_layer(model.get()) == layers, "incorrect dev block count");
+    require(llama_model_n_embd(model.get()) == hidden, "incorrect dev hidden size");
+    auto img = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, first ? 64 : 128, 64);
+    auto text = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, features, 512);
+    auto times = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 3);
+    const int ref_patches = references * 4;
+    auto positions = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 576 + ref_patches, llama_flux::position_axes(version, references != 0));
+    llama_flux_inputs inputs;
+    if (references) {
+        inputs.references = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, img->ne[0], ref_patches);
+        auto * incomplete = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 576 + ref_patches, positions->ne[1] - 1);
+        require_throws<std::invalid_argument>([&] {
+            llama_flux_velocity(model.get(), graph, img, text, times, incomplete, inputs);
+        }, "references require a separate time axis");
+    }
+    if (first) {
+        require_throws<std::invalid_argument>([&] {
+            llama_flux_velocity(model.get(), graph, img, text, times, positions);
+        }, "FLUX.1 requires CLIP-L pooling");
+        inputs.pooled = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 768);
+    }
+    struct ProjectionProbe final : llama_diffusion_adapter {
+        bool attention = false, feed_forward = false, single = false, guidance = false;
+        ggml_tensor * apply(ggml_context *, ggml_tensor * w, ggml_tensor *, ggml_tensor * base) override {
+            const std::string name = w->name;
+            guidance |= name == "guidance_in.in_layer.weight";
+            attention |= name == "double_blocks.0.img_attn.qkv.weight";
+            feed_forward |= name == "double_blocks.0.txt_mlp.2.weight";
+            single |= name == "single_blocks.0.linear1.weight";
+            return base;
+        }
+    } probe;
+    inputs.adapter = &probe;
+    auto velocity = llama_flux_velocity(model.get(), graph, img, text, times, positions, inputs);
+    require(ggml_are_same_shape(img, velocity), "dev graph must output image velocities only");
+    require(probe.guidance == guidance, "incorrect embedded guidance selection");
+    require(probe.attention && probe.feed_forward && probe.single, "dev graph skipped adapter projections");
+    const auto workspace = graph.workspace_size(velocity, ggml_backend_get_device(graph.cpu.get()));
+    require(workspace > ggml_nbytes(img) && workspace < (1ULL << 30),
+            "workspace must include activations and exclude model weights");
+    int attention_blocks = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(graph.get_graph()); ++i) {
+        const auto * node = ggml_graph_node(graph.get_graph(), i);
+        if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+            ++attention_blocks;
+            require(node->src[0]->ne[1] == 576 + ref_patches, "joint attention must include every reference patch");
+        }
+    }
+    require(attention_blocks == llama_model_n_layer(model.get()), "expected joint attention in each dev block");
+}
+
+struct AdapterFile {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / ("flux-test-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".safetensors");
+
+    AdapterFile(const std::string & header, const std::vector<float> & weights, ggml_type type = GGML_TYPE_F32) {
+        const uint64_t size = header.size();
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char *>(&size), sizeof(size));
+        file << header;
+        if (type == GGML_TYPE_BF16) {
+            std::vector<ggml_bf16_t> packed(weights.size());
+            ggml_fp32_to_bf16_row(weights.data(), packed.data(), packed.size());
+            file.write(reinterpret_cast<const char *>(packed.data()), packed.size() * sizeof(ggml_bf16_t));
+        } else {
+            file.write(reinterpret_cast<const char *>(weights.data()), weights.size() * sizeof(float));
+        }
+    }
+
+    ~AdapterFile() { std::error_code ec; std::filesystem::remove(path, ec); }
+};
+
+/** Check split Q/V updates on a fused projection, including rank and multiplier. */
+void test_flux_adapter() {
+    AdapterFile file(R"({
+        "transformer.transformer_blocks.0.attn.to_q.lora_A.weight":{"dtype":"F32","shape":[1,2],"data_offsets":[0,8]},
+        "transformer.transformer_blocks.0.attn.to_q.lora_B.weight":{"dtype":"F32","shape":[2,1],"data_offsets":[8,16]},
+        "transformer.transformer_blocks.0.attn.to_v.lora_A.weight":{"dtype":"F32","shape":[1,2],"data_offsets":[16,24]},
+        "transformer.transformer_blocks.0.attn.to_v.lora_B.weight":{"dtype":"F32","shape":[2,1],"data_offsets":[24,32]},
+        "transformer.transformer_blocks.0.attn.to_q.alpha":{"dtype":"F32","shape":[],"data_offsets":[32,36]}
+    })", {1, 0, 2, 4, 0, 1, 6, 8, 2});
+    flux::Graph g(false);
+    flux::Adapter adapter(file.path.string(), 0.5f, g, []{});
+    auto w = ggml_set_name(g.input(GGML_TYPE_F32, 2, 6), "double_blocks.0.img_attn.qkv.weight");
+    auto x = g.input(GGML_TYPE_F32, 2, 2);
+    auto ctx = g.get_ctx();
+    g.prepare(adapter.apply(ctx, w, x, ggml_mul_mat(ctx, w, x)));
+    adapter.validate();
+    const float input[] = {1, 2, 3, 4};
+    ggml_backend_tensor_set(x, input, 0, sizeof(input));
+    ggml_backend_tensor_memset(w, 0, 0, ggml_nbytes(w));
+    g.run();
+    require(g.read_output() == std::vector<float>({2, 4, 0, 0, 6, 8, 6, 12, 0, 0, 12, 16}),
+            "LoRA must apply Q alpha only to Q and leave unrelated K rows untouched");
+}
+
+/** Dense Klein LoKr uses the adapter multiplier alone, even with a large alpha. */
+void test_flux_lokr() {
+    AdapterFile file(R"({
+        "diffusion_model.single_blocks.0.linear1.alpha":{"dtype":"BF16","shape":[],"data_offsets":[0,2]},
+        "diffusion_model.single_blocks.0.linear1.lokr_w1":{"dtype":"BF16","shape":[2,2],"data_offsets":[2,10]},
+        "diffusion_model.single_blocks.0.linear1.lokr_w2":{"dtype":"BF16","shape":[3,2],"data_offsets":[10,22]}
+    })", {1e10f, 1, 2, -1, 3, 2, 1, 0, -1, 1, 3}, GGML_TYPE_BF16);
+    flux::Graph g(false);
+    flux::Adapter adapter(file.path.string(), 0.5f, g, []{});
+    auto ctx = g.get_ctx();
+    auto w = ggml_set_name(g.input(GGML_TYPE_F32, 4, 6), "model.diffusion_model.single_blocks.0.linear1.weight");
+    auto x = g.input(GGML_TYPE_F32, 4, 2);
+    g.prepare(adapter.apply(ctx, w, x, ggml_mul_mat(ctx, w, x)));
+    adapter.validate();
+    const float input[] = {1, 2, 3, 4, 4, -2, 1, 0};
+    const std::vector<float> base(24, 1.f);
+    ggml_backend_tensor_set(x, input, 0, sizeof(input));
+    ggml_backend_tensor_set(w, base.data(), 0, ggml_nbytes(w));
+    g.run();
+    require(g.read_output() == std::vector<float>({22, 5, 28.5f, 23, 5, 29, 8, 4, 3, 3, 2, 5.5f}),
+            "LoKr must compute (base + weight * kron(W1, W2)) for each token");
+}
+
+void test_flux_lokr_validation() {
+    flux::Graph g(false);
+    AdapterFile missing(R"({
+        "diffusion_model.img_in.lokr_w1":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]}
+    })", {1});
+    require_throws<std::invalid_argument>([&] {
+        flux::Adapter adapter(missing.path.string(), 1, g, []{});
+    }, "LoKr requires both factors");
+    AdapterFile decomposed(R"({
+        "diffusion_model.img_in.lokr_w2_a":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]}
+    })", {1});
+    try {
+        flux::Adapter adapter(decomposed.path.string(), 1, g, []{});
+        throw std::runtime_error("Decomposed LoKr factors must be rejected");
+    } catch (const std::invalid_argument & error) {
+        require(std::string(error.what()).find("img_in.lokr_w2_a") != std::string::npos,
+                "Unsupported LoKr diagnostics must identify the offending factor");
+    }
+    AdapterFile mismatch(R"({
+        "diffusion_model.img_in.lokr_w1":{"dtype":"F32","shape":[2,1],"data_offsets":[0,8]},
+        "diffusion_model.img_in.lokr_w2":{"dtype":"F32","shape":[2,2],"data_offsets":[8,24]}
+    })", {1, 1, 1, 1, 1, 1});
+    flux::Adapter adapter(mismatch.path.string(), 1, g, []{});
+    auto w = ggml_set_name(g.input(GGML_TYPE_F32, 2, 2), "img_in.weight");
+    auto x = g.input(GGML_TYPE_F32, 2);
+    require_throws<std::invalid_argument>([&] {
+        adapter.apply(g.get_ctx(), w, x, ggml_mul_mat(g.get_ctx(), w, x));
+    }, "LoKr factor dimensions must multiply to the target shape");
+}
+
+/** FLUX.1 uses separate modulation projections for the single, image and text streams. */
+void test_flux_modulation_adapter() {
+    AdapterFile file(R"({
+        "transformer.single_transformer_blocks.0.norm.linear.lora_A.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},
+        "transformer.single_transformer_blocks.0.norm.linear.lora_B.weight":{"dtype":"F32","shape":[3,1],"data_offsets":[4,16]},
+        "lora_unet_transformer_blocks_12_norm1_linear.lora_down.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[16,20]},
+        "lora_unet_transformer_blocks_12_norm1_linear.lora_up.weight":{"dtype":"F32","shape":[6,1],"data_offsets":[20,44]},
+        "lora_unet_transformer_blocks_12_norm1_context_linear.lora_down.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[44,48]},
+        "lora_unet_transformer_blocks_12_norm1_context_linear.lora_up.weight":{"dtype":"F32","shape":[6,1],"data_offsets":[48,72]}
+    })", {1, 1, 2, 3, 1, 4, 5, 6, 7, 8, 9, 1, 10, 11, 12, 13, 14, 15});
+    flux::Graph g(false);
+    flux::Adapter adapter(file.path.string(), 0.5f, g, []{});
+    auto ctx = g.get_ctx();
+    auto x = g.input(GGML_TYPE_F32, 1);
+    std::vector<ggml_tensor *> weights;
+    auto project = [&](const char * name, int rows) {
+        auto w = ggml_set_name(g.input(GGML_TYPE_F32, 1, rows), name);
+        weights.push_back(w);
+        return adapter.apply(ctx, w, x, ggml_mul_mat(ctx, w, x));
+    };
+    auto single = project("single_blocks.0.modulation.lin.weight", 3);
+    auto image = project("double_blocks.12.img_mod.lin.weight", 6);
+    auto text = project("double_blocks.12.txt_mod.lin.weight", 6);
+    adapter.validate();
+    g.prepare(ggml_concat(ctx, single, ggml_concat(ctx, image, text, 0), 0));
+    const float input = 2;
+    ggml_backend_tensor_set(x, &input, 0, sizeof(input));
+    for (auto w : weights) ggml_backend_tensor_memset(w, 0, 0, ggml_nbytes(w));
+    g.run();
+    require(g.read_output() == std::vector<float>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}),
+            "LoRA must update the correct modulation stream and preserve row order");
 }
 
 /** Checks error paths that must reject invalid requests before model access. */
@@ -402,6 +678,49 @@ int main() {
     }
 
     const llama_vocab* vocab = llama_model_get_vocab(fixture);
+    run_test("FLUX.3 Klein", [] { test_flux_graph(false); });
+    run_test("FLUX.3 Klein Base", [] { test_flux_graph(true); });
+    run_test("diffusion graph bounds", [] {
+        require_throws<std::invalid_argument>([] { llama_diffusion_context graph(false, 100); },
+                "too few graph nodes must be rejected before ggml allocation");
+        require_throws<std::invalid_argument>([] { llama_diffusion_context graph(false, 1000000); },
+                "graph metadata allocation must be bounded");
+    });
+    run_test("diffusion backend recovery", [] {
+        int attempts = 0;
+        bool accelerated = false;
+        auto cpu = flux::preferred_backend(flux::Graph::default_capacity, [] {}, [&](flux::Graph & g) {
+            ++attempts;
+            if (g.gpu) {
+                accelerated = true;
+                throw llama_diffusion_backend_error("simulated backend failure");
+            }
+            return g.cpu != nullptr;
+        });
+        require(cpu && attempts == (accelerated ? 2 : 1), "expected a single CPU fallback");
+        attempts = 0;
+        require_throws<std::invalid_argument>([&] {
+            flux::preferred_backend(flux::Graph::default_capacity, [] {}, [&](flux::Graph &) -> bool {
+                ++attempts;
+                throw std::invalid_argument("invalid input");
+            });
+        }, "validation errors must propagate");
+        require(attempts == 1, "invalid requests should not be retried");
+    });
+    run_test("FLUX split LoRA", test_flux_adapter);
+    run_test("FLUX dense BF16 LoKr", test_flux_lokr);
+    run_test("FLUX LoKr validation", test_flux_lokr_validation);
+    run_test("FLUX.1 modulation LoRA", test_flux_modulation_adapter);
+    run_test("FLUX reference positions", test_reference_positions);
+    run_test("FLUX.1 dev single reference", [] { test_joint_graph(1, 3072, 57, 4096, true, 1); });
+    run_test("FLUX.2 Klein 9B single reference", [] { test_joint_graph(2, 4096, 32, 12288, false, 1); });
+    run_test("FLUX.2 dev ten references", [] { test_joint_graph(2, 6144, 56, 15360, true, 10); });
+    run_test("FLUX.2 Klein 4B four references", [] { test_joint_graph(2, 3072, 25, 7680, false, 4); });
+    run_test("FLUX.2 Klein 9B four references", [] { test_joint_graph(2, 4096, 32, 12288, false, 4); });
+    run_test("FLUX.1 dev", [] { test_joint_graph(1, 3072, 57, 4096, true); });
+    run_test("FLUX.2 dev", [] { test_joint_graph(2, 6144, 56, 15360, true); });
+    run_test("FLUX.2 Klein 4B", [] { test_joint_graph(2, 3072, 25, 7680, false); });
+    run_test("FLUX.2 Klein 9B", [] { test_joint_graph(2, 4096, 32, 12288, false); });
     run_test("native input validation", test_native_argument_validation);
     run_test("encoder JSON formatting", test_encoder_json_formatters);
     run_test("T5 description token limit", test_t5_description_limit);

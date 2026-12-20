@@ -7,6 +7,7 @@ import ApplicationSettings from '@/components/layout/ApplicationSettings.vue'
 import SideDrawer from '@/components/layout/SideDrawer.vue'
 import ChatBottom from '@/components/chat/ChatBottom.vue'
 import ChatInput from '@/components/chat/ChatInput.vue'
+import ChatImageDetails from '@/components/chat/ChatImageDetails.vue'
 import ChatMessages from '@/components/chat/ChatMessages.vue'
 import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
 import ChatStateSelect from '@/components/chat/ChatStateSelect.vue'
@@ -33,7 +34,12 @@ import { useModelCatalogStore } from '@/store/modelCatalogStore'
 import request from '@/utils/request'
 import * as frontendConfig from '@/utils/frontend-config'
 import { snackbarState } from '@/composables/useSnackbar'
-import { createChatTurn, readChatTurn, saveChatTurn } from '@/utils/chat-turn'
+import {
+  createChatTurn,
+  createImageTurn,
+  readChatTurn,
+  saveChatTurn,
+} from '@/utils/chat-turn'
 import { deferred } from '../../utils/deferred'
 import { patchRuleFixture } from '../../utils/rule-patch-fixture'
 import MockAdapter from 'axios-mock-adapter'
@@ -111,12 +117,26 @@ const alternateTtsModel: ModelEntry = {
   path: '/models/alternate-tts.gguf',
 }
 const disabledSpeech: FeatureSlots = {
+  fluxEncoderId: null,
+  fluxModelId: null,
+  fluxVaeId: null,
+  fluxClipId: null,
+  flux1VaeId: null,
+  fluxT5Id: null,
+  fluxMistralId: null,
+  fluxQwenId: null,
+  fluxPupId: null,
+  fluxLoraId: null,
+  encoderScope: 'PER_RESPONSE',
+  ttsScope: 'PER_SENTENCE',
+  loadOrder: 'SEQUENTIAL',
   bertModelId: null,
   t5ModelId: null,
   ttsModelId: null,
   summaryModelId: null,
 }
 const fullFeatureSlots: FeatureSlots = {
+  ...disabledSpeech,
   bertModelId: bertModel.id,
   t5ModelId: t5Model.id,
   ttsModelId: ttsModel.id,
@@ -259,6 +279,13 @@ describe('HomeView.vue', () => {
         { id: 1, role: 'user', content: 'Already summarized' },
         { id: 2, role: 'assistant', content: 'Also summarized' },
         { id: 3, role: 'user', content: 'First new original' },
+        {
+          id: 33,
+          role: 'assistant',
+          content: 'Generated image',
+          imagePng: 'iVBORw0KGgo=',
+          imageDetails: { prompt: 'A mountain' },
+        },
         { id: 4, role: 'assistant', content: 'Second new original' },
         { id: 5, role: 'user', content: 'Still outside the compacted span' },
       ]
@@ -335,9 +362,16 @@ describe('HomeView.vue', () => {
       expect(chat.summaries.map(({ messageIds }) => messageIds)).toEqual(
         includePrevious ? [[], [], [1, 2, 3, 4]] : [[1], [2], [3, 4]],
       )
-      expect(chat.messages.slice(0, 5).map(({ id }) => id)).toEqual([
-        1, 2, 3, 4, 5,
+      expect(chat.messages.slice(0, 6).map(({ id }) => id)).toEqual([
+        1, 2, 3, 33, 4, 5,
       ])
+      expect(wrapper.find('.image-bubble .bubble-actions').exists()).toBe(false)
+      for (const { data } of mockAxios.history.post.filter(
+        ({ url }) => url === '/chat/token-count',
+      )) {
+        expect(data).not.toContain('Generated image')
+        expect(data).not.toContain('A mountain')
+      }
       const indicator = wrapper.get('[aria-label="Edit message group summary"]')
       await indicator.trigger('click')
       const editor = wrapper.get('[role="dialog"] textarea')
@@ -1203,6 +1237,423 @@ describe('HomeView.vue', () => {
     expect(homeView.get('#chat-messages').findAll('.v-list-item')).toHaveLength(
       0,
     )
+  })
+
+  it.each([false, true])(
+    'resumes a single attachment with image-to-image set to %s',
+    async (imageToImage) => {
+      const request = { prompt: 'Lake', references: ['photo'], imageToImage }
+      const pending = createImageTurn(serverId, request, {
+        ...chatModel,
+        purpose: 'FLUX_2_KLEIN',
+        fluxParams: {
+          width: 512,
+          height: 512,
+          steps: 4,
+          shift: 6.5,
+          guidanceScale: 1,
+          seed: 42,
+          capacity: 32768,
+          strength: 0.75,
+        },
+      })
+      saveChatTurn(pending)
+      mockAxios
+        .onPost(`/chat/turns/${pending.id}/image`)
+        .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+      const wrapper = mountHomeView()
+      await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+      expect(
+        JSON.parse(
+          mockAxios.history.post.find((r) => r.url?.endsWith('/image'))!.data,
+        ),
+      ).toEqual(request)
+      expect(chat.messages.at(-1)?.imageDetails?.imageToImage).toBe(
+        imageToImage,
+      )
+      await wrapper.get('.image-preview').trigger('click')
+      const details = wrapper.getComponent(ChatImageDetails)
+      expect(details.text()).toContain(
+        imageToImage ? 'Initial image' : 'Reference images',
+      )
+      expect(details.text().includes('Denoising strength')).toBe(imageToImage)
+    },
+  )
+
+  it('sends and saves the negative prompt for a Klein Base transformer', async () => {
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [
+        chatModel,
+        { ...chatModel, id: 21, purpose: 'FLUX_3_KLEIN_BASE' },
+        { ...chatModel, id: 22, purpose: 'FLUX_ENCODER' },
+        { ...chatModel, id: 23, purpose: 'FLUX_VAE' },
+      ])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      fluxModelId: 21,
+      fluxEncoderId: 22,
+      fluxVaeId: 23,
+    })
+    mockAxios
+      .onPost(/^\/chat\/turns\/[^/]+\/image$/)
+      .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const input = wrapper.getComponent(ChatInput)
+    const field = input.get('input[type="text"]')
+    await input.findAll('[role="tab"]')[1].trigger('click')
+    await input.get('.negative-prompt input').setValue(' clouds ')
+    await field.setValue('Blue sky')
+    await field.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() =>
+      expect(chat.messages.at(-1)?.imageDetails?.negativePrompt).toBe('clouds'),
+    )
+    const request = mockAxios.history.post.find(({ url }) =>
+      url?.endsWith('/image'),
+    )!
+    expect(JSON.parse(request.data)).toEqual({
+      prompt: 'Blue sky',
+      negativePrompt: 'clouds',
+    })
+  })
+
+  it('sends only the image prompt and renders the PNG in the assistant bubble', async () => {
+    const response = deferred<[number, string]>()
+    const fluxParams = {
+      width: 640,
+      height: 384,
+      steps: 12,
+      shift: 14.5,
+      guidanceScale: 1,
+      capacity: 32768,
+      strength: 0.75,
+      seed: 0,
+    }
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [
+        chatModel,
+        { ...chatModel, id: 21, label: 'Klein', purpose: 'FLUX', fluxParams },
+        { ...chatModel, id: 22, purpose: 'FLUX_ENCODER' },
+        { ...chatModel, id: 23, purpose: 'FLUX_VAE' },
+      ])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      fluxModelId: 21,
+      fluxEncoderId: 22,
+      fluxVaeId: 23,
+    })
+    mockAxios
+      .onPost(/^\/chat\/turns\/[^/]+\/image$/)
+      .reply(() => response.promise)
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const input = wrapper.getComponent(ChatInput)
+    const [textTab, imageTab] = input.findAll('[role="tab"]')
+    const field = input.get('input[type="text"]')
+    expect(input.props('image')).toBe(false)
+    await field.setValue('draft text')
+    await imageTab.trigger('click')
+    expect(input.find('input[type="file"]').exists()).toBe(true)
+    expect(field.attributes('placeholder')).toContain('FLUX')
+    await field.setValue('  a red apple  ')
+    await field.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const turn = readChatTurn()!
+    expect(turn.image).toBe(true)
+    const transcript = wrapper.get('#chat-messages')
+    expect(transcript.find('.user').exists()).toBe(false)
+    expect(transcript.findAll('.assistant')).toHaveLength(2)
+    expect(transcript.get('.preview-text').text()).toBe('a red apple')
+    expect(transcript.text()).toContain('Generating an image with FLUX')
+    expect(chat.messages).toHaveLength(1)
+    catalog.models.find(({ id }) => id === 21)!.fluxParams!.steps = 42
+    expect(field.attributes('disabled')).toBeDefined()
+    const request = mockAxios.history.post.find(({ url }) =>
+      url?.endsWith('/image'),
+    )!
+    expect(request.url).toBe(`/chat/turns/${turn.id}/image`)
+    expect(request.headers?.['X-Chat-Server']).toBe(serverId)
+    expect(JSON.parse(request.data)).toEqual({ prompt: 'a red apple' })
+    const png = 'iVBORw0KGgoAAAANSUhEUg=='
+    response.resolve([200, png])
+    await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
+    expect(chatApi.encodeChatInput).not.toHaveBeenCalled()
+    expect(chatApi.synthesizeSpeechClip).not.toHaveBeenCalled()
+    expect(chat.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      imagePng: png,
+      imageDetails: {
+        prompt: 'a red apple',
+        modelId: 21,
+        model: 'Klein',
+        params: { steps: 12 },
+      },
+    })
+    expect(chat.messages).toHaveLength(2)
+    expect(transcript.text()).not.toContain('a red apple')
+    expect(transcript.find('.user').exists()).toBe(false)
+    expect(wrapper.get('.assistant .chat-bubble img').attributes('src')).toBe(
+      `data:image/png;base64,${png}`,
+    )
+    expect(localStorage.getItem('spring-llamacpp-jni')).not.toContain(png)
+    await transcript.get('.image-preview').trigger('click')
+    const details = wrapper.getComponent(ChatImageDetails)
+    expect(details.text()).toContain('a red apple')
+    expect(details.text()).toContain('640 × 384 px')
+    expect(details.text()).toContain('Klein')
+    expect(details.findAll('dd').map((row) => row.text())).toEqual(
+      expect.arrayContaining(['12', '14.5', '1', '0']),
+    )
+    expect(transcript.find('.image-bubble [contenteditable]').exists()).toBe(
+      false,
+    )
+    await transcript.get('.image-bubble .float-right').trigger('click')
+    expect(wrapper.findComponent(ChatImageDetails).exists()).toBe(false)
+    await textTab.trigger('click')
+    expect((field.element as HTMLInputElement).value).toBe('draft text')
+    await field.setValue('Back to chat')
+    await field.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(chatApi.completeChat).toHaveBeenCalledOnce())
+    expect(
+      vi.mocked(chatApi.completeChat).mock.calls[0][0].messages.slice(1),
+    ).toEqual([
+      { role: 'assistant', content: 'Hello World' },
+      { role: 'user', content: 'Back to chat' },
+    ])
+  })
+
+  it('recreates image inputs without submitting or replacing the text draft', async () => {
+    const transformer: ModelEntry = {
+      ...chatModel,
+      id: 21,
+      purpose: 'FLUX_3_KLEIN_BASE',
+      label: 'Renamed',
+      fluxParams: {
+        width: 640,
+        height: 384,
+        steps: 20,
+        shift: 12,
+        guidanceScale: 4,
+        capacity: 32768,
+        strength: 0.75,
+        seed: 1,
+      },
+    }
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [
+        chatModel,
+        transformer,
+        { ...chatModel, id: 22, purpose: 'FLUX_ENCODER' },
+        { ...chatModel, id: 23, purpose: 'FLUX_VAE' },
+        { ...transformer, label: 'Original', id: 24 },
+      ])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      fluxModelId: 24,
+      fluxEncoderId: 22,
+      fluxVaeId: 23,
+    })
+    const references = ['iVBORw0KGgo=', '/9j/AA==']
+    chat.messages = [
+      {
+        id: 2,
+        role: 'assistant',
+        content: 'Generated image',
+        imagePng: 'iVBORw0KGgo=',
+        imageDetails: {
+          prompt: 'Blue sky',
+          negativePrompt: 'clouds',
+          modelId: 21,
+          model: 'Original',
+          purpose: transformer.purpose,
+        },
+        imageReferences: references,
+      },
+    ]
+    const wrapper = mountHomeView(undefined, { teleport: true })
+    await flushPromises()
+    const input = wrapper.getComponent(ChatInput)
+    const field = input.get('input[type="text"]')
+    await field.setValue('Keep this draft')
+    expect(wrapper.find('.image-actions').exists()).toBe(false)
+    await wrapper.get('.image-preview').trigger('click')
+    const [recreate, parameters] = wrapper.findAll('.image-actions button')
+    expect(parameters.text()).toBe('Parameters')
+    await parameters.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.text()).toContain('Renamed')
+    expect(dialog.text()).toContain('Diffusion steps')
+    await dialog.get('.v-card-actions button').trigger('click')
+    // A replacement with the same label must never inherit the old image's edit action.
+    catalog.models = catalog.models.filter((entry) => entry.id !== 21)
+    await flushPromises()
+    expect(wrapper.get('.image-actions').text()).not.toContain('Parameters')
+    expect(recreate.text()).toBe('Recreate')
+    await recreate.trigger('click')
+    await flushPromises()
+    expect(input.props('image')).toBe(true)
+    expect((field.element as HTMLInputElement).value).toBe('Blue sky')
+    expect(
+      input.get<HTMLInputElement>('.negative-prompt input').element.value,
+    ).toBe('clouds')
+    expect(
+      input.findAll('.preview img').map((img) => img.attributes('src')),
+    ).toEqual([
+      `data:image/png;base64,${references[0]}`,
+      `data:image/jpeg;base64,${references[1]}`,
+    ])
+    expect(wrapper.find('.image-details').exists()).toBe(false)
+    expect(
+      mockAxios.history.post.some(({ url }) => url?.endsWith('/image')),
+    ).toBe(false)
+    await input.findAll('[role="tab"]')[0].trigger('click')
+    expect((field.element as HTMLInputElement).value).toBe('Keep this draft')
+  })
+
+  it('shows diffusion steps and reconnects to the same image turn after a timed-out check', async () => {
+    const pending = createImageTurn(serverId, { prompt: 'sailboat' })
+    saveChatTurn(pending)
+    const path = `/chat/turns/${pending.id}/image`
+    const progress = `${path}/progress`
+    const original = deferred<[number, string]>()
+    mockAxios.onPost(path).replyOnce(() => original.promise)
+    mockAxios.onPost(path).reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+    mockAxios
+      .onGet(progress)
+      .replyOnce(200, { stage: 'DENOISING', step: 3, totalSteps: 12 })
+    mockAxios.onGet(progress).timeoutOnce()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const wrapper = mountHomeView()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.text()).toContain('3 of 12 steps complete')
+      const poll = mockAxios.history.get.find(({ url }) => url === progress)!
+      expect(poll.timeout).toBe(5000)
+      expect(poll.headers?.['X-Chat-Server']).toBe(serverId)
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Could not connect to the backend')
+      expect(snackbarState.message).not.toBe('Did not receive response!')
+      expect(readChatTurn()?.id).toBe(pending.id)
+      expect(
+        mockAxios.history.post.find(({ url }) => url === path)?.signal?.aborted,
+      ).toBe(true)
+      expect(mockAxios.history.delete).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(5000)
+      await flushPromises()
+      await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+      expect(
+        mockAxios.history.post.filter(({ url }) => url === path),
+      ).toHaveLength(2)
+      expect(wrapper.findAll('.image-bubble')).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(
+        mockAxios.history.get.filter(({ url }) => url === progress),
+      ).toHaveLength(2)
+    } finally {
+      original.resolve([200, 'iVBORw0KGgo='])
+      vi.useRealTimers()
+    }
+  })
+
+  it('warns if the native stage stalls and stops checking a cancelled image turn', async () => {
+    const pending = createImageTurn(serverId, { prompt: 'lake' })
+    saveChatTurn(pending)
+    const path = `/chat/turns/${pending.id}/image`
+    const original = deferred<[number, string]>()
+    mockAxios.onPost(path).reply(() => original.promise)
+    mockAxios
+      .onGet(`${path}/progress`)
+      .reply(200, { stage: 'ENCODING', step: 0, totalSteps: 0 })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const wrapper = mountHomeView()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(wrapper.text()).toContain('Encoding inputs')
+      vi.setSystemTime(Date.now() + 60_000)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(wrapper.text()).toContain('No progress for over a minute')
+      expect(readChatTurn()?.id).toBe(pending.id)
+      wrapper.getComponent(ChatMessages).vm.$emit('cancel-generation')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(
+        mockAxios.history.get.filter(({ url }) => url === `${path}/progress`),
+      ).toHaveLength(2)
+      expect(mockAxios.history.delete[0].url).toBe(
+        `/chat/turns/${pending.id}/generation`,
+      )
+      expect(readChatTurn()).toBeNull()
+    } finally {
+      original.resolve([200, 'iVBORw0KGgo='])
+      vi.useRealTimers()
+    }
+  })
+
+  it('resumes an image request with no registered chat model', async () => {
+    const pending = createImageTurn(serverId, {
+      prompt: 'sailboat',
+      references: ['png1', 'png2'],
+    })
+    saveChatTurn(pending)
+    mockAxios.onGet('/model-entries').reply(200, [])
+    mockAxios
+      .onGet('/model-entries/selection')
+      .reply(200, { modelEntryId: null })
+    mockAxios
+      .onPost(`/chat/turns/${pending.id}/image`)
+      .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+    const wrapper = mountHomeView()
+    await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+    expect(
+      JSON.parse(
+        mockAxios.history.post.find((r) => r.url?.endsWith('/image'))!.data,
+      ),
+    ).toEqual({ prompt: 'sailboat', references: ['png1', 'png2'] })
+    expect(wrapper.getComponent(ChatInput).props('image')).toBe(false)
+    expect(
+      wrapper
+        .getComponent(ChatInput)
+        .get('input[type="text"]')
+        .attributes('disabled'),
+    ).toBeDefined()
+    expect(chat.messages.at(-1)).toMatchObject({
+      id: `${pending.id}:assistant`,
+      imagePng: 'iVBORw0KGgoAAAANSUhEUg==',
+      imageDetails: { prompt: 'sailboat' },
+      imageReferences: ['png1', 'png2'],
+    })
+    expect(localStorage.getItem('spring-llamacpp-jni')).not.toContain('png1')
+    await wrapper.get('.image-preview').trigger('click')
+    const details = wrapper.getComponent(ChatImageDetails)
+    expect(
+      details.findAll('img').map((image) => image.attributes('src')),
+    ).toEqual(['data:image/jpeg;base64,png1', 'data:image/jpeg;base64,png2'])
+    mockAxios
+      .onPost('/chat-states')
+      .reply(200, { id: 42, timestamp: '2026-07-01' })
+    wrapper.getComponent(ApplicationSettings).vm.$emit('save-state')
+    await flushPromises()
+    const saved = JSON.parse(
+      mockAxios.history.post.find(({ url }) => url === '/chat-states')!.data,
+    )
+    expect(saved.messages.at(-1)).toMatchObject({
+      imageDetails: { prompt: 'sailboat' },
+      imageReferences: ['png1', 'png2'],
+      imagePng: 'iVBORw0KGgoAAAANSUhEUg==',
+    })
+    await wrapper.get('.image-bubble .float-left').trigger('click')
+    await vi.waitFor(() => expect(chat.messages).toHaveLength(1))
+    expect(wrapper.find('.image-preview').exists()).toBe(false)
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
   })
 
   it('triggers send message flow when ChatInput emits send-message', async () => {
@@ -2133,11 +2584,11 @@ describe('HomeView.vue', () => {
     const [update] = subscribe.mock.calls[0]
     update(512_000)
     await flushPromises()
-    expect(wrapper.text()).toContain('Mem 512 KB')
+    expect(wrapper.get('.chat-stats').text()).toMatch(/Memory\s*512 KB/)
 
     update(1_250_000_000)
     await flushPromises()
-    expect(wrapper.text()).toContain('Mem 1.3 GB')
+    expect(wrapper.get('.chat-stats').text()).toMatch(/Memory\s*1.3 GB/)
 
     wrapper.unmount()
     expect(unsubscribe).toHaveBeenCalledOnce()

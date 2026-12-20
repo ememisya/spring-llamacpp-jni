@@ -4059,6 +4059,11 @@ llama_context * llama_init_from_model(
         return nullptr;
     }
 
+    if (model->arch == LLM_ARCH_FLUX) {
+        LLAMA_LOG_ERROR("%s: use the FLUX image graph for this model\n", __func__);
+        return nullptr;
+    }
+
     if (params.n_batch == 0 && params.n_ubatch == 0) {
         LLAMA_LOG_ERROR("%s: n_batch and n_ubatch cannot both be zero\n", __func__);
         return nullptr;

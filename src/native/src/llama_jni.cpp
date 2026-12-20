@@ -5,6 +5,7 @@
 
 #include "llama_jni_internal.hpp"
 #include "codebook.hpp"
+#include "image/flux.hpp"
 #include "models/models.h"
 
 #include <algorithm>
@@ -704,32 +705,50 @@ std::string generate_with_new_context(
     return run_chat_completion(env, params, context.value, vocab, model, tokens, on_piece, checkpoint);
 }
 
+/** Paths and prompts cross JNI in standard UTF-8, including supplementary characters. */
+std::string read_utf8(JNIEnv * env, jbyteArray input) {
+    if (!input) throw std::invalid_argument("Missing UTF-8 input");
+    const auto length = env->GetArrayLength(input);
+    if (!length) throw std::invalid_argument("Empty UTF-8 input");
+    std::string value(length, '\0');
+    env->GetByteArrayRegion(input, 0, length, reinterpret_cast<jbyte *>(value.data()));
+    llama_jni::check_java_exception(env, "Could not read UTF-8 input");
+    if (value.find('\0') != std::string::npos) throw std::invalid_argument("Unexpected NUL in UTF-8 input");
+    return value;
+}
+
 /**
  * Loads a GGUF model from a UTF-8 filesystem path.
  * @param env JNI environment
  * @param modelPath UTF-8 path bytes
  * @param gpuLayers number of layers to offload
  * @param vocabOnly whether to skip loading weights
+ * @param fit_gpu automatically size offload for the prompt upsampler
  * @return loaded model pointer
  */
-llama_model* load_model(JNIEnv* env, jbyteArray modelPath, jint gpuLayers, bool vocabOnly) {
+llama_model* load_model(JNIEnv* env, jbyteArray modelPath, jint gpuLayers, bool vocabOnly, bool fit_gpu) {
     if (!env || !modelPath) throw std::invalid_argument("Model path is required");
     if (gpuLayers < -1) throw std::invalid_argument("GPU layers must be -1 or non-negative");
-    const jsize length = env->GetArrayLength(modelPath);
-    if (length == 0) throw std::invalid_argument("Model path is empty");
-    std::string path(length, '\0');
-    env->GetByteArrayRegion(modelPath, 0, length, reinterpret_cast<jbyte*>(path.data()));
-    llama_jni::check_java_exception(env, "Model path could not be read");
-    if (path.find('\0') != std::string::npos) throw std::invalid_argument("Invalid model path");
+    if (env->GetArrayLength(modelPath) == 0) throw std::invalid_argument("Model path is empty");
+    const auto path = read_utf8(env, modelPath);
     auto params = llama_model_default_params();
     static ggml_backend_dev_t cpuOnlyDevices[] = {nullptr};
     if (gpuLayers == 0) params.devices = cpuOnlyDevices;
     params.n_gpu_layers = gpuLayers;
+    if (fit_gpu && gpuLayers < 0) {
+        auto device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+        params.n_gpu_layers = device ? flux::auto_layers(path, device) : 0;
+    }
     params.vocab_only = vocabOnly;
     params.no_host = true;
     return llama_jni::with_memory_diagnostics([&] {
         auto* model = llama_model_load_from_file(path.c_str(), params);
         if (!model) throw std::runtime_error("Could not load model: " + path);
+        if (model->arch == LLM_ARCH_FLUX) {
+            llama_model_free(model);
+            throw std::invalid_argument("Use Image mode for FLUX. It cannot tokenize chat messages.");
+        }
         return model;
     });
 }
@@ -792,6 +811,76 @@ jstring encode_chat(JNIEnv* env, jlong modelPtr, jobject params, jobject javaMes
 
 extern "C" {
 
+JNIEXPORT jintArray JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateImage(
+        JNIEnv * env, jobject, jbyteArray encoder, jbyteArray model, jbyteArray vae, jbyteArray prompt,
+        jint width, jint height, jint steps, jfloat shift, jint tokenLimit,
+        jint encoderLayers, jint modelLayers, jint seed,
+        jint version, jfloat guidance, jbyteArray adapter, jfloat weight,
+        jbyteArray clip, jintArray clipTokens, jobjectArray references, jbyteArray t5Tokenizer,
+        jint capacity, jboolean imageToImage, jfloat strength, jbyteArray negativePrompt, jobject onStep) {
+    return call_with_memory_diagnostics<jintArray>(env, nullptr, [&] {
+        flux::Settings settings{width, height, steps, shift, tokenLimit, static_cast<uint32_t>(seed)};
+        settings.version = version;
+        settings.capacity = capacity;
+        settings.image_to_image = imageToImage == JNI_TRUE;
+        settings.strength = strength;
+        if (onStep) {
+            const auto cls = env->GetObjectClass(onStep);
+            llama_jni::check_java_exception(env, "Could not read image progress callback");
+            const auto accept = env->GetMethodID(cls, "accept", "(I)V");
+            env->DeleteLocalRef(cls);
+            llama_jni::check_java_exception(env, "Could not resolve image progress callback");
+            settings.on_step = [env, onStep, accept](int step) {
+                env->CallVoidMethod(onStep, accept, static_cast<jint>(step));
+                llama_jni::check_java_exception(env, "Could not report image progress");
+            };
+        }
+        if (negativePrompt) settings.negative_prompt = read_utf8(env, negativePrompt);
+        if (t5Tokenizer) settings.t5_tokenizer = read_utf8(env, t5Tokenizer);
+        settings.guidance = guidance;
+        if (adapter) {
+            settings.adapter = read_utf8(env, adapter);
+            settings.adapter_weight = weight;
+        }
+        if (clip) {
+            settings.clip = read_utf8(env, clip);
+            const int count = clipTokens ? env->GetArrayLength(clipTokens) : 0;
+            if (count < 2 || count > 77) throw std::invalid_argument("Invalid CLIP token count");
+            settings.clip_tokens.resize(count);
+            env->GetIntArrayRegion(clipTokens, 0, count, settings.clip_tokens.data());
+            llama_jni::check_java_exception(env, "Could not read CLIP input");
+        }
+        const int count = references ? env->GetArrayLength(references) : 0;
+        if (count > (version == 1 ? 1 : flux::max_references)) throw std::invalid_argument("Too many FLUX input images");
+        int remaining = settings.image_to_image ? flux::initial_pixels : flux::reference_pixels;
+        for (int i = 0; i < count; ++i) {
+            auto row = static_cast<jintArray>(env->GetObjectArrayElement(references, i));
+            llama_jni::check_java_exception(env, "Could not read image reference");
+            int length = row ? env->GetArrayLength(row) : 0;
+            if (length < 3 || length - 2 > remaining) throw std::invalid_argument("Invalid reference size");
+            remaining -= length - 2;
+            jint dims[2];
+            env->GetIntArrayRegion(row, 0, 2, dims);
+            llama_jni::check_java_exception(env, "Could not read image size");
+            flux::Reference ref{dims[0], dims[1], std::vector<int32_t>(length-2)};
+            env->GetIntArrayRegion(row, 2, length-2, ref.pixels.data());
+            env->DeleteLocalRef(row);
+            llama_jni::check_java_exception(env, "Could not read reference pixels");
+            settings.references.emplace_back(std::move(ref));
+        }
+        auto pixels = flux::generate(read_utf8(env, encoder), read_utf8(env, model), read_utf8(env, vae),
+                read_utf8(env, prompt), settings, {encoderLayers, modelLayers},
+                inference_checkpoint(env));
+        const auto result = env->NewIntArray(pixels.size());
+        llama_jni::check_java_exception(env, "Could not allocate FLUX image");
+        if (!result) throw std::bad_alloc();
+        env->SetIntArrayRegion(result, 0, pixels.size(), pixels.data());
+        llama_jni::check_java_exception(env, "Could not copy FLUX image");
+        notify_memory_changed(env);
+        return result;
+    });
+}
+
 /**
  * Loads the selected GGUF model from the requested filesystem path.
  *
@@ -803,10 +892,10 @@ extern "C" {
  * @return native model pointer, or zero if loading failed
  */
 JNIEXPORT jlong JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_loadModelFile(
-        JNIEnv* env, jobject obj, jbyteArray modelPath, jint gpuLayers, jboolean vocabOnly) {
+        JNIEnv* env, jobject obj, jbyteArray modelPath, jint gpuLayers, jboolean vocabOnly, jboolean fitGpu) {
     (void)obj;
     return llama_jni::call<jlong>(env, 0, [&] {
-        const auto model = load_model(env, modelPath, gpuLayers, vocabOnly == JNI_TRUE);
+        const auto model = load_model(env, modelPath, gpuLayers, vocabOnly == JNI_TRUE, fitGpu == JNI_TRUE);
         notify_memory_changed(env);
         return reinterpret_cast<jlong>(model);
     });

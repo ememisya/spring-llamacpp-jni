@@ -149,6 +149,10 @@ instance.interceptors.response.use(undefined, (error: unknown) => {
   if (
     axios.isCancel(error) ||
     isBackendUnavailable(error) ||
+    // A resumable turn displays its own reconnect alert and retry action.
+    (isRequestTimeout(error) &&
+      axios.isAxiosError(error) &&
+      error.config?.headers['X-Chat-Server']) ||
     isModelMemoryFailure(error) ||
     isSpeechCapacityError(error)
   )

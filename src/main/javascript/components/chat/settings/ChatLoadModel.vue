@@ -62,7 +62,10 @@
       max-width="520"
       :content-props="menuProps.contentProps"
     >
-      <v-card :title="dialogTitle">
+      <v-card
+        :title="dialogTitle"
+        :class="{ 'parameters-only': parametersOnly }"
+      >
         <template v-if="confirmingDelete && editingEntry">
           <v-card-text>
             {{ t('deleteModelEntryConfirm', { label: editingEntry.label }) }}
@@ -93,7 +96,7 @@
         <v-form v-else @submit.prevent="createEntry">
           <v-card-text>
             <v-autocomplete
-              v-if="editing"
+              v-if="editing && !parametersOnly"
               :model-value="editingId"
               :items="models"
               :label="t('modelEntryToEdit')"
@@ -104,42 +107,52 @@
               @update:model-value="selectEntry"
             />
             <template v-if="!editing || editingId !== null">
-              <v-text-field
-                v-model="draft.label"
-                :label="t('modelEntryLabel')"
-                maxlength="255"
-                required
-                :disabled="busy || !!disabled"
-                @change="saveEntryField('label')"
-              />
-              <v-text-field
-                v-model="draft.path"
-                :label="t('modelFilePath')"
-                maxlength="4096"
-                required
-                :disabled="busy || !!disabled"
-                @change="saveEntryField('path')"
-              />
-              <v-text-field
-                v-model.number="draft.gpuLayers"
-                :label="t('gpuLayersLabel')"
-                :hint="t('gpuLayersHint')"
-                type="number"
-                min="-1"
-                step="1"
-                required
-                :disabled="busy || !!disabled"
-                @change="saveEntryField('gpuLayers')"
-              />
-              <v-select
-                :model-value="draft.purpose"
-                :items="purposes"
-                :label="t('modelPurposeLabel')"
-                :disabled="busy || !!disabled"
-                @update:model-value="changePurpose"
-              />
-              <template v-if="editingEntry">
+              <template v-if="!parametersOnly">
+                <v-text-field
+                  v-model="draft.label"
+                  :label="t('modelEntryLabel')"
+                  maxlength="255"
+                  required
+                  :disabled="busy || !!disabled"
+                  @change="saveEntryField('label')"
+                />
+                <v-select
+                  :model-value="draft.purpose"
+                  :items="purposes"
+                  :label="t('modelPurposeLabel')"
+                  :disabled="busy || !!disabled"
+                  @update:model-value="changePurpose"
+                />
+                <v-text-field
+                  v-model="draft.path"
+                  :label="
+                    t(
+                      ['FLUX_LORA', 'FLUX_T5'].includes(draft.purpose)
+                        ? 'imageWeightsPath'
+                        : automaticBackend(draft.purpose)
+                          ? 'vaeFilePath'
+                          : 'modelFilePath',
+                    )
+                  "
+                  maxlength="4096"
+                  required
+                  :disabled="busy || !!disabled"
+                  @change="saveEntryField('path')"
+                />
+                <v-text-field
+                  v-if="!imageStage"
+                  v-model.number="draft.gpuLayers"
+                  :label="t('gpuLayersLabel')"
+                  :hint="t('gpuLayersHint')"
+                  type="number"
+                  min="-1"
+                  step="1"
+                  required
+                  :disabled="busy || !!disabled"
+                  @change="saveEntryField('gpuLayers')"
+                />
                 <v-btn
+                  v-if="editingEntry && !automaticBackend(draft.purpose)"
                   block
                   variant="tonal"
                   type="button"
@@ -150,23 +163,49 @@
                 >
                   {{ t('modelParametersTitle') }}
                 </v-btn>
-                <ModelChatParams
-                  v-if="showParams && profile"
-                  :key="editingEntry.id"
-                  class="mt-4"
-                  :model-id="editingEntry.id"
-                  :settings="profile"
-                  :summary-params="modelParams.summaryParams"
-                  :tts-params="modelParams.ttsParams"
-                  :purpose="editingEntry.purpose"
-                  :disabled="busy || parametersDisabled || savingModelParams"
-                  @update:settings="updateProfile"
-                  @update:summary-params="
-                    updateModelParams('summaryParams', $event)
-                  "
-                  @update:tts-params="updateModelParams('ttsParams', $event)"
-                />
               </template>
+              <ImageModelParams
+                v-if="
+                  imageStage &&
+                  !automaticBackend(draft.purpose) &&
+                  (!editingEntry || showParams)
+                "
+                :key="editingEntry?.id ?? draft.purpose"
+                class="mt-4"
+                :purpose="draft.purpose"
+                :gpu-layers="draft.gpuLayers"
+                :context-size="profile?.contextSize"
+                :params="modelParams.fluxParams"
+                :adapter-weight="editingEntry?.adapterWeight ?? null"
+                :disabled="busy || !!disabled || savingModelParams"
+                @update:adapter-weight="changeAdapterWeight"
+                @update:gpu-layers="changeGpuLayers"
+                @update:context-size="
+                  profile && updateProfile({ ...profile, contextSize: $event })
+                "
+                @update:params="updateModelParams('fluxParams', $event)"
+              />
+              <ModelChatParams
+                v-if="
+                  editingEntry &&
+                  showParams &&
+                  profile &&
+                  (!imageStage || draft.purpose === 'FLUX_PUP')
+                "
+                :key="editingEntry.id"
+                class="mt-4"
+                :model-id="editingEntry.id"
+                :settings="profile"
+                :summary-params="modelParams.summaryParams"
+                :tts-params="modelParams.ttsParams"
+                :purpose="editingEntry.purpose"
+                :disabled="busy || parametersDisabled || savingModelParams"
+                @update:settings="updateProfile"
+                @update:summary-params="
+                  updateModelParams('summaryParams', $event)
+                "
+                @update:tts-params="updateModelParams('ttsParams', $event)"
+              />
             </template>
             <v-alert
               v-if="editorError"
@@ -178,7 +217,7 @@
           </v-card-text>
           <v-card-actions>
             <v-btn
-              v-if="editingEntry"
+              v-if="editingEntry && !parametersOnly"
               color="error"
               type="button"
               :disabled="busy || !!disabled"
@@ -229,6 +268,8 @@
   import { getRequestErrorMessage } from '@/utils/request'
   import { DEFAULT_SUMMARY_PARAMS, DEFAULT_TTS_PARAMS } from '@/types'
   import ModelChatParams from './ModelChatParams.vue'
+  import ImageModelParams from './ImageModelParams.vue'
+  import { IMAGE_STAGES, automaticBackend } from '@/types/image'
 
   const props = withDefaults(
     defineProps<{
@@ -284,6 +325,7 @@
   )
 
   const editorOpen = ref(false)
+  const parametersOnly = ref(false)
   const editing = ref(false)
   const editingId = ref<number | null>(null)
   const editingEntry = computed(() =>
@@ -291,6 +333,8 @@
   )
   const confirmingDelete = ref(false)
   const dialogTitle = computed(() => {
+    if (parametersOnly.value)
+      return `${t('modelParametersTitle')} · ${draft.value.label}`
     if (confirmingDelete.value) return t('deleteModelEntry')
     return t(editing.value ? 'registeredModelsTitle' : 'addModelEntry')
   })
@@ -302,6 +346,7 @@
   const savingProfiles = ref(0)
   const savingModelParams = ref(false)
   const modelParams = ref({
+    fluxParams: undefined as ModelEntry['fluxParams'],
     summaryParams: DEFAULT_SUMMARY_PARAMS,
     ttsParams: DEFAULT_TTS_PARAMS,
   })
@@ -314,12 +359,19 @@
     purpose: 'CHAT',
   })
 
+  const imageStage = computed(() =>
+    IMAGE_STAGES.find(({ purpose }) => purpose === draft.value.purpose),
+  )
   const purposes = computed(() => [
     { title: t('chatModelLabel'), value: 'CHAT' },
     { title: t('summaryModelPurpose'), value: 'SUMMARY' },
     { title: t('bertModelPurpose'), value: 'BERT_ENCODER' },
     { title: t('t5ModelPurpose'), value: 'T5_ENCODER' },
     { title: t('ttsModelPurpose'), value: 'TTS' },
+    ...IMAGE_STAGES.map(({ label, purpose }) => ({
+      title: t(label),
+      value: purpose,
+    })),
   ])
   const validDraft = computed(
     () =>
@@ -335,11 +387,20 @@
     if (selectedId.value !== null) emit('model-selected', selectedId.value)
   }
 
-  function openEditor(isEditing: boolean) {
+  function openParameters(id: number) {
+    if (!props.models.some((entry) => entry.id === id)) return
+    openEditor(true, id)
+    void toggleParams()
+  }
+
+  defineExpose({ openParameters })
+
+  function openEditor(isEditing: boolean, parameterId: number | null = null) {
+    parametersOnly.value = parameterId !== null
     closeAfterSave = false
     editing.value = isEditing
     setDeleteConfirmation(false)
-    selectEntry(null)
+    selectEntry(parameterId)
     editorOpen.value = true
   }
 
@@ -368,6 +429,7 @@
     editorError.value = ''
     const entry = editingEntry.value
     modelParams.value = {
+      fluxParams: entry?.fluxParams,
       summaryParams: entry?.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
       ttsParams: entry?.ttsParams ?? DEFAULT_TTS_PARAMS,
     }
@@ -385,6 +447,11 @@
     showParams.value = !showParams.value
     const id = editingId.value
     if (!showParams.value || id === null || profile.value) return
+    if (
+      imageStage.value &&
+      !['FLUX_ENCODER', 'FLUX_PUP'].includes(draft.value.purpose)
+    )
+      return
     const request = ++paramsRequest
     loadingParams.value = true
     editorError.value = ''
@@ -446,10 +513,10 @@
     )
       return
     const previous = modelParams.value[field]
+    if (!previous || !settings) return
     const changes = Object.fromEntries(
       Object.entries(settings).filter(
-        ([key, value]) =>
-          !Object.is(previous[key as keyof typeof previous], value),
+        ([key, value]) => !Object.is(Reflect.get(previous, key), value),
       ),
     )
     if (!Object.keys(changes).length) return
@@ -476,8 +543,42 @@
     }
   }
 
+  async function changeAdapterWeight(adapterWeight: number) {
+    const entry = editingEntry.value
+    if (
+      !entry ||
+      savingModelParams.value ||
+      entry.adapterWeight === adapterWeight
+    )
+      return
+    savingModelParams.value = true
+    editorError.value = ''
+    try {
+      const updated = await patchModelEntry(
+        entry.id,
+        replaceFields({ adapterWeight }),
+      )
+      emit('params-saved', updated)
+    } catch (error) {
+      editorError.value = getRequestErrorMessage(
+        error,
+        t('saveModelDefaultsFailed'),
+      )
+    } finally {
+      savingModelParams.value = false
+    }
+  }
+
+  function changeGpuLayers(layers: number) {
+    draft.value.gpuLayers = layers
+    void saveEntryField('gpuLayers')
+  }
+
   function changePurpose(purpose: ModelEntryRequest['purpose']) {
+    const wasImage = !!imageStage.value
     draft.value.purpose = purpose
+    if (!editing.value && wasImage !== !!imageStage.value)
+      draft.value.gpuLayers = imageStage.value ? -1 : 0
     void saveEntryField('purpose')
   }
 
@@ -501,6 +602,7 @@
         showParams.value = false
         profile.value = null
         modelParams.value = {
+          fluxParams: updated.fluxParams,
           summaryParams: updated.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
           ttsParams: updated.ttsParams ?? DEFAULT_TTS_PARAMS,
         }
@@ -560,3 +662,10 @@
     }
   }
 </script>
+
+<style scoped>
+  .parameters-only :deep(.v-card-title) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -3,10 +3,17 @@ package com.ememisya.llamacpp.controller;
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
 import com.ememisya.llamacpp.service.ModelMemoryException;
 import com.ememisya.llamacpp.service.SpeechCapacityException;
+import jakarta.persistence.PersistenceException;
+import jakarta.servlet.http.HttpServletRequest;
+import java.sql.SQLException;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,6 +22,25 @@ import org.springframework.web.server.ResponseStatusException;
 @RestControllerAdvice(assignableTypes = {ChatController.class, ModelEntryController.class, ChatFlowController.class,
     ChatStateController.class, FeatureSlotsController.class})
 public class ChatApiErrors extends AbstractApplicationController {
+
+    /** Server-side diagnostics for failed API requests. */
+    private static final Logger LOGGER = LoggerFactory.getLogger(ChatApiErrors.class);
+
+    /**
+     * Handles persistence failures before Spring can treat a nested argument
+     * exception from entity construction as a client validation error.
+     *
+     * @param exception database failure with its original cause chain
+     * @param request request that triggered the operation
+     * @return a server error without database details
+     */
+    @ExceptionHandler({DataAccessException.class, PersistenceException.class, TransactionException.class, SQLException.class})
+    public ResponseEntity<Map<String, String>> handleDatabaseFailure(
+            final Exception exception, final HttpServletRequest request) {
+        LOGGER.error("Database operation failed for {} {}", request.getMethod(), request.getRequestURI(), exception);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("message", "Database operation failed. See the server logs for details."));
+    }
 
     /**
      * Identifies the failed allocation so the client can offer appropriate recovery options.
