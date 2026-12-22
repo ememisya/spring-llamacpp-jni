@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { expect, it } from 'vitest'
 import ManageSummariesDialog from '@/components/chat/settings/ManageSummariesDialog.vue'
 import { useChatStore } from '@/store/chatStore'
+import { useModelCatalogStore } from '@/store/modelCatalogStore'
 
 it('creates, updates, and deletes a summary while keeping the original message', async () => {
   const pinia = createPinia()
@@ -34,6 +35,54 @@ it('creates, updates, and deletes a summary while keeping the original message',
     expect(chat.messages).toEqual([
       { id: 1, role: 'user', content: 'Original message' },
     ])
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('offers the configured model for drafts but keeps missing historical models read-only', async () => {
+  const pinia = createPinia()
+  const catalog = useModelCatalogStore(pinia)
+  catalog.models = [
+    {
+      id: 4,
+      label: 'Current',
+      path: 'model.gguf',
+      purpose: 'SUMMARY',
+      gpuLayers: 0,
+    },
+  ]
+  catalog.summaryModelId = 4
+  const chat = useChatStore(pinia)
+  chat.restoreTranscript(
+    [{ id: 11, role: 'user', content: 'Question' }],
+    [
+      {
+        content: 'Old answer',
+        messageIndexes: [0],
+        details: {
+          modelId: 3,
+          model: 'Previous',
+          batchPercent: 25,
+          contextPercent: 26,
+        },
+      },
+    ],
+  )
+  const wrapper = mount(ManageSummariesDialog, {
+    props: { modelValue: false, disabled: false },
+    global: { plugins: [pinia], stubs: { Teleport: true } },
+  })
+  try {
+    await wrapper.setProps({ modelValue: true })
+    const button = (label: string) =>
+      wrapper.findAll('button').find((item) => item.text() === label)!
+    expect(wrapper.text()).toContain('Previous')
+    expect(button('Parameters').element.disabled).toBe(true)
+    await button('New summary').trigger('click')
+    expect(wrapper.text()).toContain('Current')
+    await button('Parameters').trigger('click')
+    expect(wrapper.emitted('parameters')).toEqual([[4]])
   } finally {
     wrapper.unmount()
   }

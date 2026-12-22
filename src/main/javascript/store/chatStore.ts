@@ -6,6 +6,7 @@ import {
   type ChatMessageId,
 } from '@/types/chat-message'
 import type { ChatStateView } from '@/model'
+import type { ChatTranscript } from '@/types/chat-state'
 import type { ChatSummary } from '@/utils/chat-summary'
 import { createUuid } from '@/utils/uuid'
 
@@ -14,9 +15,7 @@ export interface SummaryPause {
   triggerPercent: number
 }
 
-interface ChatStateData {
-  messages: ChatMessage[]
-  summaries: ChatSummary[]
+interface ChatStateData extends ChatTranscript {
   summaryPause: SummaryPause | null
   requestPending: boolean
 }
@@ -149,7 +148,7 @@ export const useChatStore = defineStore('chat', {
         state.messages = messages.filter((message) => message.role !== 'system')
         state.summaryPause = null
         state.summaries = summaries.flatMap(
-          ({ content, messageIndexes }, index) => {
+          ({ content, messageIndexes, details }, index) => {
             const messageIds = messageIndexes.flatMap((position) => {
               const message = messages[position]
               return message?.id != null && canSummarize(message)
@@ -157,15 +156,22 @@ export const useChatStore = defineStore('chat', {
                 : []
             })
             return messageIds.length || messageIndexes.length === 0
-              ? [{ id: `saved-summary:${index}`, content, messageIds }]
+              ? [
+                  {
+                    id: `saved-summary:${index}`,
+                    content,
+                    messageIds,
+                    ...(details && { details }),
+                  },
+                ]
               : []
           },
         )
       })
     },
 
-    clearChat(): void {
-      this.$patch({ messages: [], summaries: [], summaryPause: null })
+    replaceTranscript({ messages, summaries }: ChatTranscript): void {
+      this.$patch({ messages, summaries, summaryPause: null })
     },
   },
 })

@@ -4,6 +4,7 @@ import type {
   FeatureSlots,
   ImageDetails,
   ModelEntry,
+  SummaryDetails,
   SummaryParams,
   TtsParams,
 } from '@/domain'
@@ -76,6 +77,7 @@ export interface ChatTurn {
   request?: ChatRequest
   compaction?: {
     request: SummaryRequest
+    details?: SummaryDetails
     messageIds: ChatMessageId[]
     replacedSummaryIds?: string[]
   }

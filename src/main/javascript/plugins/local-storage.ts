@@ -2,6 +2,7 @@ import type { SummaryPause, useChatStore } from '@/store/chatStore'
 import type { useModelCatalogStore } from '@/store/modelCatalogStore'
 import type { ChatMessage, ModelChatSettings } from '@/types'
 import type { ChatSummary } from '@/utils/chat-summary'
+import { isChatMessage, isChatSummary } from '@/utils/transcript-import'
 import {
   isFiniteNumber,
   isRecord,
@@ -18,34 +19,6 @@ interface StoredChat extends Partial<ModelChatSettings> {
   selectedModelId?: number | null
 }
 
-function isScoreMap(value: unknown): boolean {
-  return isRecord(value) && Object.values(value).every(isFiniteNumber)
-}
-
-function isChatMessage(value: unknown): value is ChatMessage {
-  if (!isRecord(value)) return false
-  const { id, role, content, audio, imageDetails, emotion, sentenceEmotions } =
-    value
-  return (
-    typeof content === 'string' &&
-    (role === 'assistant' || role === 'user' || role === 'system') &&
-    (id === undefined || typeof id === 'string' || isSafeInteger(id)) &&
-    (audio === undefined || isStringList(audio)) &&
-    (imageDetails === undefined ||
-      (isRecord(imageDetails) && typeof imageDetails.prompt === 'string')) &&
-    (emotion === undefined || isScoreMap(emotion)) &&
-    (sentenceEmotions === undefined ||
-      (Array.isArray(sentenceEmotions) &&
-        sentenceEmotions.every(
-          (entry: unknown) =>
-            isRecord(entry) &&
-            isSafeInteger(entry.start) &&
-            isSafeInteger(entry.end) &&
-            isScoreMap(entry.scores),
-        )))
-  )
-}
-
 /** Persists the transcript and local model settings. */
 export function persistChatStores(
   chat: ReturnType<typeof useChatStore>,
@@ -58,24 +31,8 @@ export function persistChatStores(
       if (Array.isArray(saved.chatList))
         chat.messages = saved.chatList.filter(isChatMessage)
       if (Array.isArray(saved.summaries)) {
-        for (const entry of saved.summaries as unknown[]) {
-          if (!isRecord(entry)) continue
-          const { id, content, messageIds } = entry
-          if (
-            typeof id !== 'string' ||
-            typeof content !== 'string' ||
-            !content.trim() ||
-            !Array.isArray(messageIds)
-          )
-            continue
-          chat.addSummary({
-            id,
-            content,
-            messageIds: messageIds.filter(
-              (item: unknown) =>
-                typeof item === 'string' || isSafeInteger(item),
-            ),
-          })
+        for (const entry of saved.summaries) {
+          if (isChatSummary(entry)) chat.addSummary(entry)
         }
       }
       const pause = saved.summaryPause

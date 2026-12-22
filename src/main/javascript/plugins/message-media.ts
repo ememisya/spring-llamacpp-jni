@@ -125,18 +125,26 @@ export function restoreCachedMessageMedia(
         () =>
           void transact((store) => store.delete(args[0])).catch(reportError),
       )
-    } else if (name === 'clearChat' || name === 'restoreTranscript') {
+    } else if (name === 'replaceTranscript' || name === 'restoreTranscript') {
       after(
         () =>
           void transact((store) => {
             store.clear()
-            for (const { id, imagePng, imageReferences } of chat.messages) {
-              if (id != null && imagePng) {
-                // IndexedDB cannot clone a reactive array.
+            for (const {
+              id,
+              imagePng,
+              imageReferences,
+              audio,
+            } of chat.messages) {
+              if (id == null) continue
+              // IndexedDB cannot clone reactive arrays.
+              if (imagePng) {
                 store.put(
                   { imagePng, imageReferences: imageReferences?.slice() },
                   id,
                 )
+              } else if (audio?.length) {
+                store.put(audio.slice(), id)
               }
             }
           }).catch(reportError),

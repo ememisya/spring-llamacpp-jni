@@ -345,7 +345,7 @@ public class ChatStateService {
             }
             final var originals = summary.messageIndexes().stream()
                     .map(index -> summaryMessage(index, messages, assigned)).toList();
-            state.getSummaries().add(new ChatSummary(summary.content(), originals));
+            state.getSummaries().add(new ChatSummary(summary.content(), originals, summary.details()));
         }
     }
 
@@ -410,7 +410,7 @@ public class ChatStateService {
      * @param working working registrations used as model references in the response
      * @param activeId selected registration ID
      * @param configuration effective slots and rules
-     * @param restoredIds registration ID changes to apply to image messages
+     * @param restoredIds registration ID changes to apply to images and summaries
      * @return HTTP state data
      */
     private static ChatStateView describe(final ChatState state, final Map<Long, ModelEntry> models,
@@ -423,7 +423,7 @@ public class ChatStateService {
         return new ChatStateView(state.getId(), state.getTimestamp(), activeId, active, profiles,
                 describeRegistrations(models), configuration,
                 state.getMessages().stream().map(message -> message.restoreImageModel(restoredIds)).toList(),
-                describeSummaries(state));
+                describeSummaries(state, restoredIds));
     }
 
     /**
@@ -446,9 +446,10 @@ public class ChatStateService {
      * Converts persisted message references to ordered transcript positions.
      *
      * @param state saved conversation
+     * @param restoredIds original and restored registration IDs
      * @return summary groups for the browser
      */
-    private static List<ChatSummaryGroup> describeSummaries(final ChatState state) {
+    private static List<ChatSummaryGroup> describeSummaries(final ChatState state, final Map<Long, Long> restoredIds) {
         final var messages = state.getMessages();
         final Map<Long, Integer> positions = new LinkedHashMap<>();
         for (int index = 0; index < messages.size(); index++) {
@@ -456,7 +457,8 @@ public class ChatStateService {
         }
         return state.getSummaries().stream()
                 .map(summary -> new ChatSummaryGroup(summary.getContent(), summary.getMessages().stream()
-                        .map(message -> positions.get(message.getId())).sorted().toList()))
+                        .map(message -> positions.get(message.getId())).sorted().toList(),
+                        summary.getDetails() == null ? null : summary.getDetails().restoreModel(restoredIds)))
                 .toList();
     }
 
