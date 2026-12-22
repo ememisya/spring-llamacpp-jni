@@ -100,29 +100,43 @@
             {{ t('manageSummariesTitle') }}
           </v-btn>
           <v-menu location="bottom end">
-            <template #activator="{ props: download }">
+            <template #activator="{ props: exportProps }">
               <v-btn
-                v-bind="download"
+                v-bind="exportProps"
                 block
                 class="justify-start"
                 variant="text"
                 prepend-icon="mdi-download"
-                :disabled="!!downloadDisabled"
+                :disabled="!!exportDisabled"
               >
-                {{ t('downloadMessagesTitle') }}
+                {{ t('exportChatTitle') }}
               </v-btn>
             </template>
             <v-list density="compact">
-              <v-list-item
-                title="JSON (.json)"
-                @click="downloadMessages('json')"
-              />
+              <v-list-item title="JSON (.json)" @click="exportChat('json')" />
               <v-list-item
                 :title="t('plainTextDownload')"
-                @click="downloadMessages('txt')"
+                @click="exportChat('txt')"
               />
             </v-list>
           </v-menu>
+          <v-btn
+            block
+            class="justify-start"
+            variant="text"
+            prepend-icon="mdi-upload"
+            :disabled="!!importDisabled"
+            @click="chatFile?.click()"
+          >
+            {{ t('importChatTitle') }}
+          </v-btn>
+          <input
+            ref="chatFile"
+            hidden
+            type="file"
+            accept=".json,application/json"
+            @change="importChat"
+          />
         </v-card>
       </v-menu>
     </div>
@@ -139,14 +153,16 @@
 
   defineProps<{
     saveDisabled?: boolean
-    downloadDisabled?: boolean
+    exportDisabled?: boolean
+    importDisabled?: boolean
   }>()
 
   const emit = defineEmits<{
     'save-state': []
     'clear-chat': []
     'manage-summaries': []
-    'download-messages': [format: TranscriptFormat]
+    'export-chat': [format: TranscriptFormat]
+    'import-chat': [file: File]
   }>()
 
   const { locale, t } = useI18n()
@@ -154,6 +170,7 @@
   const { audioVolume } = useAudio()
   const actionsOpen = ref(false)
   const settingsOpen = ref(false)
+  const chatFile = ref<HTMLInputElement>()
 
   const isDarkTheme = computed({
     get: () => theme.global.current.value.dark,
@@ -188,9 +205,19 @@
     emit('manage-summaries')
   }
 
-  function downloadMessages(format: TranscriptFormat) {
+  function exportChat(format: TranscriptFormat) {
     settingsOpen.value = false
     actionsOpen.value = false
-    emit('download-messages', format)
+    emit('export-chat', format)
+  }
+
+  function importChat(event: Event) {
+    const input = event.target as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    input.value = ''
+    settingsOpen.value = false
+    actionsOpen.value = false
+    emit('import-chat', file)
   }
 </script>

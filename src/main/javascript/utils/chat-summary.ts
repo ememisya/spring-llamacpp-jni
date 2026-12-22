@@ -4,11 +4,13 @@ import {
   type ChatMessageId,
 } from '@/types/chat-message'
 import type { ChatRequest, ChatSummaryGroup } from '@/model'
+import type { SummaryDetails } from '@/domain'
 
 export interface ChatSummary {
   id: string
   content: string
   messageIds: ChatMessageId[]
+  details?: SummaryDetails
 }
 
 type Prompt = ChatRequest['messages']
@@ -81,15 +83,19 @@ export async function summaryPrefix<T>(
   messages: readonly T[],
   budget: number,
   countTokens: (messages: readonly T[]) => Promise<number>,
-): Promise<T[]> {
+) {
   let start = 1
   let end = messages.length
+  let tokens: number | undefined
   while (start < end) {
     const middle = Math.floor((start + end) / 2)
-    if ((await countTokens(messages.slice(0, middle))) >= budget) end = middle
-    else start = middle + 1
+    const count = await countTokens(messages.slice(0, middle))
+    if (count >= budget) {
+      end = middle
+      tokens = count
+    } else start = middle + 1
   }
-  return messages.slice(0, end)
+  return { selected: messages.slice(0, end), tokens }
 }
 
 export function describeSummaries(
@@ -97,8 +103,9 @@ export function describeSummaries(
   summaries: readonly ChatSummary[],
 ): ChatSummaryGroup[] {
   const positions = new Map(messages.map(({ id }, index) => [id, index]))
-  return summaries.map(({ content, messageIds }) => ({
+  return summaries.map(({ content, messageIds, details }) => ({
     content,
     messageIndexes: messageIds.map((id) => positions.get(id)!),
+    ...(details && { details }),
   }))
 }

@@ -2,6 +2,11 @@
   <v-dialog v-model="open" scrollable max-width="620">
     <v-card :title="$t('manageSummariesTitle')">
       <v-card-text>
+        <SummaryModelDetails
+          :summary="summary"
+          :disabled="disabled"
+          @parameters="emit('parameters', $event)"
+        />
         <v-row>
           <v-col cols="12" sm="5">
             <h2 class="text-subtitle-1 mb-2">{{ $t('summaryListTitle') }}</h2>
@@ -83,9 +88,11 @@
   import { computed, ref, watch } from 'vue'
   import { useChatStore } from '@/store/chatStore'
   import { summaryLabel } from '@/utils/chat-summary'
+  import SummaryModelDetails from '../SummaryModelDetails.vue'
 
   const open = defineModel<boolean>({ required: true })
   const props = defineProps<{ disabled: boolean }>()
+  const emit = defineEmits<{ parameters: [id: number] }>()
   const chat = useChatStore()
   const selectedId = ref<string | null>(null)
   const creating = ref(false)

@@ -41,6 +41,12 @@
         :aria-label="$t('messageSummaryTitle')"
       >
         <v-card-text>
+          <SummaryModelDetails
+            v-if="summary"
+            :summary="summary"
+            :disabled="disabled"
+            @parameters="openParameters"
+          />
           <v-textarea
             v-if="summary"
             v-model="draft"
@@ -88,6 +94,7 @@
 <script setup lang="ts">
   import { ref, watch } from 'vue'
   import { summaryLabel, type ChatSummary } from '@/utils/chat-summary'
+  import SummaryModelDetails from './SummaryModelDetails.vue'
 
   const props = defineProps<{
     summaries: ChatSummary[]
@@ -95,6 +102,7 @@
     disabled: boolean
   }>()
   const emit = defineEmits<{
+    parameters: [id: number]
     'update-summary': [update: { id: string; content: string }]
     'select-summary': [id: string | null]
   }>()
@@ -119,6 +127,12 @@
     ) {
       emit('update-summary', { id: summary.id, content: draft.value })
     }
+  }
+
+  function openParameters(id: number) {
+    commit()
+    open.value = false
+    emit('parameters', id)
   }
 
   function selectSummary(id: string | null) {

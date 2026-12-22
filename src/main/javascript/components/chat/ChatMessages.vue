@@ -13,7 +13,7 @@
         :summary-actions-disabled="!!summaryActionsDisabled"
         :editing="message.id != null && editing.includes(message.id)"
         @recreate="emit('recreate-image', message)"
-        @parameters="emit('image-parameters', $event)"
+        @parameters="emit('model-parameters', $event)"
         @image-loaded="revealImage(index, $event)"
         @edit="emit('edit-message', $event)"
         @delete="emit('delete-message', $event)"
@@ -70,7 +70,7 @@
   const emit = defineEmits<{
     'cancel-generation': []
     'recreate-image': [message: ChatMessage]
-    'image-parameters': [id: number]
+    'model-parameters': [id: number]
     'edit-message': [id: ChatMessageId]
     'delete-message': [id: ChatMessageId]
     'finish-editing-message': [id: ChatMessageId]

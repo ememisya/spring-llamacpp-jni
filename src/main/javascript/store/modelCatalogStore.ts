@@ -20,6 +20,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
   const chat = useChatStore()
   const models = ref<ModelEntry[]>([])
   const selectedModelId = ref<number | null>(null)
+  const summaryModelId = ref<number | null>(null)
   const modelSettings = ref<ModelChatSettings>({
     systemMessage: '',
     scratchPad: '',
@@ -140,6 +141,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
 
   function restoreCatalog(saved: ChatStateView): void {
     models.value = saved.modelEntries
+    summaryModelId.value = saved.configuration.featureSlots.summaryModelId
     const id = preferredChatModel(saved.modelEntryId)
     selectedModelId.value = id
     const profile =
@@ -284,6 +286,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     registeredBertId,
     chatFlowAvailable,
     selectedModelId,
+    summaryModelId,
     chatModelId,
     chatSettings,
     modelSettings,

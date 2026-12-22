@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { VBtn, VSpeedDial, VSwitch } from 'vuetify/components'
 import ApplicationSettings from '@/components/layout/ApplicationSettings.vue'
 import i18n from '@/plugins/i18n'
@@ -64,7 +64,7 @@ describe('ApplicationSettings.vue', () => {
 
   it.each([
     ['Manage summaries', 'manage-summaries'],
-    ['Download messages', 'download-messages'],
+    ['Export Chat', 'export-chat'],
   ])('opens %s from the settings menu', async (label, event) => {
     const wrapper = mount(ApplicationSettings, {
       global: { stubs: { Teleport: true } },
@@ -76,15 +76,47 @@ describe('ApplicationSettings.vue', () => {
         .findAll('button')
         .find((item) => item.text() === label)!
       await button.trigger('click')
-      if (event === 'download-messages') {
+      if (event === 'export-chat') {
         const format = wrapper
           .findAll('.v-list-item')
           .find((item) => item.text() === 'Plain text (.txt)')!
         await format.trigger('click')
       }
       expect(wrapper.emitted(event)).toEqual(
-        event === 'download-messages' ? [['txt']] : [[]],
+        event === 'export-chat' ? [['txt']] : [[]],
       )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('lets an empty chat import a JSON file and ignores cancellation', async () => {
+    const wrapper = mount(ApplicationSettings, {
+      props: { exportDisabled: true },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      await toolbarButton(wrapper, 'mdi-menu-open').trigger('click')
+      await toolbarButton(wrapper, 'mdi-cog').trigger('click')
+      const buttons = wrapper.findAll('button')
+      expect(
+        buttons.find((item) => item.text() === 'Export Chat')!.element.disabled,
+      ).toBe(true)
+      const picker = wrapper.get('input[type="file"]')
+      expect(picker.attributes('accept')).toContain('.json')
+      const click = vi.spyOn(picker.element, 'click')
+      await buttons
+        .find((item) => item.text() === 'Import Chat')!
+        .trigger('click')
+      expect(click).toHaveBeenCalledOnce()
+      await picker.trigger('change')
+      expect(wrapper.emitted('import-chat')).toBeUndefined()
+
+      const file = new File(['[]'], 'chat.json')
+      Object.defineProperty(picker.element, 'files', { value: [file] })
+      await picker.trigger('change')
+      expect(wrapper.emitted('import-chat')).toEqual([[file]])
+      expect(wrapper.getComponent(VSpeedDial).props('modelValue')).toBe(false)
     } finally {
       wrapper.unmount()
     }

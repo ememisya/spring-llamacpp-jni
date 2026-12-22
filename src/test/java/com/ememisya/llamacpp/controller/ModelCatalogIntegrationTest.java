@@ -706,9 +706,10 @@ class ModelCatalogIntegrationTest {
                   "messages":[{"role":"system","content":"System prompt"},
                     {"role":"user","content":"Original one"},{"role":"assistant","content":"Original two"},
                     {"role":"user","content":"Recent"}],
-                  "summaries":[{"content":"Edited summary","messageIndexes":[1,2]},
+                  "summaries":[{"content":"Edited summary","messageIndexes":[1,2],
+                    "details":{"modelId":%d,"model":"Summarizer","batchPercent":22,"contextPercent":24.5}},
                     {"content":"Unassigned summary","messageIndexes":[]}]}
-                """.formatted(chat));
+                """.formatted(chat, summary));
         final String path = "/v1/chat-states/" + state.get("id").asLong();
         mvc.perform(patchSettings(summaryModel, "/summaryParams", """
                 {"triggerPercent":80,"batchPercent":30,"lastUserMessage":""}
@@ -723,15 +724,25 @@ class ModelCatalogIntegrationTest {
                 .andExpect(jsonPath("$.modelEntries[1].summaryParams.batchPercent").value(22))
                 .andExpect(jsonPath("$.modelEntries[1].summaryParams.lastUserMessage").value("Preserve dates"))
                 .andExpect(jsonPath("$.summaries[0].content").value("Edited summary"))
+                .andExpect(jsonPath("$.summaries[0].details.modelId").value(summary))
+                .andExpect(jsonPath("$.summaries[0].details.model").value("Summarizer"))
+                .andExpect(jsonPath("$.summaries[0].details.batchPercent").value(22))
+                .andExpect(jsonPath("$.summaries[0].details.contextPercent").value(24.5))
                 .andExpect(jsonPath("$.summaries[0].messageIndexes[0]").value(1))
                 .andExpect(jsonPath("$.summaries[0].messageIndexes[1]").value(2))
                 .andExpect(jsonPath("$.summaries[1].content").value("Unassigned summary"))
+                .andExpect(jsonPath("$.summaries[1].details").doesNotExist())
                 .andExpect(jsonPath("$.summaries[1].messageIndexes").isEmpty())
                 .andExpect(jsonPath("$.messages[2].content").value("Original two"));
-        mvc.perform(delete(path)).andExpect(status().isNoContent());
         mvc.perform(delete("/v1/model-entries/" + summary)).andExpect(status().isNoContent());
         mvc.perform(get("/v1/feature-slots")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.summaryModelId").isEmpty());
+        final JsonNode restored = json.readTree(mvc.perform(post(path + "/restore")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        final long restoredId = restored.at("/configuration/featureSlots/summaryModelId").asLong();
+        assertNotEquals(summary, restoredId);
+        assertEquals(restoredId, restored.at("/summaries/0/details/modelId").asLong());
+        mvc.perform(delete(path)).andExpect(status().isNoContent());
     }
 
     /**

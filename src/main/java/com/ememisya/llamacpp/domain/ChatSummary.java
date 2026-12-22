@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.domain;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -12,6 +13,7 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** An editable summary and the original messages it represents in a snapshot. */
 @Entity
@@ -28,6 +30,10 @@ public class ChatSummary {
     @Column(nullable = false)
     private String content;
 
+    /** Absent for manually created summaries and older snapshots. */
+    @Embedded
+    private SummaryDetails details;
+
     /** References the original transcript entries without owning them. */
     @OneToMany
     @JoinTable(name = "chat_summary_messages", joinColumns = @JoinColumn(name = "summary_id"),
@@ -43,10 +49,17 @@ public class ChatSummary {
      *
      * @param content generated or edited summary
      * @param messages messages belonging to this group
+     * @param details model and context captured at generation time
      */
-    public ChatSummary(final String content, final List<ChatMessage> messages) {
+    public ChatSummary(final String content, final List<ChatMessage> messages, final @Nullable SummaryDetails details) {
         this.content = content;
         this.messages.addAll(messages);
+        this.details = details;
+    }
+
+    /** @return the recorded generation details, if available */
+    public @Nullable SummaryDetails getDetails() {
+        return details;
     }
 
     /**

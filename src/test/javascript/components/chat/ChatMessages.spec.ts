@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ChatMessages from '@/components/chat/ChatMessages.vue'
 import GoEmotionClassifier from '@/components/chat/GoEmotionClassifier.vue'
@@ -502,7 +503,7 @@ describe('ChatMessages.vue', () => {
         summaries: [summary, second],
         editing: [],
       },
-      global: { stubs: { Teleport: true } },
+      global: { plugins: [createPinia()], stubs: { Teleport: true } },
     })
     try {
       const button = (label: string) =>

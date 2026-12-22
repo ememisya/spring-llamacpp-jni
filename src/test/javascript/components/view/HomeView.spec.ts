@@ -15,6 +15,7 @@ import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
 import ChatFlowDialog from '@/components/chat/settings/ChatFlowDialog.vue'
 import FeatureSlotsDialog from '@/components/chat/settings/FeatureSlotsDialog.vue'
 import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
+import ModelChatParams from '@/components/chat/settings/ModelChatParams.vue'
 
 import * as chatApi from '@/utils/chat-inference'
 import * as modelApi from '@/api/model-entry'
@@ -362,6 +363,12 @@ describe('HomeView.vue', () => {
       expect(chat.summaries.map(({ messageIds }) => messageIds)).toEqual(
         includePrevious ? [[], [], [1, 2, 3, 4]] : [[1], [2], [3, 4]],
       )
+      expect(chat.summaries.at(-1)?.details).toEqual({
+        modelId: summaryModel.id,
+        model: summaryModel.label,
+        batchPercent: 22,
+        contextPercent: includePrevious ? 48 : 24,
+      })
       expect(chat.messages.slice(0, 6).map(({ id }) => id)).toEqual([
         1, 2, 3, 33, 4, 5,
       ])
@@ -400,6 +407,75 @@ describe('HomeView.vue', () => {
               { content: 'New summary', messageIds: [3, 4] },
             ],
       )
+    },
+  )
+
+  it.each(['bubble', 'manager'])(
+    'opens the original summary model from the %s and saves edits to that model',
+    async (source) => {
+      const model: ModelEntry = {
+        ...chatModel,
+        id: 51,
+        purpose: 'SUMMARY',
+        label: 'Renamed model',
+        summaryParams: { ...DEFAULT_SUMMARY_PARAMS, batchPercent: 30 },
+      }
+      const active = { ...model, id: 52, label: 'Current summarizer' }
+      mockAxios.onGet('/model-entries').reply(200, [chatModel, model, active])
+      mockAxios.onGet('/feature-slots').reply(200, {
+        ...disabledSpeech,
+        summaryModelId: active.id,
+      })
+      mockAxios.onGet('/model-entries/51/chat-params').reply(200, settings)
+      const updated = { ...DEFAULT_SUMMARY_PARAMS, batchPercent: 35 }
+      mockAxios
+        .onPatch('/model-entries/51')
+        .reply(200, { ...model, summaryParams: updated })
+      const details = {
+        modelId: 51,
+        model: 'Original name',
+        contextPercent: 26.5,
+        batchPercent: 22,
+      }
+      chat.addSummary({
+        id: 'saved',
+        messageIds: [1],
+        content: 'Notes',
+        details,
+      })
+      const wrapper = mountHomeView(undefined, { Teleport: true })
+      await flushPromises()
+      if (source === 'bubble') {
+        await wrapper
+          .get('[aria-label="Edit message group summary"]')
+          .trigger('click')
+      } else {
+        await wrapper
+          .getComponent(ApplicationSettings)
+          .vm.$emit('manage-summaries')
+      }
+      await flushPromises()
+      const info = wrapper.get('.summary-model')
+      expect(info.text()).toContain('Original name')
+      expect(info.text()).toContain('26.5% of context included')
+      expect(info.text()).toContain('Target 22%')
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === 'Parameters')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.parameters-only').text()).toContain('Renamed model')
+      const editor = wrapper.getComponent(ModelChatParams)
+      expect(editor.props('modelId')).toBe(model.id)
+      expect(editor.props('summaryParams')?.batchPercent).toBe(30)
+      editor.vm.$emit('update:summaryParams', updated)
+      await flushPromises()
+      expect(mockAxios.history.patch[0]?.url).toBe('/model-entries/51')
+      expect(JSON.parse(mockAxios.history.patch[0]!.data)).toEqual([
+        { op: 'replace', path: '/summaryParams/batchPercent', value: 35 },
+      ])
+      expect(chat.summaries[0]?.details).toEqual(details)
+      expect(catalog.summaryModelId).toBe(active.id)
     },
   )
 
@@ -1239,6 +1315,125 @@ describe('HomeView.vue', () => {
     )
   })
 
+  it('replaces existing summaries and uses imported links in the model context', async () => {
+    const summarizer: ModelEntry = {
+      ...chatModel,
+      id: 51,
+      purpose: 'SUMMARY',
+      summaryParams: { ...DEFAULT_SUMMARY_PARAMS, role: 'assistant' },
+    }
+    mockAxios.onGet('/model-entries').reply(200, [chatModel, summarizer])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      summaryModelId: summarizer.id,
+    })
+    const wrapper = mountHomeView()
+    await flushPromises()
+    chat.addSummary({ id: 's', messageIds: [1], content: 'Old summary' })
+    chat.createSummary('Old draft')
+    const messages = [
+      { id: 1, role: 'user', content: 'Earlier question' },
+      { id: 2, role: 'user', content: 'New question' },
+    ]
+    const summaries = [
+      { id: 's', messageIds: [1], content: 'New summary' },
+      { id: 'draft', messageIds: [], content: 'New draft' },
+    ]
+    const file = new File(
+      [JSON.stringify({ messages, summaries })],
+      'chat.json',
+    )
+    wrapper.getComponent(ApplicationSettings).vm.$emit('import-chat', file)
+    await flushPromises()
+
+    expect(chat.summaries).toEqual(summaries)
+    expect(wrapper.getComponent(ChatMessages).props('summaries')).toEqual(
+      summaries,
+    )
+    const count = mockAxios.history.post.findLast(
+      ({ url }) => url === '/chat/token-count',
+    )
+    expect(JSON.parse(count!.data).messages.slice(1)).toEqual([
+      { role: 'assistant', content: 'New summary' },
+      { role: 'user', content: 'New question' },
+    ])
+  })
+
+  it('clears previous summaries and resets editing for a message-only import', async () => {
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const transcript = wrapper.getComponent(ChatMessages)
+    await transcript.vm.$emit('edit-message', 1)
+    chat.addSummary({ id: 'old', messageIds: [1], content: 'Old summary' })
+    chat.summaryPause = { modelId: 25, triggerPercent: 75 }
+    const messages = [
+      { id: 1, role: 'user', content: 'Imported message' },
+      {
+        id: 'image',
+        role: 'assistant',
+        content: 'Generated image',
+        imagePng: 'iVBORw0KGgo=',
+        imageDetails: { prompt: 'An apple' },
+      },
+    ]
+    const file = new File([JSON.stringify(messages)], 'chat.json')
+    const toolbar = wrapper.getComponent(ApplicationSettings)
+    toolbar.vm.$emit('import-chat', file)
+    await flushPromises()
+
+    expect(chat.messages).toEqual(messages)
+    expect(chat.summaries).toEqual([])
+    expect(chat.summaryPause).toBeNull()
+    expect(transcript.props('editing')).toEqual([])
+    expect(transcript.get('.generated-image').attributes('alt')).toBe(
+      'An apple',
+    )
+    expect(catalog.selectedModelId).toBe(chatModel.id)
+    expect(snackbarState.color).toBe('success')
+    expect(toolbar.props('importDisabled')).toBe(false)
+  })
+
+  it('keeps messages and summaries intact when an imported summary has a broken link', async () => {
+    const wrapper = mountHomeView()
+    await flushPromises()
+    chat.addSummary({ id: 'old', messageIds: [1], content: 'Old summary' })
+    const oldMessages = chat.messages
+    const oldSummaries = chat.summaries
+    const file = new File(
+      [
+        JSON.stringify({
+          messages: [{ id: 2, role: 'user', content: 'New message' }],
+          summaries: [
+            { id: 'new', messageIds: [1], content: 'Missing message' },
+          ],
+        }),
+      ],
+      'chat.json',
+    )
+    wrapper.getComponent(ApplicationSettings).vm.$emit('import-chat', file)
+    await flushPromises()
+    expect(chat.messages).toBe(oldMessages)
+    expect(chat.summaries).toBe(oldSummaries)
+    expect(snackbarState.color).toBe('warning')
+  })
+
+  it('keeps the current conversation if even one imported message is invalid', async () => {
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const old = chat.messages
+    chat.addSummary({ id: 'old', messageIds: [1], content: 'Old summary' })
+    const file = new File(
+      ['[{"role":"user","content":"Valid"},{"role":"assistant","content":42}]'],
+      'chat.json',
+    )
+    wrapper.getComponent(ApplicationSettings).vm.$emit('import-chat', file)
+    await flushPromises()
+    expect(chat.messages).toBe(old)
+    expect(chat.summaries).toHaveLength(1)
+    expect(chat.requestPending).toBe(false)
+    expect(snackbarState.color).toBe('warning')
+  })
+
   it.each([false, true])(
     'resumes a single attachment with image-to-image set to %s',
     async (imageToImage) => {
@@ -1403,7 +1598,7 @@ describe('HomeView.vue', () => {
     const details = wrapper.getComponent(ChatImageDetails)
     expect(details.text()).toContain('a red apple')
     expect(details.text()).toContain('640 × 384 px')
-    expect(details.text()).toContain('Klein')
+    expect(details.text()).toContain('FLUX.3 Image Klein')
     expect(details.findAll('dd').map((row) => row.text())).toEqual(
       expect.arrayContaining(['12', '14.5', '1', '0']),
     )

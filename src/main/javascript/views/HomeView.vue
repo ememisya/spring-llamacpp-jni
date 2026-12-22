@@ -4,11 +4,13 @@
       <template #actions>
         <ApplicationSettings
           :save-disabled="saveStateDisabled"
-          :download-disabled="messages.length === 0"
+          :export-disabled="messages.length === 0 && summaries.length === 0"
+          :import-disabled="importDisabled"
           @save-state="saveState"
           @clear-chat="clearChat"
           @manage-summaries="managingSummaries = true"
-          @download-messages="downloadTranscript(messages, $event)"
+          @export-chat="downloadTranscript({ messages, summaries }, $event)"
+          @import-chat="importChat"
         >
           <template #saved-states>
             <v-card min-width="80vw" max-width="90vw" class="pa-4">
@@ -27,6 +29,7 @@
     <ManageSummariesDialog
       v-model="managingSummaries"
       :disabled="preparingTurn || updatingState"
+      @parameters="modelEditor?.openParameters($event)"
     />
 
     <SideDrawer v-model:drawer="drawer">
@@ -125,7 +128,7 @@
       :summary-actions-disabled="preparingTurn || updatingState"
       :typing-preview-ready="requestConfigured"
       @recreate-image="recreateImage"
-      @image-parameters="modelEditor?.openParameters($event)"
+      @model-parameters="modelEditor?.openParameters($event)"
       @update-summary="chat.updateSummary($event.id, $event.content)"
       @set-message-summary="chat.setMessageSummary"
       @edit-message="editMessage"
@@ -251,6 +254,7 @@
     type ChatFlowRules,
     type ChatMessage,
     type ChatMessageId,
+    type ChatTranscript,
     DEFAULT_FEATURE_SLOT_OPTIONS,
     DEFAULT_SUMMARY_PARAMS,
     DEFAULT_TTS_PARAMS,
@@ -292,6 +296,7 @@
 
   import { cancelTurn, deleteTurn, postTokenCount } from '@/api/chat'
   import { downloadTranscript } from '@/utils/transcript-download'
+  import { readTranscript } from '@/utils/transcript-import'
   import {
     getEncoderContextLimit,
     encodeChatInput,
@@ -471,6 +476,7 @@
     registeredBertId,
     chatFlowAvailable,
     selectedModelId,
+    summaryModelId,
     chatModelId,
     chatSettings,
     modelSettings,
@@ -494,6 +500,9 @@
   const catalogReady = ref(false)
   const inputDisabled = computed(
     () => requestPending.value || savingState.value || !catalogReady.value,
+  )
+  const importDisabled = computed(
+    () => requestPending.value || savingState.value || isTyping.value,
   )
   const imageSlots = ref<FeatureSlots | null>(null)
 
@@ -528,7 +537,6 @@
   )
   const connectionError = ref('')
   const managingSummaries = ref(false)
-  const summaryModelId = ref<number | null>(null)
   const summaryParams = computed(
     () =>
       models.value.find(({ id }) => id === summaryModelId.value)
@@ -624,7 +632,8 @@
       }
       requestConfigured.value = true
       await loadCatalog(previousId, turnAbort.signal)
-      if (summaries.value.length) {
+      // An imported chat can introduce summaries after the initial connection.
+      if (models.value.some(({ purpose }) => purpose === 'SUMMARY')) {
         summaryModelId.value = await getFeatureSlots({
           signal: turnAbort.signal,
         })
@@ -789,7 +798,6 @@
       stopMessageAudio()
       catalog.restoreCatalog(data)
       imageSlots.value = data.configuration.featureSlots
-      summaryModelId.value = data.configuration.featureSlots.summaryModelId
       chat.restoreTranscript(data.messages, data.summaries)
       editing.value = []
       showSnackbar(t('loadedStateMessage'), 'success', 2500)
@@ -883,12 +891,33 @@
     }
   }
 
+  function replaceChat(transcript: ChatTranscript) {
+    stopMessageAudio()
+    chat.replaceTranscript(transcript)
+    editing.value = []
+  }
+
+  async function importChat(file: File) {
+    if (importDisabled.value) return
+    updatingState.value = true
+    chat.requestPending = true
+    try {
+      const imported = await readTranscript(file)
+      if (turnAbort.signal.aborted) return
+      replaceChat(imported)
+      showSnackbar(t('importedChatMessage'), 'success', 2500)
+    } catch {
+      showSnackbar(t('importChatFailed'), 'warning', 5000)
+    } finally {
+      updatingState.value = false
+      chat.requestPending = false
+    }
+  }
+
   function clearChat() {
     if (requestPending.value || savingState.value) return
     cancelGeneration()
-    stopMessageAudio()
-    chat.clearChat()
-    editing.value = []
+    replaceChat({ messages: [], summaries: [] })
     showSnackbar(t('clearedStateMessage'), 'success', 2500)
   }
 
@@ -1151,7 +1180,7 @@
           return request
         }
         progress.stage = 'summarizingChat'
-        const selected = await summaryPrefix(
+        const { selected, tokens } = await summaryPrefix(
           candidates,
           (contextSize * summary.batchPercent) / 100,
           (prefix) =>
@@ -1170,7 +1199,39 @@
         const previous = summary.includePrevious
           ? summaries.value.filter(({ messageIds }) => messageIds.length > 0)
           : []
+        const source = selected.map(({ message: { role, content } }) => ({
+          role,
+          content,
+        }))
+        // Count prior summaries once and exclude the summarizer's instructions.
+        const included =
+          !previous.length && tokens != null
+            ? tokens
+            : await countTokens([
+                ...previous.map(({ content }) => ({
+                  role: 'user' as const,
+                  content,
+                })),
+                ...source,
+              ]).catch((error: unknown) => {
+                signal.throwIfAborted()
+                if (interruptsTurn(error)) throw error
+                return null
+              })
+        signal.throwIfAborted()
+        const model = models.value.find(({ id }) => id === summarizer)
         turn.compaction = {
+          ...(model && {
+            details: {
+              modelId: summarizer,
+              model: model.label,
+              batchPercent: summary.batchPercent,
+              contextPercent:
+                included != null && contextSize > 0
+                  ? (included * 100) / contextSize
+                  : null,
+            },
+          }),
           messageIds: [
             ...previous.flatMap(({ messageIds }) => messageIds),
             ...selectedIds,
@@ -1183,10 +1244,7 @@
             messages: summaryPrompt(
               settings.systemMessage?.trim() || t('defaultSummaryPrompt'),
               previous,
-              selected.map(({ message: { role, content } }) => ({
-                role,
-                content,
-              })),
+              source,
               summary.lastUserMessage,
             ),
           },
@@ -1198,11 +1256,15 @@
         request: summaryRequest,
         messageIds,
         replacedSummaryIds,
+        details,
       } = turn.compaction
       const content = (await summarizeChat(summaryRequest, step)).trim()
       signal.throwIfAborted()
       if (!content) throw new Error(t('emptySummary'))
-      chat.addSummary({ id: turn.id, content, messageIds }, replacedSummaryIds)
+      chat.addSummary(
+        { id: turn.id, content, messageIds, ...(details && { details }) },
+        replacedSummaryIds,
+      )
       const compacted = {
         ...request,
         messages: chatPrompt(

@@ -20,6 +20,7 @@
         :summary="summary"
         :summaries="summaries"
         :disabled="summaryActionsDisabled"
+        @parameters="emit('parameters', $event)"
         @update-summary="emit('update-summary', $event)"
         @select-summary="emit('select-summary', $event)"
       />
@@ -80,7 +81,7 @@
           size="small"
           :disabled="summaryActionsDisabled"
           @click="emit('parameters', imageModelId)"
-          >{{ $t('imageParameters') }}</v-btn
+          >{{ $t('parameters') }}</v-btn
         >
       </div>
       <ChatImageDetails

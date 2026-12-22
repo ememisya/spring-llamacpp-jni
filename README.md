@@ -40,6 +40,20 @@ owns its database records. **Load state** replaces the working configuration
 and transcript with those values, including saved model paths and GPU layers.
 The model files still need to be available at the saved paths.
 
+In the toolbar settings, **Export Chat** saves messages and summaries as JSON
+or plain text. JSON preserves summary links, images, reference images, and audio.
+Plain text shows the prompt for each generated image and lists summaries at the
+end. **Import Chat** replaces all current messages and summaries with those
+in the JSON file. Older exports without summaries clear the existing summaries.
+Model settings stay the same.
+
+Open a message’s summary or choose **Manage summaries** to see which model
+generated it. **Parameters** edits that model’s current settings for future
+summaries. The recorded percentage counts the source messages and any included
+earlier summaries against the chat model’s context window. It can differ from
+the target because the app selects whole messages. For manual or older summaries
+without generation details, the shortcut opens the configured summary model.
+
 #### FLUX image generation
 
 Build llama.cpp and JNI together. In **Add model**, register each file on the
@@ -52,7 +66,7 @@ Changing the transformer switches the encoder and VAE controls to that family.
 | [FLUX.1 dev](https://huggingface.co/unsloth/FLUX.1-dev-GGUF) | [CLIP-L](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/clip_l.safetensors) safetensors and T5-XXL GGUF or safetensors, including `t5xxl_fp8_e4m3fn.safetensors` | 16-channel FLUX.1 VAE, e.g. `flux.1-schnell-ae.safetensors` |
 | [FLUX.2 dev](https://huggingface.co/unsloth/FLUX.2-dev-GGUF) | [Mistral Small 3.2 24B Instruct](https://huggingface.co/unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF) GGUF | 32-channel FLUX.2 VAE |
 | [FLUX.2 Klein or Klein Base](https://github.com/black-forest-labs/flux2/blob/main/src/flux2/util.py) | Qwen3-4B for 4B or Qwen3-8B for 9B, registered as the FLUX.2 Klein text encoder | Same FLUX.2 VAE |
-| [FLUX.3 Image](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) (distilled) or [FLUX.3 Image Klein Base](https://github.com/black-forest-labs/flux-3-image-klein) | Qwen3-VL 4B Instruct GGUF | Same FLUX.2 VAE |
+| [FLUX.3 Image Klein](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF) (distilled) or [FLUX.3 Image Klein Base](https://github.com/black-forest-labs/flux-3-image-klein) | Qwen3-VL 4B Instruct GGUF | Same FLUX.2 VAE |
 
 Both VAEs use BFL safetensors. Check the channel count when two files share
 the name `ae.safetensors`. The FLUX.1 text encoders have their own roles,
