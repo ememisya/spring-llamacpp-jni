@@ -495,6 +495,61 @@ class ModelCatalogIntegrationTest {
         verifySnapshotOwnershipAndDeletion(firstState, second, firstPath, secondState);
     }
 
+    /** @throws Exception if the optional scene model or its prompt profile fails to round-trip */
+    @Test
+    @DirtiesContext
+    void restoresScenePromptAssignmentAndInstructions() throws Exception {
+        final String slots = "/v1/feature-slots";
+        final long chat = registerModel("Chat", "chat", "CHAT");
+        final long scene = registerModel("Scene", "scene", "SCENE_PROMPT");
+        final long pup = registerModel("Upsampler", "pup", "FLUX_PUP");
+        final String registration = "/v1/model-entries/" + scene;
+        final String profile = registration + "/chat-params";
+        mvc.perform(get(slots)).andExpect(jsonPath("$.scenePromptModelId").isEmpty());
+        mvc.perform(get("/v1/model-entries"))
+                .andExpect(jsonPath("$[0].scenePromptParams").doesNotExist())
+                .andExpect(jsonPath("$[2].scenePromptParams").doesNotExist())
+                .andExpect(jsonPath("$[1].scenePromptParams.systemMessage").value("${chatModelSystemMessage}"))
+                .andExpect(jsonPath("$[1].scenePromptParams.imagePromptGenerationMessage").value(
+                        "Describe the current scene in the form of a detailed image generation prompt."));
+        mvc.perform(get(profile)).andExpect(jsonPath("$.systemMessage").isEmpty())
+                .andExpect(jsonPath("$.imagePromptGenerationMessage").doesNotExist());
+        mvc.perform(patchSettings(profile, "{\"imagePromptGenerationMessage\":\"Misplaced\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patchSettings("/v1/model-entries/" + chat, "/scenePromptParams", "{\"systemMessage\":\"Misplaced\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(slots, "{\"scenePromptModelId\":" + chat + "}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(slots, "{\"scenePromptModelId\":" + pup + "}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(slots, "{\"fluxPupId\":" + scene + "}")).andExpect(status().isBadRequest());
+        mvc.perform(patchSettings(slots, "{\"scenePromptModelId\":" + scene + "}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.fluxPupId").value(pup));
+        mvc.perform(patchSettings(slots, "{\"fluxPupId\":null}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.scenePromptModelId").value(scene));
+        mvc.perform(patchSettings(registration, "/scenePromptParams", "{\"systemMessage\":\"Only a caption\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(patchSettings(registration, "/scenePromptParams", "{\"imagePromptGenerationMessage\":\"Describe the landscape\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.scenePromptParams.systemMessage").value("Only a caption"));
+        assertEquals(0, chatParams.count());
+        mvc.perform(patchSettings(profile, "{\"maxTokens\":333}")).andExpect(status().isOk());
+        final JsonNode snapshot = saveState("{\"chatParams\":{}}");
+        assertEquals("Only a caption", snapshot.at("/modelEntries/1/scenePromptParams/systemMessage").asText());
+        assertFalse(snapshot.at("/modelChatParams/" + scene).has("imagePromptGenerationMessage"));
+        mvc.perform(delete(registration)).andExpect(status().isNoContent());
+        mvc.perform(patchSettings(slots, "{\"fluxPupId\":" + pup + "}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.scenePromptModelId").isEmpty());
+        mvc.perform(post("/v1/chat-states/" + snapshot.get("id").asLong() + "/restore")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.modelEntries[1].scenePromptParams.systemMessage").value("Only a caption"))
+                .andExpect(jsonPath("$.modelEntries[1].scenePromptParams.imagePromptGenerationMessage").value("Describe the landscape"));
+        final long restored = catalog.requireScenePromptModel().model().getId();
+        assertNotEquals(scene, restored);
+        mvc.perform(get(slots)).andExpect(jsonPath("$.scenePromptModelId").value(restored))
+                .andExpect(jsonPath("$.fluxPupId").isEmpty());
+        mvc.perform(get("/v1/model-entries/" + restored + "/chat-params"))
+                .andExpect(jsonPath("$.systemMessage").isEmpty())
+                .andExpect(jsonPath("$.imagePromptGenerationMessage").doesNotExist())
+                .andExpect(jsonPath("$.maxTokens").value(333));
+    }
+
     /** @throws Exception if the catalog cannot route the active transformer to its own conditioning models */
     @Test
     @DirtiesContext
@@ -509,7 +564,7 @@ class ModelCatalogIntegrationTest {
         final long mistral = registerModel("Mistral", "mistral", "FLUX_MISTRAL");
         final long shared = registerModel("Shared", "vae", "FLUX_VAE");
         final long third = registerModel("FLUX.3", "flux3", "FLUX");
-        registerModel("Qwen", "qwen", "FLUX_ENCODER");
+        final long qwen = registerModel("Qwen", "qwen", "FLUX_ENCODER");
         final long pup = registerModel("PUP", "pup", "FLUX_PUP");
         final long lora = registerModel("Adapter", "adapter", "FLUX_LORA");
         final var one = catalog.requireImageModels();
@@ -518,24 +573,32 @@ class ModelCatalogIntegrationTest {
         assertEquals(t5, one.encoder().getId());
         assertEquals(vae1, one.vae().getId());
         assertEquals(3.5f, one.model().getFluxParams().guidanceScale());
-        assertNull(one.pup());
+        assertEquals(pup, one.upsampler().model().getId());
         mvc.perform(patchSettings(models + lora, "{\"adapterWeight\":0.75}")).andExpect(status().isOk());
         mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + second + "}")).andExpect(status().isOk());
         mvc.perform(patchSettings(models + second, "/fluxParams", "{\"guidanceScale\":-1}")).andExpect(status().isBadRequest());
         mvc.perform(patchSettings(models + second, "/fluxParams", "{\"guidanceScale\":2.75}")).andExpect(status().isOk());
         final var two = catalog.requireImageModels();
         assertEquals(mistral, two.encoder().getId());
+        assertEquals(pup, two.upsampler().model().getId());
         assertEquals(shared, two.vae().getId());
         assertEquals(2.75f, two.model().getFluxParams().guidanceScale());
         assertEquals(0.75f, two.lora().getAdapterWeight());
+        mvc.perform(patchSettings(models + qwen + "/chat-params", "{\"contextSize\":1024}")).andExpect(status().isOk());
+        mvc.perform(patchSettings(models + pup + "/chat-params", "{\"systemMessage\":\"Expand colors\"}")).andExpect(status().isOk());
         mvc.perform(patchSettings(slots, "{\"fluxModelId\":" + third + "}")).andExpect(status().isOk());
         final var three = catalog.requireImageModels();
-        assertEquals(pup, three.pup().getId());
-        assertEquals(0.0f, three.profile().getTemperature());
+        assertEquals(pup, three.upsampler().model().getId());
+        assertEquals(0.0f, three.upsampler().profile().getTemperature());
+        assertEquals("Expand colors", three.upsampler().profile().getSystemMessage());
+        assertEquals(1024, three.tokenLimit());
         assertEquals(1.0f, three.model().getFluxParams().guidanceScale());
         mvc.perform(patchSettings(slots, "{\"fluxPupId\":null,\"fluxLoraId\":null}")).andExpect(status().isOk());
-        assertNull(catalog.requireImageModels().pup());
-        assertNull(catalog.requireImageModels().lora());
+        final var direct = catalog.requireImageModels();
+        assertEquals(qwen, direct.encoder().getId());
+        assertEquals(1024, direct.tokenLimit());
+        assertNull(direct.upsampler());
+        assertNull(direct.lora());
     }
 
     /** @throws Exception if a saved configuration leaks into the working catalog */
@@ -623,6 +686,7 @@ class ModelCatalogIntegrationTest {
 
     /** Verifies image attachments survive snapshot copying and database restoration. */
     @Test
+    @DirtiesContext
     void restoresAssistantImage() throws Exception {
         final long modelId = registerModel("Klein", "klein", "FLUX_3_KLEIN_BASE");
         final JsonNode state = saveState("""

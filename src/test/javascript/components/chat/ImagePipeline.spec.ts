@@ -1,7 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, it, expect, vi } from 'vitest'
 import ChatInput from '@/components/chat/ChatInput.vue'
-import { availableTransformer, imageModelId } from '@/types/image'
+import {
+  availableTransformer,
+  imageModelId,
+  imageStagesFor,
+  TRANSFORMERS,
+} from '@/types/image'
 import type { FeatureSlots, ModelEntry } from '@/domain'
 
 const slots: FeatureSlots = {
@@ -20,6 +25,7 @@ const slots: FeatureSlots = {
   fluxQwenId: 8,
   fluxVaeId: 6,
   fluxEncoderId: 7,
+  scenePromptModelId: null,
   fluxPupId: null,
   fluxLoraId: null,
 }
@@ -33,6 +39,19 @@ function entry(id: number, purpose: ModelEntry['purpose']): ModelEntry {
   }
 }
 describe('Image pipeline selection', () => {
+  it.each(TRANSFORMERS)(
+    'offers both optional prompt slots for %s',
+    (purpose) => {
+      const stages = imageStagesFor(purpose)
+      expect(
+        stages.filter(({ field }) => field === 'fluxModelId'),
+      ).toHaveLength(1)
+      expect(
+        stages.filter(({ optional }) => optional).map(({ field }) => field),
+      ).toEqual(expect.arrayContaining(['scenePromptModelId', 'fluxPupId']))
+    },
+  )
+
   it.each([
     [
       entry(1, 'FLUX_1'),
@@ -57,11 +76,20 @@ describe('Image pipeline selection', () => {
     'requires just the matching encoder and VAE assignments for $purpose',
     (...models) => {
       expect(availableTransformer(models, slots)).toBe(models[0].purpose)
+      const withPrompts = [
+        ...models,
+        entry(9, 'SCENE_PROMPT'),
+        entry(10, 'FLUX_PUP'),
+      ]
+      const assigned = { ...slots, scenePromptModelId: 9, fluxPupId: 10 }
+      expect(availableTransformer(withPrompts, assigned)).toBe(
+        models[0].purpose,
+      )
       for (const model of models) {
         expect(
           availableTransformer(
-            models.filter((item) => item !== model),
-            slots,
+            withPrompts.filter((item) => item !== model),
+            assigned,
           ),
         ).toBeNull()
       }
@@ -70,6 +98,23 @@ describe('Image pipeline selection', () => {
       ).toBeNull()
     },
   )
+
+  it('only enables Draw Scene with a transcript and a ready image pipeline', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { disabled: false, scenePrompt: true },
+    })
+    const draw = wrapper.get('.draw-scene')
+    expect(draw.text()).toBe('Draw Scene')
+    expect(draw.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ transformer: 'FLUX_1' })
+    expect(draw.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ hasScene: true, image: true })
+    await draw.trigger('click')
+    expect(wrapper.emitted('draw-scene')).toHaveLength(1)
+    await wrapper.setProps({ transformer: null })
+    expect(draw.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
 
   it('only resolves an older image label when it identifies one transformer', () => {
     const model = entry(1, 'FLUX')

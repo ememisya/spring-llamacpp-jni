@@ -12,7 +12,13 @@
         @click.stop="emit('cancel')"
       />
     </template>
-    <div v-if="progress?.stage === 'generatingImage'" class="pa-4 pr-8">
+    <div
+      v-if="
+        progress?.stage === 'generatingImage' ||
+        progress?.stage === 'writingScenePrompt'
+      "
+      class="pa-4 pr-8"
+    >
       <div class="preview-text">{{ progress.text }}</div>
       <div class="mt-2 text-caption" role="status">
         {{
@@ -21,7 +27,7 @@
                 step: image.step,
                 total: image.totalSteps,
               })
-            : t('generatingImage')
+            : t(progress.stage)
         }}
         <div v-if="progress.stalled" class="text-warning">
           {{ t('imageStalled') }}
@@ -30,7 +36,7 @@
       <v-progress-linear
         class="mt-1"
         rounded
-        :aria-label="t('generatingImage')"
+        :aria-label="t(progress.stage)"
         :indeterminate="image?.stage !== 'DENOISING'"
         :max="image?.totalSteps || 1"
         :model-value="image?.step ?? 0"

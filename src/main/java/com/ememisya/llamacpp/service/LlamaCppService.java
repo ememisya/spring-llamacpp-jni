@@ -11,10 +11,12 @@ import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ImageRequest;
+import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
+import com.ememisya.llamacpp.service.ModelCatalogService.PromptModel;
 import com.ememisya.llamacpp.service.ModelMemoryException.Stage;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -432,7 +434,6 @@ public class LlamaCppService {
      */
     public synchronized String generateImage(final ImageRequest request, final Consumer<ImageProgress> progress) {
         progress.accept(new ImageProgress(ImageProgress.Stage.PREPARING));
-        final String prompt = request.prompt();
         final var stages = catalog.requireImageModels();
         final var flux = stages.model().getFluxParams();
         final byte[] encoder = imagePath(stages.encoder());
@@ -445,21 +446,17 @@ public class LlamaCppService {
         final int[][] images = ImageReferences.prepare(request, stages.model().getPurpose(), flux);
         final byte[] adapter = stages.lora() == null ? null : imagePath(stages.lora());
         final byte[] clip = stages.clip() == null ? null : imagePath(stages.clip());
-        final int[] clipTokens = clip == null ? null : ClipTokenizer.encode(prompt);
         final byte[] tokenizer = version == 1 && stages.encoder().getPath().toLowerCase(java.util.Locale.ROOT)
                 .endsWith(".safetensors") ? t5Tokenizer() : null;
-        if (stages.pup() != null) {
-            imagePath(stages.pup());
+        if (stages.upsampler() != null) {
+            imagePath(stages.upsampler().model());
         }
         awaitSpeechIdle();
         requireOpenBackend();
         freeModelsOutside(Set.of());
-        String caption = prompt;
-        if (stages.pup() != null) {
-            progress.accept(new ImageProgress(ImageProgress.Stage.EXPANDING_PROMPT));
-            caption = expandPrompt(stages.pup(), stages.profile(), prompt);
-        }
+        final String caption = imageCaption(request.prompt(), stages.upsampler(), progress);
         progress.accept(new ImageProgress(ImageProgress.Stage.ENCODING));
+        final int[] clipTokens = clip == null ? null : ClipTokenizer.encode(caption);
         final int[] pixels = llama.generateImage(encoder, model, vae, caption.getBytes(StandardCharsets.UTF_8),
                 flux.width(), flux.height(), flux.steps(), flux.shift(), stages.tokenLimit(),
                 stages.encoder().getGpuLayers(), stages.model().getGpuLayers(),
@@ -484,6 +481,25 @@ public class LlamaCppService {
         }
     }
 
+    /**
+     * All image turns resolve their positive prompt here before any text encoder runs.
+     * @param prompt typed prompt or the output of Draw Scene
+     * @param upsampler optional prompt expansion model
+     * @param progress receives the expansion stage only when it runs
+     * @return caption shared by the transformer's text encoders
+     */
+    private String imageCaption(final String prompt, final PromptModel upsampler,
+            final Consumer<ImageProgress> progress) {
+        if (upsampler == null) {
+            return prompt;
+        }
+        progress.accept(new ImageProgress(ImageProgress.Stage.EXPANDING_PROMPT));
+        final String system = upsampler.profile().getSystemMessage();
+        final ChatMessage user = new ChatMessage(ChatMessageRole.USER, prompt);
+        return generateCaption(upsampler, system == null || system.isBlank() ? List.of(user)
+                : List.of(new ChatMessage(ChatMessageRole.SYSTEM, system), user));
+    }
+
     /** @return standard T5 vocabulary omitted from the standalone safetensors weights */
     private static byte[] t5Tokenizer() {
         try (var input = new java.util.zip.GZIPInputStream(Objects.requireNonNull(
@@ -495,22 +511,34 @@ public class LlamaCppService {
     }
 
     /**
-     * @param pup prompt upsampler registration
-     * @param profile independent sampling settings
-     * @param prompt original user text
-     * @return expanded scene description
+     * Describes the conversation without changing the selected chat registration.
+     * @param request text history and summaries
+     * @return prompt for the regular image pipeline
      */
-    private String expandPrompt(final ModelEntry pup, final ChatParams profile, final String prompt) {
-        final ChatMessage user = new ChatMessage(ChatMessageRole.USER, prompt);
-        final String system = profile.getSystemMessage();
-        final var messages = system == null || system.isBlank() ? List.of(user)
-                : List.of(new ChatMessage(ChatMessageRole.SYSTEM, system), user);
+    public synchronized String generateScenePrompt(final ScenePromptRequest request) {
+        final PromptModel scene = catalog.requireScenePromptModel();
+        imagePath(scene.model());
+        final var messages = ScenePromptBuilder.messages(scene.model().getScenePromptParams(), request);
+        awaitSpeechIdle();
+        return generateCaption(scene, messages);
+    }
+
+    /**
+     * Runs a short-lived text model with a fully assembled prompt.
+     * @param promptModel scene model or prompt upsampler with its sampler settings
+     * @param messages model-specific chat messages
+     * @return caption with reasoning removed
+     */
+    private String generateCaption(final PromptModel promptModel, final List<ChatMessage> messages) {
+        final ModelEntry entry = promptModel.model();
         try {
-            final String response = llama.generateChat(ensureModel(pup), profile, messages, null);
-            final String caption = response.substring(response.lastIndexOf("</think>") < 0
-                    ? 0 : response.lastIndexOf("</think>") + "</think>".length()).strip();
+            final long pointer = ensureModel(entry);
+            final String response = withModelMemoryDiagnostics(entry, Stage.CONTEXT, false,
+                    () -> llama.generateChat(pointer, promptModel.profile(), messages, null));
+            final int end = response.lastIndexOf("</think>");
+            final String caption = response.substring(end < 0 ? 0 : end + "</think>".length()).strip();
             if (caption.isBlank() || caption.startsWith("<think>")) {
-                throw new IllegalStateException("The prompt upsampler produced no image caption");
+                throw new IllegalStateException(entry.getLabel() + " produced no image caption");
             }
             return caption;
         } finally {

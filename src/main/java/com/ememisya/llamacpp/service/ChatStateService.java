@@ -437,8 +437,8 @@ public class ChatStateService {
             final ModelEntry model = item.getValue();
             return new ModelRegistration(item.getKey(), model.getLabel(), model.getPath(), model.getGpuLayers(),
                     model.getPurpose(), ModelCatalogService.describeTtsDescriptionRules(model),
-                    model.getSummaryParams(), model.getTtsParams(), model.getAdapterWeight(),
-                    model.getFluxParams());
+                    model.getSummaryParams(), model.getScenePromptParams(), model.getTtsParams(),
+                    model.getAdapterWeight(), model.getFluxParams());
         }).toList();
     }
 

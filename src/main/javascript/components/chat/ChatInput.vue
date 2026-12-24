@@ -1,6 +1,9 @@
 <template>
   <v-card class="chat-input">
-    <div class="d-flex flex-wrap align-center">
+    <div
+      class="d-flex flex-wrap align-center"
+      :class="{ 'scene-controls': scenePrompt }"
+    >
       <v-tabs
         v-model="mode"
         height="36"
@@ -82,6 +85,17 @@
           {{ references.length }}/{{ maxReferences }}
         </v-btn>
       </template>
+      <v-btn
+        v-if="scenePrompt"
+        class="draw-scene ms-auto"
+        color="primary"
+        variant="text"
+        prepend-icon="mdi-palette-outline"
+        :disabled="disabled || reading || !transformer || !hasScene"
+        @click="emit('draw-scene')"
+      >
+        {{ t('drawScene') }}
+      </v-btn>
     </div>
     <div
       v-if="image && references.length"
@@ -156,6 +170,8 @@
   const props = defineProps<{
     disabled: boolean
     chatUnavailable?: boolean
+    scenePrompt?: boolean
+    hasScene?: boolean
     transformer?: ModelPurpose | null
   }>()
   const imageToImage = ref(false)
@@ -209,6 +225,7 @@
   )
 
   const emit = defineEmits<{
+    'draw-scene': []
     'send-message': [value: string | ImageRequest]
   }>()
 
@@ -348,6 +365,12 @@
     padding-inline: 12px;
   }
 
+  .draw-scene {
+    text-transform: none;
+    letter-spacing: normal;
+    padding-inline: 10px;
+  }
+
   .attachment-mode {
     margin: 4px;
   }
@@ -357,6 +380,19 @@
     text-transform: none;
     letter-spacing: normal;
     padding-inline: 10px;
+  }
+
+  /* Keep the action beside the tabs when image controls need another row. */
+  @container (width < 920px) {
+    .scene-controls :deep(.v-tabs),
+    .draw-scene {
+      order: -1;
+    }
+
+    .scene-controls::before {
+      content: '';
+      flex-basis: 100%;
+    }
   }
 
   @container (width < 610px) {
@@ -389,6 +425,19 @@
     .chat-input :deep(.v-tab),
     .chat-input .attach-image {
       padding-inline: 7px;
+      letter-spacing: normal;
+    }
+  }
+
+  @container (width < 360px) {
+    .scene-controls :deep(.v-tab [class~='v-btn__prepend']),
+    .draw-scene :deep([class~='v-btn__prepend']) {
+      display: none;
+    }
+
+    .scene-controls :deep(.v-tab),
+    .draw-scene {
+      padding-inline: 6px;
       letter-spacing: normal;
     }
   }

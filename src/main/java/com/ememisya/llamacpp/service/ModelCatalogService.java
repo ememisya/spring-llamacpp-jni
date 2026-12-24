@@ -95,9 +95,8 @@ public class ModelCatalogService {
         if (id == null) {
             final ModelEntry entry = models.save(new ModelEntry(settings.label(), settings.path(),
                     settings.gpuLayers(), settings.purpose()));
-            // A user who already saved speech slots should also be able to
-            // generate as soon as the first three image models are added.
-            if (entry.getPurpose().isImage() && models.countByPurposeAndSnapshotStateIsNull(entry.getPurpose()) == 1) {
+            // Fill new image stages even when the user already saved speech slots.
+            if (entry.getPurpose().isFlux() && models.countByPurposeAndSnapshotStateIsNull(entry.getPurpose()) == 1) {
                 featureSlots.findWorking().ifPresent(slots -> FeatureSlot.fillAvailable(slots, entry));
             }
             return entry;
@@ -122,7 +121,7 @@ public class ModelCatalogService {
         }
         final String path = Path.of(request.path().strip()).toString();
         final ModelPurpose purpose = request.purpose() == null ? ModelPurpose.CHAT : request.purpose();
-        final int defaultLayers = purpose.isImage() ? -1 : 0;
+        final int defaultLayers = purpose.isFlux() ? -1 : 0;
         final int layers = request.gpuLayers() == null ? defaultLayers : request.gpuLayers();
         if (layers < -1) {
             throw new IllegalArgumentException("GPU layers must be -1 or a non-negative integer");
@@ -228,18 +227,39 @@ public class ModelCatalogService {
     }
 
     /**
+     * A text model and its sampler settings resolved in the same transaction.
+     * @param model scene prompt or upsampler registration
+     * @param profile detached generation settings
+     */
+    public record PromptModel(ModelEntry model, ChatParams profile) {
+    }
+
+    /**
      * Image registrations resolved together before native inference starts.
-     * @param encoder Qwen3-VL encoder
+     * @param encoder transformer-specific text encoder
      * @param model FLUX transformer
      * @param vae autoencoder
-     * @param tokenLimit Qwen prompt limit including the chat template
+     * @param tokenLimit active encoder's prompt limit
      * @param clip additional FLUX.1 text encoder
-     * @param pup optional FLUX.3 prompt upsampler
-     * @param profile prompt expansion defaults
+     * @param upsampler optional FLUX prompt upsampler and its own sampler settings
      * @param lora optional transformer adapter
      */
     public record ImageModels(ModelEntry encoder, ModelEntry model, ModelEntry vae, int tokenLimit,
-            ModelEntry clip, ModelEntry pup, ChatParams profile, ModelEntry lora) {
+            ModelEntry clip, PromptModel upsampler, ModelEntry lora) {
+    }
+
+    /** @return the explicitly assigned scene prompt model */
+    @Transactional(readOnly = true)
+    public PromptModel requireScenePromptModel() {
+        return promptModel(imageStage(getFeatureSlots().getScenePromptModel(), ModelPurpose.SCENE_PROMPT));
+    }
+
+    /**
+     * @param model validated text model
+     * @return the registration and a copy of its generation profile
+     */
+    private PromptModel promptModel(final ModelEntry model) {
+        return new PromptModel(model, new ChatParams(defaultsFor(model)));
     }
 
     /** @return the active image pipeline, initialized while its JPA session is open */
@@ -258,13 +278,21 @@ public class ModelCatalogService {
         final ModelEntry vae = version == 1 ? imageStage(slots.getFlux1Vae(), ModelPurpose.FLUX_1_VAE)
                 : imageStage(slots.getFluxVae(), ModelPurpose.FLUX_VAE);
         final ModelEntry clip = version == 1 ? imageStage(slots.getFluxClip(), ModelPurpose.FLUX_CLIP) : null;
-        final ModelEntry pup = version == 3 && slots.getFluxPup() != null
-                ? imageStage(slots.getFluxPup(), ModelPurpose.FLUX_PUP) : null;
-        final ModelEntry lora = slots.getFluxLora() == null ? null : imageStage(slots.getFluxLora(), ModelPurpose.FLUX_LORA);
+        // Both optional stages apply to every family, regardless of where the prompt came from.
+        final ModelEntry pup = optionalImageStage(slots.getFluxPup(), ModelPurpose.FLUX_PUP);
+        final ModelEntry lora = optionalImageStage(slots.getFluxLora(), ModelPurpose.FLUX_LORA);
         final int limit = version != 3 ? 512 : encoder.getDefaultChatParams() == null
                 ? FLUX_CONTEXT : encoder.getDefaultChatParams().getContextSize();
-        return new ImageModels(encoder, model, vae, limit, clip, pup,
-                pup == null ? null : new ChatParams(getDefaults(pup.getId())), lora);
+        return new ImageModels(encoder, model, vae, limit, clip, pup == null ? null : promptModel(pup), lora);
+    }
+
+    /**
+     * @param entry optional assignment
+     * @param purpose expected image stage
+     * @return initialized registration, or null for a disabled slot
+     */
+    private static ModelEntry optionalImageStage(final ModelEntry entry, final ModelPurpose purpose) {
+        return entry == null ? null : imageStage(entry, purpose);
     }
 
     /**
@@ -315,7 +343,14 @@ public class ModelCatalogService {
      */
     @Transactional(readOnly = true)
     public ChatParams getDefaults(final Long id) {
-        final ModelEntry model = requireModel(id);
+        return defaultsFor(requireModel(id));
+    }
+
+    /**
+     * @param model registration already resolved in the current transaction
+     * @return saved or built-in generation settings
+     */
+    private ChatParams defaultsFor(final ModelEntry model) {
         final ChatParams defaults = model.getDefaultChatParams();
         return defaults == null ? builtInChatParams(model) : Hibernate.unproxy(defaults, ChatParams.class);
     }
@@ -391,8 +426,7 @@ public class ModelCatalogService {
     @Transactional
     public ChatParams patchDefaults(final Long id, final UnaryOperator<ChatParams> patch) {
         final ModelEntry model = requireModelForUpdate(id);
-        final ChatParams saved = model.getDefaultChatParams();
-        final ChatParams current = saved == null ? builtInChatParams(model) : Hibernate.unproxy(saved, ChatParams.class);
+        final ChatParams current = defaultsFor(model);
         final ChatParams updated = patch.apply(current);
         if (updated != current) {
             if (model.getPurpose() == ModelPurpose.FLUX_ENCODER && updated.getContextSize() > FLUX_CONTEXT) {

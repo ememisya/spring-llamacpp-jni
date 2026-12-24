@@ -58,8 +58,10 @@ without generation details, the shortcut opens the configured summary model.
 
 Build llama.cpp and JNI together. In **Add model**, register each file on the
 server separately. Choose the transformer in **Feature Slots → Image
-generation**. The first registration for each stage is selected automatically.
-Changing the transformer switches the encoder and VAE controls to that family.
+generation**. The app selects the first registered model for each FLUX slot,
+including the optional upsampler and LoRA adapter. Select a scene prompt
+model manually to enable Draw Scene. Changing the transformer switches the
+encoder and VAE controls to that family.
 
 | Transformer | Required text encoders | Required autoencoder |
 | --- | --- | --- |
@@ -117,12 +119,39 @@ when the current pipeline supports that mode. Press Enter to submit it.
 transformer's current settings while it remains registered. The browser caches
 the PNG and references in IndexedDB and includes them in **Save state**.
 
-Optional stages are used when assigned. Clear a slot to disable it.
+**Draw Scene** and the **FLUX prompt upsampler** are independent optional
+slots on every transformer, including FLUX.3. Clear either slot to disable it.
 
-- The [FLUX.3 prompt upsampler](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-pup-Uncensored-GGUF)
-  expands the text before Qwen encoding. Reference pixels go directly through
-  the VAE. Edit the upsampler's system message and sampler in **Registered
-  models → Model parameters**.
+| Prompt source | Upsampler off | Upsampler assigned |
+| --- | --- | --- |
+| **Image** tab | Typed prompt → FLUX | Typed prompt → upsampler → FLUX |
+| **Draw Scene** | Conversation → scene prompt model → FLUX | Conversation → scene prompt model → upsampler → FLUX |
+
+- To enable **Draw Scene**, register a chat GGUF as a **Scene Prompt Model**
+  and select it in **Feature Slots → Image generation**. In **Registered
+  models → Model parameters**, edit the scene system message and the image
+  prompt generation message. The scene system message defaults to
+  `${chatModelSystemMessage}`. Draw Scene replaces this placeholder with
+  the active chat model’s system message, or empty text if none is set.
+  You can add instructions around the placeholder or replace it entirely.
+  The image prompt generation message follows the conversation as the final
+  user instruction. Clearing the system message omits it. Clearing the
+  generation message restores the default instruction.
+- API clients edit both instructions on the scene model registration with
+  JSON Patch at `/scenePromptParams/systemMessage` and
+  `/scenePromptParams/imagePromptGenerationMessage`. The model's
+  `/chat-params` endpoint still controls sampling and context size.
+- Click **Draw Scene** beside the **Text** and **Image** tabs. It uses
+  summaries and recent text, skips earlier images, and leaves both drafts
+  untouched. The button is enabled when there is conversation text and the
+  selected FLUX pipeline is ready. Image details save the prompt before
+  expansion so **Recreate** can reuse it with the current slot settings.
+- The [FLUX prompt upsampler](https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-pup-Uncensored-GGUF)
+  expands both typed prompts and Draw Scene prompts before encoding on
+  FLUX.1, FLUX.2, and FLUX.3. Reference pixels go directly through the VAE.
+  Edit the upsampler's system message and sampler in **Registered models →
+  Model parameters**. Keep captions concise for the 512-token text encoders
+  on FLUX.1 and FLUX.2.
 - A **FLUX LoRA adapter** can target the active transformer. Choose a
   compatible GGUF or safetensors adapter and set **Adapter weight** (default
   1, zero disables it). The graph applies the adapter at inference.

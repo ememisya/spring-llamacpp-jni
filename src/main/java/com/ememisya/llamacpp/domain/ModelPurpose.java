@@ -12,6 +12,8 @@ public enum ModelPurpose {
     TTS,
     /** Conversation compaction. */
     SUMMARY,
+    /** Describes the current conversation as an image prompt. */
+    SCENE_PROMPT,
     /** Qwen3-VL text conditioning for image generation. */
     FLUX_ENCODER,
     /** FLUX.3 diffusion transformer. */
@@ -38,7 +40,7 @@ public enum ModelPurpose {
     FLUX_MISTRAL,
     /** FLUX.1 autoencoder. */
     FLUX_1_VAE,
-    /** FLUX.3 prompt upsampler. */
+    /** FLUX prompt upsampler. */
     FLUX_PUP,
     /** FLUX LoRA adapter. */
     FLUX_LORA;
@@ -75,6 +77,11 @@ public enum ModelPurpose {
 
     /** @return whether the registration is used only by the image pipeline */
     public boolean isImage() {
+        return this == SCENE_PROMPT || isFlux();
+    }
+
+    /** @return whether the registration uses FLUX loading defaults */
+    public boolean isFlux() {
         return switch (this) {
             case FLUX_QWEN, FLUX_ENCODER, FLUX_VAE, FLUX_1_VAE,
                     FLUX_CLIP, FLUX_T5, FLUX_MISTRAL, FLUX_PUP, FLUX_LORA -> true;

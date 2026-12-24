@@ -11,6 +11,7 @@ export interface FeatureSlotsRequest {
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder
   summaryModelId: number | null
+  scenePromptModelId: number | null
   fluxEncoderId: number | null
   fluxModelId: number | null
   fluxVaeId: number | null

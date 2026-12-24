@@ -46,6 +46,11 @@ public class FeatureSlots {
     @JoinColumn(name = "summary_model_id")
     private ModelEntry summaryModel;
 
+    /** Optional chat model that writes a prompt from the current scene. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "scene_prompt_model_id")
+    private ModelEntry scenePromptModel;
+
     /** Selected Qwen3-VL image text encoder. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "flux_encoder_id")
@@ -86,7 +91,7 @@ public class FeatureSlots {
     @JoinColumn(name = "flux_1_vae_id")
     private ModelEntry flux1Vae;
 
-    /** Selected FLUX.3 prompt upsampler. */
+    /** Selected FLUX prompt upsampler. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "flux_pup_id")
     private ModelEntry fluxPup;
@@ -279,6 +284,22 @@ public class FeatureSlots {
         summaryModel = model;
     }
 
+    /** @return scene prompt model ID, or null when Draw Scene is off */
+    public @Nullable Long getScenePromptModelId() {
+        return scenePromptModel == null ? null : scenePromptModel.getId();
+    }
+
+    /** @return selected scene prompt model */
+    @JsonIgnore
+    public ModelEntry getScenePromptModel() {
+        return scenePromptModel;
+    }
+
+    /** @param model scene prompt model, or null to disable Draw Scene */
+    public void setScenePromptModel(final ModelEntry model) {
+        scenePromptModel = model;
+    }
+
     /** @return Qwen3-VL image text encoder registration ID, or null when unassigned */
     public @Nullable Long getFluxEncoderId() {
         return fluxEncoder == null ? null : fluxEncoder.getId();
@@ -407,18 +428,18 @@ public class FeatureSlots {
         flux1Vae = model;
     }
 
-    /** @return selected FLUX.3 prompt upsampler ID */
+    /** @return selected FLUX prompt upsampler ID */
     public @Nullable Long getFluxPupId() {
         return fluxPup == null ? null : fluxPup.getId();
     }
 
-    /** @return selected FLUX.3 prompt upsampler */
+    /** @return selected FLUX prompt upsampler */
     @JsonIgnore
     public ModelEntry getFluxPup() {
         return fluxPup;
     }
 
-    /** @param model selected FLUX.3 prompt upsampler */
+    /** @param model selected FLUX prompt upsampler */
     public void setFluxPup(final ModelEntry model) {
         fluxPup = model;
     }

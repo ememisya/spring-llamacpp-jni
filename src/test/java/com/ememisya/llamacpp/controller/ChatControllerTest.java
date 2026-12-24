@@ -10,6 +10,7 @@ import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.ChatStateView;
 import com.ememisya.llamacpp.model.SaveChatStateRequest;
+import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
@@ -165,6 +166,25 @@ class ChatControllerTest {
     private MockHttpServletRequestBuilder turnPost(final UUID id, final String url) {
         return post("/v1/chat/turns/{id}/" + url, id).session(session).header("X-Chat-Server", serverId)
                 .contentType(MediaType.APPLICATION_JSON);
+    }
+
+    /** @throws Exception if a reconnect fails to reuse the scene prompt */
+    @Test
+    void resumesScenePromptBeforeImage() throws Exception {
+        final UUID turn = UUID.randomUUID();
+        when(llamaCppService.generateScenePrompt(any())).thenReturn("A green hill");
+        final String body = """
+                {"messages":[{"role":"assistant","content":"We climbed the hill."}]}
+                """;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(turnPost(turn, "scene-prompt").content(body))
+                    .andExpect(status().isOk()).andExpect(content().string("A green hill"));
+        }
+        verify(llamaCppService).generateScenePrompt(any(ScenePromptRequest.class));
+        when(llamaCppService.generateImage(any(), any())).thenReturn("iVBORw0KGgo=");
+        mockMvc.perform(turnPost(turn, "image").content("{\"prompt\":\"A green hill\"}"))
+                .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+        mockMvc.perform(turnPost("scene-prompt").content("{\"messages\":[]}")).andExpect(status().isBadRequest());
     }
 
     /**
@@ -463,7 +483,7 @@ class ChatControllerTest {
         final Long modelId = 47L;
         final ChatStateConfiguration configuration = new ChatStateConfiguration(
                 new FeatureSlotsRequest(null, null, null, null, null, null, null, null, null, null,
-                        null, null, null, null, null, null, null), List.of());
+                        null, null, null, null, null, null, null, null), List.of());
         when(states.restore(3L)).thenReturn(new ChatStateView(3L, LocalDateTime.now(), modelId,
                 new ChatParams(), Map.of(), List.of(), configuration, List.of(), List.of()));
 

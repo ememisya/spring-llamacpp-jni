@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
  * @param ttsScope scope of T5 voice conditioning and Parler synthesis
  * @param loadOrder model residency policy
  * @param summaryModelId optional summary model ID
+ * @param scenePromptModelId optional chat model for Draw Scene
  * @param fluxEncoderId Qwen3-VL image text encoder ID
  * @param fluxModelId FLUX transformer ID
  * @param fluxVaeId FLUX autoencoder ID
@@ -23,13 +24,14 @@ import org.jspecify.annotations.Nullable;
  * @param fluxMistralId Mistral Small 3.2 text encoder ID
  * @param fluxQwenId Qwen3 text encoder ID
  * @param flux1VaeId FLUX.1 autoencoder ID
- * @param fluxPupId FLUX.3 prompt upsampler ID
+ * @param fluxPupId FLUX prompt upsampler ID
  * @param fluxLoraId FLUX LoRA adapter ID
  */
 public record FeatureSlotsRequest(@Patchable @Nullable Long bertModelId, @Patchable @Nullable Long t5ModelId,
         @Patchable @Nullable Long ttsModelId, @Patchable SpeechScope encoderScope, @Patchable SpeechScope ttsScope,
         @Patchable FeatureLoadOrder loadOrder,
-        @Patchable @Nullable Long summaryModelId, @Patchable @Nullable Long fluxEncoderId,
+        @Patchable @Nullable Long summaryModelId, @Patchable @Nullable Long scenePromptModelId,
+        @Patchable @Nullable Long fluxEncoderId,
         @Patchable @Nullable Long fluxModelId, @Patchable @Nullable Long fluxVaeId,
         @Patchable @Nullable Long fluxClipId,
         @Patchable @Nullable Long fluxT5Id,

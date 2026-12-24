@@ -11,6 +11,7 @@ import type {
 import type {
   ImageProgress,
   ImageRequest,
+  ScenePromptRequest,
   ChatRequest,
   SummaryRequest,
   TtsDescriptionRuleSettings,
@@ -36,6 +37,7 @@ type ChatTurnStage =
   | 'preparingReply'
   | 'summarizingChat'
   | 'generatingReply'
+  | 'writingScenePrompt'
   | 'generatingImage'
   | 'analyzingEmotion'
   | 'encodingSpeech'
@@ -56,10 +58,11 @@ export interface ChatTurnProgress {
   }[]
 }
 
-interface ImageTurn {
+export interface ImageTurn {
   id: string
   serverId: string
   image: true
+  scene?: ScenePromptRequest
   references?: string[]
   settings?: Omit<ImageDetails, 'prompt'>
   text: string
@@ -95,14 +98,18 @@ export function createChatTurn(
 
 export function createImageTurn(
   serverId: string,
-  { prompt, references, negativePrompt, imageToImage }: ImageRequest,
+  request: ImageRequest | ScenePromptRequest,
   model?: ModelEntry,
 ): ImageTurn {
+  const { references, negativePrompt, imageToImage } =
+    'prompt' in request ? request : {}
   return {
     id: createUuid(),
     serverId,
     image: true,
-    text: prompt,
+    ...('prompt' in request
+      ? { text: request.prompt }
+      : { text: '', scene: request }),
     settings: {
       ...(negativePrompt && { negativePrompt }),
       ...(imageToImage != null && { imageToImage }),

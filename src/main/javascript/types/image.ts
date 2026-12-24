@@ -14,7 +14,15 @@ export const TRANSFORMERS: readonly ModelPurpose[] = [
   'FLUX_3_KLEIN_BASE',
 ]
 
-export const IMAGE_STAGES = [
+interface ImageStage {
+  purpose: ModelPurpose
+  field: Extract<keyof FeatureSlots, `${string}Id`>
+  label: string
+  optional?: boolean
+  hint?: string
+}
+
+export const IMAGE_STAGES: readonly ImageStage[] = [
   {
     purpose: 'FLUX_ENCODER',
     field: 'fluxEncoderId',
@@ -44,13 +52,27 @@ export const IMAGE_STAGES = [
     field: 'fluxMistralId',
     label: 'fluxMistralPurpose',
   },
-  { purpose: 'FLUX_PUP', field: 'fluxPupId', label: 'fluxPupPurpose' },
-  { purpose: 'FLUX_LORA', field: 'fluxLoraId', label: 'fluxLoraPurpose' },
-] as const satisfies readonly {
-  purpose: ModelPurpose
-  field: keyof FeatureSlots
-  label: string
-}[]
+  {
+    purpose: 'SCENE_PROMPT',
+    field: 'scenePromptModelId',
+    label: 'scenePromptModelPurpose',
+    optional: true,
+    hint: 'scenePromptSlotHint',
+  },
+  {
+    purpose: 'FLUX_PUP',
+    field: 'fluxPupId',
+    label: 'fluxPupPurpose',
+    optional: true,
+    hint: 'fluxPupSlotHint',
+  },
+  {
+    purpose: 'FLUX_LORA',
+    field: 'fluxLoraId',
+    label: 'fluxLoraPurpose',
+    optional: true,
+  },
+]
 
 export function referenceUrl(base64: string) {
   return `data:image/${base64.startsWith('iVBOR') ? 'png' : 'jpeg'};base64,${base64}`
@@ -117,6 +139,18 @@ export function requiredStages(purpose?: ModelPurpose): ModelPurpose[] {
     default:
       return ['FLUX_ENCODER', 'FLUX_VAE']
   }
+}
+
+// One transformer selector is shared by all families. Optional slots remain
+// visible even while the user changes transformers or supplies missing models.
+export function imageStagesFor(purpose?: ModelPurpose) {
+  const required = requiredStages(purpose)
+  return IMAGE_STAGES.filter(
+    (stage) =>
+      stage.purpose === 'FLUX' ||
+      stage.optional ||
+      required.includes(stage.purpose),
+  )
 }
 
 // A catalog can contain complete and incomplete pipelines at the same time.

@@ -5,6 +5,7 @@ import type {
   ClassifierRequest,
   ImageProgress,
   ImageRequest,
+  ScenePromptRequest,
   SummaryRequest,
   TtsClipRequest,
   TtsStreamRequest,
@@ -105,6 +106,17 @@ export async function synthesizeSpeechStream(
 ): Promise<string> {
   const response = await api.postTtsStream(id, data, serverId, { signal })
   return getTextResponse(response, 'Parler TTS stream')
+}
+
+export async function generateScenePrompt(
+  data: ScenePromptRequest,
+  { id, serverId, signal }: ChatTurnStep,
+): Promise<string> {
+  const response = await api.postScenePrompt(id, data, serverId, { signal })
+  const prompt = getTextResponse(response, 'Scene prompt').trim()
+  if (!prompt)
+    throw new Error('The scene prompt model returned an empty prompt.')
+  return prompt
 }
 
 const IMAGE_POLL_MS = 2000
