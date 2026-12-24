@@ -140,7 +140,7 @@
                   @change="saveEntryField('path')"
                 />
                 <v-text-field
-                  v-if="!imageStage"
+                  v-if="!isFlux"
                   v-model.number="draft.gpuLayers"
                   :label="t('gpuLayersLabel')"
                   :hint="t('gpuLayersHint')"
@@ -166,7 +166,7 @@
               </template>
               <ImageModelParams
                 v-if="
-                  imageStage &&
+                  isFlux &&
                   !automaticBackend(draft.purpose) &&
                   (!editingEntry || showParams)
                 "
@@ -185,27 +185,60 @@
                 "
                 @update:params="updateModelParams('fluxParams', $event)"
               />
-              <ModelChatParams
+              <div
                 v-if="
                   editingEntry &&
                   showParams &&
-                  profile &&
-                  (!imageStage || draft.purpose === 'FLUX_PUP')
+                  (!isFlux || draft.purpose === 'FLUX_PUP')
                 "
-                :key="editingEntry.id"
-                class="mt-4"
-                :model-id="editingEntry.id"
-                :settings="profile"
-                :summary-params="modelParams.summaryParams"
-                :tts-params="modelParams.ttsParams"
-                :purpose="editingEntry.purpose"
-                :disabled="busy || parametersDisabled || savingModelParams"
-                @update:settings="updateProfile"
-                @update:summary-params="
-                  updateModelParams('summaryParams', $event)
-                "
-                @update:tts-params="updateModelParams('ttsParams', $event)"
-              />
+                :key="`params-${editingEntry.id}`"
+              >
+                <ScenePromptModelParams
+                  v-if="
+                    draft.purpose === 'SCENE_PROMPT' &&
+                    modelParams.scenePromptParams
+                  "
+                  class="mt-4"
+                  :params="modelParams.scenePromptParams"
+                  :disabled="controlsDisabled"
+                  @update:params="
+                    updateModelParams('scenePromptParams', $event)
+                  "
+                />
+                <template v-if="profile">
+                  <SummaryModelParams
+                    v-if="draft.purpose === 'SUMMARY'"
+                    class="mt-4"
+                    :params="modelParams.summaryParams"
+                    :system-message="profile.systemMessage ?? ''"
+                    :disabled="controlsDisabled"
+                    @update:system-message="
+                      updateProfile({ ...profile, systemMessage: $event })
+                    "
+                    @update:params="updateModelParams('summaryParams', $event)"
+                  />
+                  <TtsModelParams
+                    v-if="draft.purpose === 'TTS'"
+                    class="mt-4"
+                    :params="modelParams.ttsParams"
+                    :context-size="profile.contextSize"
+                    :disabled="controlsDisabled"
+                    @update:params="updateModelParams('ttsParams', $event)"
+                  />
+                  <ModelChatParams
+                    class="mt-4"
+                    :settings="profile"
+                    :purpose="editingEntry.purpose"
+                    :disabled="controlsDisabled"
+                    @update:settings="updateProfile"
+                  />
+                  <TtsDescriptionRulesDialog
+                    v-if="draft.purpose === 'TTS'"
+                    :model-id="editingEntry.id"
+                    :disabled="controlsDisabled"
+                  />
+                </template>
+              </div>
             </template>
             <v-alert
               v-if="editorError"
@@ -264,11 +297,15 @@
   } from '@/api/model-entry'
   import type { ChatParams, ModelEntry } from '@/domain'
   import type { ModelEntryRequest } from '@/model'
-  import { replaceFields } from '@/utils/json-patch'
+  import { replaceFields, type PatchOperation } from '@/utils/json-patch'
   import { getRequestErrorMessage } from '@/utils/request'
   import { DEFAULT_SUMMARY_PARAMS, DEFAULT_TTS_PARAMS } from '@/types'
   import ModelChatParams from './ModelChatParams.vue'
   import ImageModelParams from './ImageModelParams.vue'
+  import ScenePromptModelParams from './ScenePromptModelParams.vue'
+  import SummaryModelParams from './SummaryModelParams.vue'
+  import TtsModelParams from './TtsModelParams.vue'
+  import TtsDescriptionRulesDialog from './TtsDescriptionRulesDialog.vue'
   import { IMAGE_STAGES, automaticBackend } from '@/types/image'
 
   const props = withDefaults(
@@ -345,11 +382,18 @@
   const profile = ref<ChatParams | null>(null)
   const savingProfiles = ref(0)
   const savingModelParams = ref(false)
-  const modelParams = ref({
-    fluxParams: undefined as ModelEntry['fluxParams'],
-    summaryParams: DEFAULT_SUMMARY_PARAMS,
-    ttsParams: DEFAULT_TTS_PARAMS,
-  })
+  const controlsDisabled = computed(
+    () => busy.value || parametersDisabled.value || savingModelParams.value,
+  )
+  function parametersFor(entry?: ModelEntry) {
+    return {
+      fluxParams: entry?.fluxParams,
+      scenePromptParams: entry?.scenePromptParams,
+      summaryParams: entry?.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
+      ttsParams: entry?.ttsParams ?? DEFAULT_TTS_PARAMS,
+    }
+  }
+  const modelParams = ref(parametersFor())
   let closeAfterSave = false
   let paramsRequest = 0
   const draft = ref<ModelEntryRequest>({
@@ -359,9 +403,7 @@
     purpose: 'CHAT',
   })
 
-  const imageStage = computed(() =>
-    IMAGE_STAGES.find(({ purpose }) => purpose === draft.value.purpose),
-  )
+  const isFlux = computed(() => draft.value.purpose.startsWith('FLUX'))
   const purposes = computed(() => [
     { title: t('chatModelLabel'), value: 'CHAT' },
     { title: t('summaryModelPurpose'), value: 'SUMMARY' },
@@ -428,11 +470,7 @@
     editingId.value = id
     editorError.value = ''
     const entry = editingEntry.value
-    modelParams.value = {
-      fluxParams: entry?.fluxParams,
-      summaryParams: entry?.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
-      ttsParams: entry?.ttsParams ?? DEFAULT_TTS_PARAMS,
-    }
+    modelParams.value = parametersFor(entry)
     draft.value = entry
       ? {
           label: entry.label,
@@ -448,7 +486,7 @@
     const id = editingId.value
     if (!showParams.value || id === null || profile.value) return
     if (
-      imageStage.value &&
+      isFlux.value &&
       !['FLUX_ENCODER', 'FLUX_PUP'].includes(draft.value.purpose)
     )
       return
@@ -476,11 +514,7 @@
     const previous = profile.value
     if (id === null || !previous || busy.value || parametersDisabled.value)
       return
-    const changes: Partial<ChatParams> = Object.fromEntries(
-      Object.entries(settings).filter(
-        ([key, value]) => !Object.is(previous[key as keyof ChatParams], value),
-      ),
-    )
+    const changes = changedFields(previous, settings)
     if (!Object.keys(changes).length) return
     const request = ++paramsRequest
     profile.value = settings
@@ -500,36 +534,51 @@
     }
   }
 
+  function changedFields<T extends object>(
+    previous: T,
+    settings: T,
+  ): Partial<T> {
+    return Object.fromEntries(
+      Object.entries(settings).filter(
+        ([key, value]) => !Object.is(Reflect.get(previous, key), value),
+      ),
+    ) as Partial<T>
+  }
+
   async function updateModelParams<K extends keyof typeof modelParams.value>(
     field: K,
     settings: (typeof modelParams.value)[K],
   ) {
-    const id = editingId.value
-    if (
-      id === null ||
-      busy.value ||
-      parametersDisabled.value ||
-      savingModelParams.value
-    )
-      return
     const previous = modelParams.value[field]
     if (!previous || !settings) return
-    const changes = Object.fromEntries(
-      Object.entries(settings).filter(
-        ([key, value]) => !Object.is(Reflect.get(previous, key), value),
-      ),
+    const changes = changedFields(previous, settings)
+    const updated = await saveRegistrationParams(
+      replaceFields(changes, `/${field}`),
     )
-    if (!Object.keys(changes).length) return
+    if (updated && editingId.value === updated.id) {
+      // Keep defaults normalized by the server in the active editor.
+      modelParams.value = {
+        ...modelParams.value,
+        [field]: updated[field] ?? settings,
+      }
+    }
+  }
+
+  function changeAdapterWeight(adapterWeight: number) {
+    if (editingEntry.value?.adapterWeight !== adapterWeight)
+      void saveRegistrationParams(replaceFields({ adapterWeight }))
+  }
+
+  async function saveRegistrationParams(operations: PatchOperation[]) {
+    const id = editingId.value
+    if (id === null || controlsDisabled.value || !operations.length) return
     editorError.value = ''
     savingModelParams.value = true
     savingProfiles.value++
     try {
-      const updated = await patchModelEntry(
-        id,
-        replaceFields(changes, `/${field}`),
-      )
-      if (editingId.value === id) modelParams.value[field] = settings
+      const updated = await patchModelEntry(id, operations)
       emit('params-saved', updated)
+      return updated
     } catch (error) {
       if (editingId.value === id) {
         editorError.value = getRequestErrorMessage(
@@ -537,35 +586,10 @@
           t('saveModelDefaultsFailed'),
         )
       }
+      return undefined
     } finally {
       savingModelParams.value = false
       savingProfiles.value--
-    }
-  }
-
-  async function changeAdapterWeight(adapterWeight: number) {
-    const entry = editingEntry.value
-    if (
-      !entry ||
-      savingModelParams.value ||
-      entry.adapterWeight === adapterWeight
-    )
-      return
-    savingModelParams.value = true
-    editorError.value = ''
-    try {
-      const updated = await patchModelEntry(
-        entry.id,
-        replaceFields({ adapterWeight }),
-      )
-      emit('params-saved', updated)
-    } catch (error) {
-      editorError.value = getRequestErrorMessage(
-        error,
-        t('saveModelDefaultsFailed'),
-      )
-    } finally {
-      savingModelParams.value = false
     }
   }
 
@@ -575,10 +599,10 @@
   }
 
   function changePurpose(purpose: ModelEntryRequest['purpose']) {
-    const wasImage = !!imageStage.value
+    const wasFlux = isFlux.value
     draft.value.purpose = purpose
-    if (!editing.value && wasImage !== !!imageStage.value)
-      draft.value.gpuLayers = imageStage.value ? -1 : 0
+    if (!editing.value && wasFlux !== isFlux.value)
+      draft.value.gpuLayers = isFlux.value ? -1 : 0
     void saveEntryField('purpose')
   }
 
@@ -599,13 +623,11 @@
       const updated = await patchModelEntry(entry.id, replaceFields(changes))
       Object.assign(draft.value, { [field]: updated[field] })
       if (field === 'purpose') {
+        paramsRequest++
+        loadingParams.value = false
         showParams.value = false
         profile.value = null
-        modelParams.value = {
-          fluxParams: updated.fluxParams,
-          summaryParams: updated.summaryParams ?? DEFAULT_SUMMARY_PARAMS,
-          ttsParams: updated.ttsParams ?? DEFAULT_TTS_PARAMS,
-        }
+        modelParams.value = parametersFor(updated)
       }
       emit('entry-saved', updated)
     } catch (error: unknown) {

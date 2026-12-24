@@ -122,6 +122,8 @@
                   :key="stage.field"
                   :model-value="draft[stage.field]"
                   :label="t(stage.label)"
+                  :hint="stage.hint"
+                  :persistent-hint="!!stage.hint"
                   :items="stage.models"
                   :placeholder="t('featureSlotsOff')"
                   item-title="label"
@@ -192,12 +194,7 @@
   import { getFeatureSlots, patchFeatureSlots } from '@/api/feature-slots'
   import { replaceFields } from '@/utils/json-patch'
   import { DEFAULT_FEATURE_SLOT_OPTIONS } from '@/types'
-  import {
-    IMAGE_STAGES,
-    TRANSFORMERS,
-    requiredStages,
-    isFlux3,
-  } from '@/types/image'
+  import { TRANSFORMERS, imageStagesFor } from '@/types/image'
   import type { ModelEntry, FeatureSlots } from '@/domain'
   import { getRequestErrorMessage } from '@/utils/request'
 
@@ -215,14 +212,9 @@
     const active = props.models.find(
       ({ id }) => id === draft.value?.fluxModelId,
     )?.purpose
-    return IMAGE_STAGES.filter(
-      ({ purpose }) =>
-        purpose === 'FLUX' ||
-        purpose === 'FLUX_LORA' ||
-        (purpose === 'FLUX_PUP' && isFlux3(active)) ||
-        requiredStages(active).includes(purpose),
-    ).map((stage) => ({
+    return imageStagesFor(active).map((stage) => ({
       ...stage,
+      hint: stage.hint && t(stage.hint),
       label: stage.field === 'fluxModelId' ? 'fluxTransformer' : stage.label,
       models: props.models.filter(({ purpose }) =>
         stage.field === 'fluxModelId'

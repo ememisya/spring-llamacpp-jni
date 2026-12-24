@@ -457,7 +457,7 @@ describe('ChatLoadModel.vue', () => {
         ]),
       )
       const concurrent = wrapper
-        .getComponent({ name: 'ModelChatParams' })
+        .getComponent({ name: 'TtsModelParams' })
         .getComponent(VNumberInput)
       expect(concurrent.props('modelValue')).toBe(2)
       await concurrent.vm.$emit('update:modelValue', 1)
@@ -522,6 +522,137 @@ describe('ChatLoadModel.vue', () => {
       wrapper.unmount()
       api.restore()
       serverLimit.mockRestore()
+    }
+  })
+
+  it('discards uncommitted scene edits when switching registrations with identical defaults', async () => {
+    const models = [97, 98].map((id) => ({
+      ...defaultProps.models[0],
+      id,
+      purpose: 'SCENE_PROMPT' as const,
+      scenePromptParams: {
+        systemMessage: '${chatModelSystemMessage}',
+        imagePromptGenerationMessage: 'Describe the scene',
+      },
+    }))
+    const wrapper = mount(ChatLoadModel, {
+      props: {
+        models,
+        activeModelId: null,
+        readModelParams: async () => chatSettings,
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      wrapper.vm.openParameters(models[0].id)
+      await flushPromises()
+      const field = wrapper.getComponent(VTextarea).get('textarea')
+      field.element.value = 'Unsaved instructions'
+      await field.trigger('input')
+      wrapper.vm.openParameters(models[1].id)
+      await flushPromises()
+      expect(
+        wrapper.getComponent(VTextarea).get('textarea').element.value,
+      ).toBe(models[1].scenePromptParams.systemMessage)
+      expect(wrapper.emitted('params-saved')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('edits both scene instructions with the chat sampler controls', async () => {
+    const scene = {
+      ...defaultProps.models[0],
+      id: 97,
+      label: 'Scene',
+      purpose: 'SCENE_PROMPT' as const,
+      scenePromptParams: {
+        systemMessage: '${chatModelSystemMessage}',
+        imagePromptGenerationMessage: 'Describe the scene',
+      },
+    }
+    const api = new MockAdapter(request)
+    const url = '/model-entries/' + scene.id
+    let saved = { ...scene.scenePromptParams }
+    api.onPatch(url).reply(({ data }) => {
+      const [{ path, value }] = JSON.parse(data)
+      saved = { ...saved, [path.split('/').at(-1)]: value }
+      return [200, { ...scene, scenePromptParams: saved }]
+    })
+    const saveModelParams = vi.fn().mockResolvedValue(undefined)
+    const wrapper = mount(ChatLoadModel, {
+      props: {
+        ...defaultProps,
+        models: [...defaultProps.models, scene],
+        readModelParams: async () => ({
+          ...chatSettings,
+          systemMessage: 'Separate generic profile',
+        }),
+        saveModelParams,
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      wrapper.vm.openParameters(scene.id)
+      await flushPromises()
+      const [system, instruction] = wrapper.findAllComponents(VTextarea)
+      expect(system.props('label')).toBe('Scene prompt system message')
+      expect(system.get('textarea').element.value).toBe(
+        '${chatModelSystemMessage}',
+      )
+      expect(system.props('hint')).toContain('${chatModelSystemMessage}')
+      expect(instruction.props('label')).toBe('Image prompt generation message')
+      expect(instruction.get('textarea').element.value).toBe(
+        'Describe the scene',
+      )
+      expect(wrapper.text()).toMatch(/temperature/i)
+      await system.get('textarea').setValue('Only return the caption')
+      await flushPromises()
+      await instruction.get('textarea').setValue('Describe the landscape')
+      await flushPromises()
+      expect(
+        api.history.patch.map(({ url, data }) => [url, JSON.parse(data)]),
+      ).toEqual([
+        [
+          url,
+          [
+            {
+              op: 'replace',
+              path: '/scenePromptParams/systemMessage',
+              value: 'Only return the caption',
+            },
+          ],
+        ],
+        [
+          url,
+          [
+            {
+              op: 'replace',
+              path: '/scenePromptParams/imagePromptGenerationMessage',
+              value: 'Describe the landscape',
+            },
+          ],
+        ],
+      ])
+      expect(saveModelParams).not.toHaveBeenCalled()
+      expect(system.get('textarea').element.value).toBe(
+        'Only return the caption',
+      )
+      expect(instruction.get('textarea').element.value).toBe(
+        'Describe the landscape',
+      )
+      const temperature = wrapper
+        .findAllComponents(VNumberInput)
+        .find((field) => field.props('label') === 'Temperature')!
+      temperature.vm.$emit('update:modelValue', 0.27)
+      await flushPromises()
+      expect(saveModelParams.mock.calls).toEqual([
+        [scene.id, { temperature: 0.27 }],
+      ])
+      expect(api.history.patch).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+      api.restore()
     }
   })
 

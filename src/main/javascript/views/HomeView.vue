@@ -77,44 +77,6 @@
       </template>
     </SideDrawer>
 
-    <div v-if="connectionError" class="pa-4">
-      <v-alert
-        variant="tonal"
-        type="warning"
-        :title="t('backendConnectionTitle')"
-      >
-        <div class="d-flex align-center flex-wrap ga-3">
-          {{ connectionError }}
-          <v-btn
-            size="small"
-            variant="text"
-            :loading="requestPending"
-            @click="retryConnection"
-          >
-            {{ t('retryConnection') }}
-          </v-btn>
-        </div>
-      </v-alert>
-    </div>
-    <div
-      v-else-if="catalogReady && chatModelId === null && !imageMode"
-      class="pa-4"
-    >
-      <v-alert variant="tonal" type="info">
-        <div class="d-flex align-center flex-wrap ga-3">
-          {{ t('noChatModel') }}
-          <v-btn
-            size="small"
-            variant="text"
-            data-drawer-toggle
-            @click="drawer = true"
-          >
-            {{ t('configureModels') }}
-          </v-btn>
-        </div>
-      </v-alert>
-    </div>
-
     <ChatMessages
       ref="chatMessagesRef"
       :messages="messages"
@@ -137,6 +99,45 @@
       @finish-editing-message="finishEditingMessage"
       @cancel-generation="cancelGeneration"
     />
+
+    <div v-if="connectionError" class="pa-4">
+      <v-alert
+        variant="tonal"
+        type="warning"
+        :title="t('backendConnectionTitle')"
+      >
+        <div class="d-flex align-center flex-wrap ga-3">
+          {{ connectionError }}
+          <v-btn
+            size="small"
+            variant="text"
+            :loading="requestPending"
+            @click="retryConnection"
+          >
+            {{ t('retryConnection') }}
+          </v-btn>
+        </div>
+      </v-alert>
+    </div>
+
+    <div
+      v-else-if="catalogReady && chatModelId === null && !imageMode"
+      class="pa-4"
+    >
+      <v-alert variant="tonal" type="info">
+        <div class="d-flex align-center flex-wrap ga-3">
+          {{ t('noChatModel') }}
+          <v-btn
+            size="small"
+            variant="text"
+            data-drawer-toggle
+            @click="drawer = true"
+          >
+            {{ t('configureModels') }}
+          </v-btn>
+        </div>
+      </v-alert>
+    </div>
 
     <v-dialog :model-value="encoderLimit !== null" persistent max-width="520">
       <v-card v-if="encoderLimit" :title="t('encoderContextTitle')">
@@ -217,9 +218,12 @@
             ref="chatInput"
             v-model:image="imageMode"
             :transformer="transformer"
+            :scene-prompt="scenePrompt"
+            :has-scene="!!sceneMessages.length"
             :disabled="inputDisabled"
             :chat-unavailable="chatModelId === null"
             @send-message="sendMessage"
+            @draw-scene="drawScene"
           />
         </template>
         <template #append>
@@ -272,6 +276,7 @@
     ChatRequest,
     SaveChatStateRequest,
     ImageRequest,
+    ScenePromptRequest,
     SpeechModels,
     TtsClipRequest,
   } from '@/model'
@@ -304,7 +309,6 @@
     synthesizeSpeechClip,
     synthesizeSpeechStream,
     completeChat,
-    generateImage,
     summarizeChat,
     type ChatTurnStep,
     type EncoderContextLimit,
@@ -330,6 +334,7 @@
   import {
     createChatTurn,
     createImageTurn,
+    type ImageTurn,
     type PendingTurn,
     readChatTurn,
     saveChatTurn,
@@ -337,6 +342,7 @@
     type ChatTurnFeatures,
     type ChatTurnProgress,
   } from '@/utils/chat-turn'
+  import { generateImageTurn, imageProgress } from '@/utils/image-turn'
   import { cacheMessageMedia } from '@/plugins/message-media'
   import {
     getTtsDescriptionRules,
@@ -404,9 +410,7 @@
   const typingProgress = computed<ChatTurnProgress | null>(
     () =>
       replyProgress.value ??
-      (activeTurn.value?.image
-        ? { stage: 'generatingImage', text: activeTurn.value.text }
-        : null),
+      (activeTurn.value?.image ? imageProgress(activeTurn.value) : null),
   )
   const preparingTurn = ref(false)
   const requestConfigured = ref(false)
@@ -509,14 +513,39 @@
   const transformer = computed(() =>
     availableTransformer(models.value, imageSlots.value),
   )
+  const scenePrompt = computed(() =>
+    models.value.some(
+      ({ id, purpose }) =>
+        purpose === 'SCENE_PROMPT' &&
+        id === imageSlots.value?.scenePromptModelId,
+    ),
+  )
+  const sceneMessages = computed(() =>
+    scenePrompt.value
+      ? chatPrompt(
+          '',
+          messages.value,
+          summaries.value,
+          summaryParams.value.role,
+        ).filter(({ content }) => content.trim())
+      : [],
+  )
   watch(
     () =>
       models.value
-        .filter(({ purpose }) => purpose.startsWith('FLUX'))
+        .filter(
+          ({ purpose }) =>
+            purpose.startsWith('FLUX') || purpose === 'SCENE_PROMPT',
+        )
         .map(({ id, purpose, path }) => [id, purpose, path].join(':'))
         .join('|'),
     async (_, __, onCleanup) => {
-      if (!models.value.some(({ purpose }) => TRANSFORMERS.includes(purpose))) {
+      if (
+        !models.value.some(
+          ({ purpose }) =>
+            TRANSFORMERS.includes(purpose) || purpose === 'SCENE_PROMPT',
+        )
+      ) {
         imageSlots.value = null
         return
       }
@@ -730,7 +759,17 @@
     })
   }
 
-  async function sendMessage(input: string | ImageRequest) {
+  function drawScene() {
+    return sendMessage({
+      messages: sceneMessages.value,
+      chatModelSystemMessage:
+        chatModelId.value === null ? null : modelSettings.value.systemMessage,
+    })
+  }
+
+  async function sendMessage(
+    input: string | ImageRequest | ScenePromptRequest,
+  ) {
     const modelId = chatModelId.value
     if (
       requestPending.value ||
@@ -948,6 +987,33 @@
     }
   }
 
+  async function renderImageTurn(
+    turn: ImageTurn,
+    step: ChatTurnStep,
+    assistantId: string,
+  ) {
+    const { signal } = step
+    const progress = reactive(imageProgress(turn))
+    replyProgress.value = progress
+    scrollToBottom('chat-messages')
+
+    const imagePng = await generateImageTurn(turn, step, progress)
+    signal.throwIfAborted()
+    const media = {
+      imagePng,
+      ...(turn.references?.length && { imageReferences: turn.references }),
+    }
+    await cacheMessageMedia(assistantId, media)
+    signal.throwIfAborted()
+    chat.addMessage({
+      id: assistantId,
+      role: 'assistant',
+      content: t('generatedImage'),
+      imageDetails: { ...turn.settings, prompt: turn.text },
+      ...media,
+    })
+  }
+
   async function doChatFlow(turn: PendingTurn) {
     if (turnAbort.signal.aborted || runningTurn) return
     const controller = new AbortController()
@@ -973,40 +1039,7 @@
       )
         return
       if (turn.image) {
-        const progress = reactive<ChatTurnProgress>({
-          stage: 'generatingImage',
-          text: turn.text,
-        })
-        replyProgress.value = progress
-        scrollToBottom('chat-messages')
-        const { negativePrompt, imageToImage } = turn.settings ?? {}
-        const imagePng = await generateImage(
-          {
-            prompt: turn.text,
-            ...(turn.references?.length && { references: turn.references }),
-            ...(negativePrompt && { negativePrompt }),
-            ...(imageToImage != null && { imageToImage }),
-          },
-          step,
-          (update, stalled) => {
-            progress.image = update
-            progress.stalled = stalled
-          },
-        )
-        signal.throwIfAborted()
-        const media = {
-          imagePng,
-          ...(turn.references?.length && { imageReferences: turn.references }),
-        }
-        await cacheMessageMedia(assistantId, media)
-        signal.throwIfAborted()
-        chat.addMessage({
-          id: assistantId,
-          role: 'assistant',
-          content: t('generatedImage'),
-          imageDetails: { ...turn.settings, prompt: turn.text },
-          ...media,
-        })
+        await renderImageTurn(turn, step, assistantId)
         shouldPlayBeep = true
         return
       }

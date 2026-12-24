@@ -24,6 +24,9 @@ enum FeatureSlot {
     /** Optional chat summary model. */
     SUMMARY(ModelPurpose.SUMMARY, FeatureSlotsRequest::summaryModelId,
             FeatureSlots::getSummaryModel, FeatureSlots::setSummaryModel),
+    /** Optional chat model for Draw Scene. */
+    SCENE_PROMPT(ModelPurpose.SCENE_PROMPT, FeatureSlotsRequest::scenePromptModelId,
+            FeatureSlots::getScenePromptModel, FeatureSlots::setScenePromptModel),
     /** FLUX.3 Qwen3-VL encoder. */
     FLUX_ENCODER(ModelPurpose.FLUX_ENCODER, FeatureSlotsRequest::fluxEncoderId,
             FeatureSlots::getFluxEncoder, FeatureSlots::setFluxEncoder),
@@ -85,7 +88,7 @@ enum FeatureSlot {
     static void fillAvailable(final FeatureSlots slots, final ModelEntry entry) {
         final ModelPurpose role = entry.getPurpose().slotPurpose();
         for (final FeatureSlot slot : values()) {
-            if (slot.purpose == role && slot != SUMMARY && slot.read.apply(slots) == null) {
+            if (slot.purpose == role && slot != SUMMARY && slot != SCENE_PROMPT && slot.read.apply(slots) == null) {
                 slot.assign.accept(slots, entry);
             }
         }
@@ -136,7 +139,8 @@ enum FeatureSlot {
     private static FeatureSlotsRequest request(final SpeechScope encoder, final SpeechScope speech,
             final FeatureLoadOrder order, final Function<FeatureSlot, Long> id) {
         return new FeatureSlotsRequest(id.apply(BERT_ENCODER), id.apply(T5_ENCODER), id.apply(TTS),
-                encoder, speech, order, id.apply(SUMMARY), id.apply(FLUX_ENCODER), id.apply(FLUX),
+                encoder, speech, order, id.apply(SUMMARY), id.apply(SCENE_PROMPT),
+                id.apply(FLUX_ENCODER), id.apply(FLUX),
                 id.apply(FLUX_VAE), id.apply(FLUX_CLIP), id.apply(FLUX_T5), id.apply(FLUX_MISTRAL),
                 id.apply(FLUX_QWEN), id.apply(FLUX_1_VAE), id.apply(FLUX_PUP), id.apply(FLUX_LORA));
     }

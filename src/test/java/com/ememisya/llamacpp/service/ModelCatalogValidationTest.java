@@ -77,6 +77,18 @@ class ModelCatalogValidationTest {
                 .getStatusCode());
     }
 
+    /** The scene model uses chat loading defaults but is only selected through its slot. */
+    @Test
+    void keepsTheSceneModelSeparateFromChatSelection() {
+        when(models.save(any(ModelEntry.class))).thenAnswer(call -> call.getArgument(0));
+        final var scene = catalog.save(null, new ModelEntryRequest("Scene", "scene.gguf", null, ModelPurpose.SCENE_PROMPT));
+        ReflectionTestUtils.setField(scene, "id", 5L);
+        when(models.listWorkingModels()).thenReturn(List.of(scene));
+        assertEquals(0, scene.getGpuLayers());
+        assertNull(catalog.defaultModelId());
+        assertNull(catalog.getFeatureSlots().getScenePromptModel());
+    }
+
     /** Falls back to the first registration when no chat model is available. */
     @Test
     void picksTheFirstSpeechModelInAnEncoderOnlyCatalog() {

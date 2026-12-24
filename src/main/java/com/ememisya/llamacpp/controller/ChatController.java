@@ -3,6 +3,7 @@ package com.ememisya.llamacpp.controller;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ImageRequest;
+import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
 import com.ememisya.llamacpp.model.ClassifierRequest;
@@ -73,6 +74,21 @@ public class ChatController extends AbstractApplicationController {
         // Reject disabled inference before reserving a turn slot.
         final LlamaCppService backend = requireBackend();
         return turns.complete(turnId, onPiece -> backend.generate(requestBody, onPiece));
+    }
+
+    /**
+     * Writes the image prompt once, even if the browser reconnects during Draw Scene.
+     * @param requestBody current conversation
+     * @param turnId browser turn identifier
+     * @param serverId instance that owns the turn
+     * @return image prompt before optional expansion
+     */
+    @PostMapping(value = "/turns/{turnId}/scene-prompt", produces = MediaType.TEXT_PLAIN_VALUE)
+    public String postScenePrompt(@RequestBody final ScenePromptRequest requestBody, @PathVariable final UUID turnId,
+            @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
+        turns.requireServer(serverId);
+        final LlamaCppService backend = requireBackend();
+        return turns.run(turnId, "scene-prompt", 0, () -> backend.generateScenePrompt(requestBody));
     }
 
     /**

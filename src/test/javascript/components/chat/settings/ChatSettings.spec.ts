@@ -3,11 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { VNumberInput } from 'vuetify/components'
 import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
 import ModelChatParams from '@/components/chat/settings/ModelChatParams.vue'
-import {
-  DEFAULT_SUMMARY_PARAMS,
-  DEFAULT_TTS_PARAMS,
-  type ModelChatSettings,
-} from '@/types'
+import type { ModelChatSettings } from '@/types'
 
 describe('ChatSettings.vue', () => {
   const settings: ModelChatSettings = {
@@ -64,11 +60,8 @@ describe('ChatSettings.vue', () => {
     const current = { ...settings, [key]: 15 }
     const wrapper = mount(ModelChatParams, {
       props: {
-        modelId: 42,
         settings: current,
         purpose: 'CHAT',
-        summaryParams: DEFAULT_SUMMARY_PARAMS,
-        ttsParams: DEFAULT_TTS_PARAMS,
       },
     })
     const numberInput = wrapper

@@ -8,18 +8,24 @@ import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.FeatureLoadOrder;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
+import com.ememisya.llamacpp.domain.ScenePromptParams;
 import com.ememisya.llamacpp.jni.LlamaCpp;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
+import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.model.TtsStreamClip;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import javax.imageio.ImageIO;
 import java.nio.ByteBuffer;
@@ -43,6 +49,7 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -68,6 +75,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 
@@ -92,6 +101,80 @@ class LlamaCppServiceTest {
         ReflectionTestUtils.setField(service, "llama", bridge);
     }
 
+    /** Draw Scene uses its own profile and discards images and model reasoning. */
+    @Test
+    void generatesSceneCaptionFromConversation() {
+        final var scene = model(21L, ModelPurpose.SCENE_PROMPT);
+        scene.configure("Scene", fixture.toString(), 3, ModelPurpose.SCENE_PROMPT);
+        final var profile = new ChatParams();
+        ReflectionTestUtils.setField(scene, "scenePromptParams",
+                new ScenePromptParams("Caption only: ${chatModelSystemMessage}", "Describe the scene"));
+        profile.setSystemMessage("Unrelated chat setting");
+        profile.setMaxTokens(333);
+        when(catalog.requireScenePromptModel()).thenReturn(new ModelCatalogService.PromptModel(scene, profile));
+        when(bridge.loadModel(scene.getPath(), 3)).thenReturn(21L);
+        final var image = new ChatMessage(ChatMessageRole.ASSISTANT, "Previous image");
+        image.setImagePng("png");
+        final var request = new ScenePromptRequest(List.of(new ChatMessage(ChatMessageRole.SYSTEM, "Earlier context"),
+                image, new ChatMessage(ChatMessageRole.USER, "Where are we?"),
+                new ChatMessage(ChatMessageRole.ASSISTANT, "At sea.")), "Ship $1");
+        when(bridge.generateChat(eq(21L), any(), any(), isNull())).thenAnswer(call -> {
+            final List<ChatMessage> messages = call.getArgument(2);
+            assertEquals(333, call.getArgument(1, ChatParams.class).getMaxTokens());
+            assertEquals(List.of("Caption only: Ship $1\n\nEarlier context", "Where are we?", "At sea.", "Describe the scene"),
+                    messages.stream().map(ChatMessage::getContent).toList());
+            assertEquals(List.of(ChatMessageRole.SYSTEM, ChatMessageRole.USER, ChatMessageRole.ASSISTANT, ChatMessageRole.USER),
+                    messages.stream().map(ChatMessage::getRole).toList());
+            return "<think>reasoning</think>  A tall ship  ";
+        }).thenReturn("<think>unfinished");
+        assertEquals("A tall ship", service.generateScenePrompt(request));
+        assertEquals("Caption only: ${chatModelSystemMessage}", scene.getScenePromptParams().systemMessage());
+        assertEquals("Unrelated chat setting", profile.getSystemMessage());
+        assertThrows(IllegalStateException.class, () -> service.generateScenePrompt(request));
+        verify(bridge, times(2)).freeModel(21L);
+        service.shutdown();
+    }
+
+    /**
+     * The upsampler receives text alone. The initial image and adapter go to FLUX.
+     * @param directory temporary model directory
+     * @throws IOException if the input fixtures cannot be created
+     */
+    @Test
+    void expandsOnlyTheCaptionForImageToImage(@TempDir final Path directory) throws IOException {
+        final String path = fixture.toString();
+        final String t5 = Files.createFile(directory.resolve("t5.safetensors")).toString();
+        final var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB), "png", png);
+        final var request = new ImageRequest("A tall ship", null, List.of(Base64.getEncoder().encodeToString(png.toByteArray())), true);
+        final var transformer = new ModelEntry("Image", path, -1, ModelPurpose.FLUX_1);
+        ReflectionTestUtils.setField(transformer, "fluxParams", new FluxParams(64, 64, 4, 12.5f, 3.5f, null));
+        final var pup = new ModelEntry("PUP", path, 2, ModelPurpose.FLUX_PUP);
+        final var lora = new ModelEntry("Adapter", path, 0, ModelPurpose.FLUX_LORA);
+        ReflectionTestUtils.setField(lora, "adapterWeight", 0.5f);
+        final var profile = new ChatParams();
+        when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
+                new ModelEntry("T5", t5, 12, ModelPurpose.FLUX_T5), transformer,
+                new ModelEntry("VAE", path, 0, ModelPurpose.FLUX_1_VAE), 512,
+                new ModelEntry("CLIP", path, 0, ModelPurpose.FLUX_CLIP), new ModelCatalogService.PromptModel(pup, profile), lora));
+        when(bridge.loadPromptUpsampler(path, 2)).thenReturn(9L);
+        when(bridge.generateChat(eq(9L), eq(profile), any(), isNull())).thenAnswer(call -> {
+            final List<ChatMessage> messages = call.getArgument(2);
+            assertEquals(List.of("A tall ship"), messages.stream().map(ChatMessage::getContent).toList());
+            return "A tall ship at sunset";
+        });
+        final String caption = "A tall ship at sunset";
+        when(bridge.generateImage(any(), any(), any(), eq(caption.getBytes(StandardCharsets.UTF_8)),
+                eq(64), eq(64), eq(4), eq(12.5f), eq(512), eq(12), eq(-1), anyInt(), eq(1), eq(3.5f),
+                eq(path.getBytes(StandardCharsets.UTF_8)), eq(0.5f), any(), eq(ClipTokenizer.encode(caption)),
+                argThat(images -> images.length == 1 && images[0].length == 64 * 64 + 2),
+                argThat(tokenizer -> tokenizer.length > 0), eq(32768), eq(true), eq(0.75f),
+                any(), any())).thenReturn(new int[64 * 64]);
+        assertTrue(service.generateImage(request, ignored -> { }).startsWith("iVBOR"));
+        verify(bridge).freeModel(9L);
+        service.shutdown();
+    }
+
     /** Verifies that both guidance inputs and the graph budget cross the JNI boundary. */
     @Test
     void forwardsKleinBaseConditioning() {
@@ -99,7 +182,7 @@ class LlamaCppServiceTest {
         ReflectionTestUtils.setField(model, "fluxParams", new FluxParams(64, 64, 5, 16, 4, 7, 65536, 0.6f));
         when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
                 new ModelEntry("Qwen", fixture.toString(), -1, ModelPurpose.FLUX_ENCODER), model,
-                new ModelEntry("VAE", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 512, null, null, null, null));
+                new ModelEntry("VAE", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 512, null, null, null));
         when(bridge.generateImage(any(), any(), any(), eq("Sky".getBytes(StandardCharsets.UTF_8)),
                 eq(64), eq(64), eq(5), eq(16f), eq(512), eq(-1), eq(-1), eq(7), eq(3), eq(4f),
                 any(), eq(1f), any(), any(), any(), any(), eq(65536), eq(false), eq(0.6f),
@@ -136,7 +219,7 @@ class LlamaCppServiceTest {
         when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
                 new ModelEntry("Encoder", fixture.toString(), 12, ModelPurpose.FLUX_ENCODER), transformer,
                 new ModelEntry("Decoder", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 320,
-                null, null, null, null));
+                null, null, null));
         final int[] pixels = new int[64 * 64];
         pixels[0] = 0x987654;
         when(bridge.generateImage(any(), any(), any(), eq("🌲".getBytes(StandardCharsets.UTF_8)),
@@ -162,7 +245,7 @@ class LlamaCppServiceTest {
                 new ModelEntry("Encoder", fixture.toString(), -1, ModelPurpose.FLUX_ENCODER),
                 new ModelEntry("Image", fixture.toString(), -1, ModelPurpose.FLUX),
                 new ModelEntry("Decoder", "missing.safetensors", -1, ModelPurpose.FLUX_VAE), 320,
-                null, null, null, null));
+                null, null, null));
         assertTrue(assertThrows(IllegalStateException.class, () -> service.generateImage(new ImageRequest("sky", null, List.of(), false), ignored -> { }))
                 .getMessage().contains("Decoder"));
         assertThrows(IllegalArgumentException.class, () -> new FluxParams(513, 512, 16, 16, 1, null));

@@ -6,6 +6,7 @@ import type { ChatTurnPreview } from '@/model/chat-turn-preview'
 import type { ClassifierRequest } from '@/model/classifier-request'
 import type { ImageProgress } from '@/model/image-progress'
 import type { ImageRequest } from '@/model/image-request'
+import type { ScenePromptRequest } from '@/model/scene-prompt-request'
 import type { SummaryRequest } from '@/model/summary-request'
 import type { TtsClipRequest } from '@/model/tts-clip-request'
 import type { TtsStreamRequest } from '@/model/tts-stream-request'
@@ -175,6 +176,28 @@ export function getImageProgress(
       method: 'GET',
       url: `/v1/chat/turns/${encodeURIComponent(turnId)}/image/progress`,
       headers: { 'X-Chat-Server': serverId },
+    },
+    options,
+  )
+}
+
+/**
+ * HTTP POST /v1/chat/turns/{turnId}/scene-prompt
+ * Java method: com.ememisya.llamacpp.controller.ChatController.postScenePrompt
+ */
+export function postScenePrompt(
+  turnId: string,
+  requestBody: ScenePromptRequest,
+  serverId: string,
+  options?: RequestOptions,
+): Promise<string> {
+  return sendRequest<string>(
+    {
+      method: 'POST',
+      url: `/v1/chat/turns/${encodeURIComponent(turnId)}/scene-prompt`,
+      data: requestBody,
+      headers: { 'X-Chat-Server': serverId },
+      responseType: 'text',
     },
     options,
   )

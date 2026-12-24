@@ -68,6 +68,10 @@ public class ModelEntry {
     @Embedded
     private SummaryParams summaryParams;
 
+    /** Instructions available to scene prompt registrations. */
+    @Embedded
+    private ScenePromptParams scenePromptParams;
+
     /** Settings available to speech registrations. */
     @Embedded
     private TtsParams ttsParams;
@@ -204,6 +208,12 @@ public class ModelEntry {
         return purpose != ModelPurpose.SUMMARY ? null : summaryParams == null ? SummaryParams.DEFAULTS : summaryParams;
     }
 
+    /** @return Draw Scene instructions only for a scene prompt registration */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public @Nullable ScenePromptParams getScenePromptParams() {
+        return purpose != ModelPurpose.SCENE_PROMPT ? null : scenePromptParams == null ? ScenePromptParams.DEFAULTS : scenePromptParams;
+    }
+
     /**
      * Resolves the speech profile, supplying defaults for a new Parler model.
      *
@@ -233,6 +243,7 @@ public class ModelEntry {
      */
     public void copyModelParams(final ModelEntry source) {
         summaryParams = source.getSummaryParams();
+        scenePromptParams = source.getScenePromptParams();
         ttsParams = source.getTtsParams();
         fluxParams = source.getFluxParams();
         adapterWeight = source.getAdapterWeight();

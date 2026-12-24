@@ -6,6 +6,7 @@ export type ModelPurpose =
   | 'T5_ENCODER'
   | 'TTS'
   | 'SUMMARY'
+  | 'SCENE_PROMPT'
   | 'FLUX_ENCODER'
   | 'FLUX'
   | 'FLUX_VAE'

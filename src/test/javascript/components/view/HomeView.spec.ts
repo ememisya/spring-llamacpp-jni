@@ -15,7 +15,7 @@ import ChatLoadModel from '@/components/chat/settings/ChatLoadModel.vue'
 import ChatFlowDialog from '@/components/chat/settings/ChatFlowDialog.vue'
 import FeatureSlotsDialog from '@/components/chat/settings/FeatureSlotsDialog.vue'
 import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
-import ModelChatParams from '@/components/chat/settings/ModelChatParams.vue'
+import SummaryModelParams from '@/components/chat/settings/SummaryModelParams.vue'
 
 import * as chatApi from '@/utils/chat-inference'
 import * as modelApi from '@/api/model-entry'
@@ -126,6 +126,7 @@ const disabledSpeech: FeatureSlots = {
   fluxT5Id: null,
   fluxMistralId: null,
   fluxQwenId: null,
+  scenePromptModelId: null,
   fluxPupId: null,
   fluxLoraId: null,
   encoderScope: 'PER_RESPONSE',
@@ -465,10 +466,9 @@ describe('HomeView.vue', () => {
         .trigger('click')
       await flushPromises()
       expect(wrapper.get('.parameters-only').text()).toContain('Renamed model')
-      const editor = wrapper.getComponent(ModelChatParams)
-      expect(editor.props('modelId')).toBe(model.id)
-      expect(editor.props('summaryParams')?.batchPercent).toBe(30)
-      editor.vm.$emit('update:summaryParams', updated)
+      const editor = wrapper.getComponent(SummaryModelParams)
+      expect(editor.props('params').batchPercent).toBe(30)
+      editor.vm.$emit('update:params', updated)
       await flushPromises()
       expect(mockAxios.history.patch[0]?.url).toBe('/model-entries/51')
       expect(JSON.parse(mockAxios.history.patch[0]!.data)).toEqual([
@@ -1513,6 +1513,186 @@ describe('HomeView.vue', () => {
     })
   })
 
+  it('draws the current text scene as one resumable image turn and keeps drafts', async () => {
+    const scene = { ...chatModel, id: 24, purpose: 'SCENE_PROMPT' }
+    const slots = {
+      ...disabledSpeech,
+      fluxModelId: 21,
+      fluxMistralId: 22,
+      fluxVaeId: 23,
+    }
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [
+        chatModel,
+        scene,
+        { ...chatModel, id: 21, purpose: 'FLUX_2' },
+        { ...chatModel, id: 22, purpose: 'FLUX_MISTRAL' },
+        { ...chatModel, id: 23, purpose: 'FLUX_VAE' },
+      ])
+    mockAxios.onGet('/feature-slots').reply(200, slots)
+    const sceneResponse = deferred<[number, string]>()
+    const imageResponse = deferred<[number, string]>()
+    mockAxios.onPost(/\/scene-prompt$/).reply(() => sceneResponse.promise)
+    mockAxios.onPost(/\/image$/).reply(() => imageResponse.promise)
+    chat.messages = [
+      { id: 1, role: 'user', content: 'Previous turn' },
+      {
+        id: 2,
+        role: 'assistant',
+        content: 'Generated image',
+        imageDetails: { prompt: 'Previous prompt' },
+      },
+      { id: 3, role: 'user', content: 'Look up' },
+      { id: 4, role: 'assistant', content: 'A hawk circles above.' },
+    ]
+    chat.summaries = [
+      { id: 'summary', content: 'We are in the hills.', messageIds: [1] },
+    ]
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const input = wrapper.getComponent(ChatInput)
+    const dialog = wrapper.getComponent(FeatureSlotsDialog)
+    expect(input.find('.draw-scene').exists()).toBe(false)
+    await dialog.vm.$emit('slots-saved', {
+      ...slots,
+      scenePromptModelId: scene.id,
+    })
+    const field = input.get<HTMLInputElement>('input[type="text"]')
+    catalog.modelSettings.systemMessage = 'Set the scene in the mountains.'
+    await field.setValue('unsent draft')
+    const [textTab, imageTab] = input.findAll('[role="tab"]')
+    await imageTab.trigger('click')
+    await field.setValue('unsent image prompt')
+    await textTab.trigger('click')
+    await input.get('.draw-scene').trigger('click')
+    await flushPromises()
+    const turn = readChatTurn()!
+    expect(wrapper.get('#chat-messages').text()).toContain(
+      'Writing an image prompt',
+    )
+    expect(input.get('.draw-scene').attributes('disabled')).toBeDefined()
+    expect(
+      mockAxios.history.post.some(({ url }) => url?.endsWith('/image')),
+    ).toBe(false)
+    const request = mockAxios.history.post.find(({ url }) =>
+      url?.endsWith('/scene-prompt'),
+    )!
+    expect(request.url).toBe('/chat/turns/' + turn.id + '/scene-prompt')
+    expect(JSON.parse(request.data)).toEqual({
+      chatModelSystemMessage: 'Set the scene in the mountains.',
+      messages: [
+        { role: 'user', content: 'We are in the hills.' },
+        { role: 'user', content: 'Look up' },
+        { role: 'assistant', content: 'A hawk circles above.' },
+      ],
+    })
+    sceneResponse.resolve([200, '  A hawk over the hills\n'])
+    await flushPromises()
+    const image = mockAxios.history.post.find(({ url }) =>
+      url?.endsWith('/image'),
+    )!
+    expect(image.url).toBe('/chat/turns/' + turn.id + '/image')
+    expect(JSON.parse(image.data)).toEqual({ prompt: 'A hawk over the hills' })
+    expect(readChatTurn()).not.toHaveProperty('scene')
+    imageResponse.resolve([200, 'iVBORw0KGgo='])
+    await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+    expect(chat.messages).toHaveLength(5)
+    expect(chat.messages.at(-1)?.imageDetails).toMatchObject({
+      modelId: 21,
+      prompt: 'A hawk over the hills',
+    })
+    expect(field.element.value).toBe('unsent draft')
+    expect(input.props('image')).toBe(false)
+    await imageTab.trigger('click')
+    expect(field.element.value).toBe('unsent image prompt')
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
+    await dialog.vm.$emit('slots-saved', slots)
+    expect(input.find('.draw-scene').exists()).toBe(false)
+  })
+
+  it('retries only the image request after the scene prompt has been saved', async () => {
+    const pending = createImageTurn(serverId, {
+      messages: [{ role: 'user', content: 'Look up' }],
+      chatModelSystemMessage: 'At sea',
+    })
+    saveChatTurn(pending)
+    const path = '/chat/turns/' + pending.id
+    mockAxios.onPost(path + '/scene-prompt').reply(200, 'A starry sky')
+    mockAxios.onPost(path + '/image').timeoutOnce()
+    mockAxios.onPost(path + '/image').reply(200, 'iVBORw0KGgo=')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      mountHomeView()
+      await flushPromises()
+      expect(readChatTurn()).toMatchObject({
+        id: pending.id,
+        text: 'A starry sky',
+      })
+      expect(readChatTurn()).not.toHaveProperty('scene')
+      await vi.advanceTimersByTimeAsync(5000)
+      await flushPromises()
+      await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+      const posts = mockAxios.history.post.filter(({ url }) =>
+        url?.startsWith(path),
+      )
+      expect(posts.map(({ url }) => url)).toEqual([
+        path + '/scene-prompt',
+        path + '/image',
+        path + '/image',
+      ])
+      expect(posts[2].data).toBe(posts[1].data)
+      expect(chat.messages).toHaveLength(2)
+      expect(chat.messages.at(-1)?.imageDetails?.prompt).toBe('A starry sky')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops before image generation when a resumed scene has an empty caption', async () => {
+    const pending = createImageTurn(serverId, {
+      messages: [{ role: 'assistant', content: 'Over the hills' }],
+      chatModelSystemMessage: null,
+    })
+    saveChatTurn(pending)
+    mockAxios
+      .onPost('/chat/turns/' + pending.id + '/scene-prompt')
+      .reply(200, '  ')
+    mountHomeView()
+    await vi.waitFor(() => expect(readChatTurn()).toBeNull())
+    expect(snackbarState.message).toContain('empty prompt')
+    expect(
+      mockAxios.history.post.some(({ url }) => url?.endsWith('/image')),
+    ).toBe(false)
+    expect(chat.requestPending).toBe(false)
+    expect(chat.messages).toHaveLength(1)
+  })
+
+  it('ignores a late scene prompt when Draw Scene is cancelled', async () => {
+    const pending = createImageTurn(serverId, {
+      messages: [{ role: 'user', content: 'Look up' }],
+      chatModelSystemMessage: 'At sea',
+    })
+    saveChatTurn(pending)
+    const response = deferred<[number, string]>()
+    const path = '/chat/turns/' + pending.id
+    mockAxios.onPost(path + '/scene-prompt').reply(() => response.promise)
+    const wrapper = mountHomeView()
+    await flushPromises()
+    expect(wrapper.get('#chat-messages').text()).toContain(
+      'Writing an image prompt',
+    )
+    wrapper.getComponent(ChatMessages).vm.$emit('cancel-generation')
+    response.resolve([200, 'The moon'])
+    await flushPromises()
+    expect(mockAxios.history.delete[0].url).toBe(path + '/generation')
+    expect(
+      mockAxios.history.post.some(({ url }) => url?.endsWith('/image')),
+    ).toBe(false)
+    expect(readChatTurn()).toBeNull()
+    expect(chat.messages).toHaveLength(1)
+  })
+
   it('sends only the image prompt and renders the PNG in the assistant bubble', async () => {
     const response = deferred<[number, string]>()
     const fluxParams = {
@@ -1532,12 +1712,16 @@ describe('HomeView.vue', () => {
         { ...chatModel, id: 21, label: 'Klein', purpose: 'FLUX', fluxParams },
         { ...chatModel, id: 22, purpose: 'FLUX_ENCODER' },
         { ...chatModel, id: 23, purpose: 'FLUX_VAE' },
+        { ...chatModel, id: 24, purpose: 'SCENE_PROMPT' },
+        { ...chatModel, id: 25, purpose: 'FLUX_PUP' },
       ])
     mockAxios.onGet('/feature-slots').reply(200, {
       ...disabledSpeech,
       fluxModelId: 21,
       fluxEncoderId: 22,
       fluxVaeId: 23,
+      scenePromptModelId: 24,
+      fluxPupId: 25,
     })
     mockAxios
       .onPost(/^\/chat\/turns\/[^/]+\/image$/)
@@ -1571,6 +1755,10 @@ describe('HomeView.vue', () => {
     expect(request.url).toBe(`/chat/turns/${turn.id}/image`)
     expect(request.headers?.['X-Chat-Server']).toBe(serverId)
     expect(JSON.parse(request.data)).toEqual({ prompt: 'a red apple' })
+    expect(input.find('.draw-scene').exists()).toBe(true)
+    expect(
+      mockAxios.history.post.some(({ url }) => url?.endsWith('/scene-prompt')),
+    ).toBe(false)
     const png = 'iVBORw0KGgoAAAANSUhEUg=='
     response.resolve([200, png])
     await vi.waitFor(() => expect(readChatTurn()).toBeNull())

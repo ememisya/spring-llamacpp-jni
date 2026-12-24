@@ -7,6 +7,7 @@ import com.ememisya.llamacpp.domain.FluxParams;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageRequest;
+import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SummaryRequest;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Model-free tests for the two image input formats. */
 class ImageInputsTest {
-    /** A mixed transcript supplies only text to chat and summary models. */
+    /** A mixed transcript supplies only text to chat, summary and scene models. */
     @Test
     void excludesImageMessagesFromTextRequests() {
         final var text = new ChatMessage(ChatMessageRole.USER, "Hello");
@@ -37,6 +38,20 @@ class ImageInputsTest {
         chat.setMessages(messages);
         assertEquals(List.of(text), chat.getMessages());
         assertEquals(List.of(text), new SummaryRequest(1, 2, null, messages).messages());
+        assertEquals(List.of(text), new ScenePromptRequest(messages, null).messages());
+        assertThrows(IllegalArgumentException.class, () -> new ScenePromptRequest(List.of(oldImage, image), "System"));
+    }
+
+    /** A system template alone cannot describe the current conversation. */
+    @Test
+    void rejectsMissingOrMalformedSceneContext() {
+        assertThrows(IllegalArgumentException.class, () -> new ScenePromptRequest(null, null));
+        assertThrows(IllegalArgumentException.class, () -> new ScenePromptRequest(Collections.singletonList(null), null));
+        assertThrows(IllegalArgumentException.class, () -> new ScenePromptRequest(List.of(), "System"));
+        for (final var message : List.of(new ChatMessage(null, "A ship"), new ChatMessage(ChatMessageRole.USER, null),
+                new ChatMessage(ChatMessageRole.ASSISTANT, "  \n"))) {
+            assertThrows(IllegalArgumentException.class, () -> new ScenePromptRequest(List.of(message), "System"));
+        }
     }
 
     /** A restored catalog can have a new transformer ID without changing saved data. */

@@ -51,6 +51,18 @@ it('shows model load order on its own tab and saves feature settings on change',
     path: '/ae.safetensors',
     purpose: 'FLUX_VAE',
   }
+  const scene: ModelEntry = {
+    ...bert,
+    id: 21,
+    label: 'Scene',
+    purpose: 'SCENE_PROMPT',
+  }
+  const pup: ModelEntry = {
+    ...bert,
+    id: 22,
+    label: 'Expand',
+    purpose: 'FLUX_PUP',
+  }
   const expected = {
     bertModelId: null,
     t5ModelId: t5.id,
@@ -66,7 +78,8 @@ it('shows model load order on its own tab and saves feature settings on change',
     fluxT5Id: null,
     fluxMistralId: null,
     fluxQwenId: null,
-    fluxPupId: null,
+    scenePromptModelId: scene.id,
+    fluxPupId: pup.id,
     fluxLoraId: null,
     summaryModelId: summary.id,
   } as const
@@ -85,6 +98,7 @@ it('shows model load order on its own tab and saves feature settings on change',
     fluxT5Id: null,
     fluxMistralId: null,
     fluxQwenId: null,
+    scenePromptModelId: null,
     fluxPupId: null,
     fluxLoraId: null,
     summaryModelId: null,
@@ -111,7 +125,18 @@ it('shows model load order on its own tab and saves feature settings on change',
     .mockResolvedValue({ rules: [] })
   const wrapper = mount(FeatureSlotsDialog, {
     props: {
-      models: [bert, t5, parler, alternate, summary, encoder, flux, vae],
+      models: [
+        bert,
+        t5,
+        parler,
+        alternate,
+        summary,
+        encoder,
+        flux,
+        vae,
+        scene,
+        pup,
+      ],
     },
     global: { stubs: { Teleport: true } },
   })
@@ -156,11 +181,24 @@ it('shows model load order on its own tab and saves feature settings on change',
     await flushPromises()
     expect(wrapper.emitted('summary-selected')).toEqual([[summary.id]])
     const imageSelectors = wrapper.findAllComponents(VSelect).slice(4)
-    for (const [index, entry] of [encoder, flux, vae].entries()) {
+    for (const [index, entry] of [encoder, flux, vae, scene, pup].entries()) {
       expect(imageSelectors[index].props('items')).toEqual([entry])
       imageSelectors[index].vm.$emit('update:modelValue', entry.id)
       await flushPromises()
     }
+    const [, , , sceneSelect, pupSelect] = imageSelectors
+    for (const control of [sceneSelect, pupSelect]) {
+      expect(control.props('clearable')).toBe(true)
+      expect(control.props('hint')).toContain('Draw Scene')
+    }
+    pupSelect.vm.$emit('update:modelValue', null)
+    await flushPromises()
+    expect(slots).toMatchObject({
+      scenePromptModelId: scene.id,
+      fluxPupId: null,
+    })
+    pupSelect.vm.$emit('update:modelValue', pup.id)
+    await flushPromises()
     await orderTab.trigger('click')
     expect(
       wrapper.get<HTMLInputElement>('input[value="SEQUENTIAL"]').element
@@ -177,6 +215,10 @@ it('shows model load order on its own tab and saves feature settings on change',
       [[{ op: 'replace', path: '/fluxEncoderId', value: encoder.id }]],
       [[{ op: 'replace', path: '/fluxModelId', value: flux.id }]],
       [[{ op: 'replace', path: '/fluxVaeId', value: vae.id }]],
+      [[{ op: 'replace', path: '/scenePromptModelId', value: scene.id }]],
+      [[{ op: 'replace', path: '/fluxPupId', value: pup.id }]],
+      [[{ op: 'replace', path: '/fluxPupId', value: null }]],
+      [[{ op: 'replace', path: '/fluxPupId', value: pup.id }]],
       [[{ op: 'replace', path: '/loadOrder', value: 'ENCODERS_FIRST' }]],
     ])
     expect(slots).toEqual(expected)
