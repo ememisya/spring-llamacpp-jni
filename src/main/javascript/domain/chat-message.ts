@@ -9,8 +9,9 @@ export interface ChatMessage {
   role: ChatMessageRole
   content: string
   imagePng?: string
-  imageDetails?: ImageDetails
   imageReferences?: string[]
+  audio?: string[]
   emotion?: Record<string, number>
   sentenceEmotions?: ChatSentenceEmotion[]
+  imageDetails?: ImageDetails
 }

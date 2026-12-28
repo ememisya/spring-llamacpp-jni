@@ -1,7 +1,23 @@
 <template>
-  <v-card class="chat-bottom flex-grow-1">
+  <v-card
+    class="chat-bottom flex-grow-1"
+    :class="{ expanded }"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+    @touchcancel="cancelSwipe"
+  >
     <slot name="prepend" />
-    <div class="chat-stats">
+    <v-btn
+      class="usage-toggle"
+      variant="text"
+      :icon="expanded ? 'mdi-chevron-right' : 'mdi-chevron-left'"
+      :aria-label="$t(expanded ? 'hideUsage' : 'showUsage')"
+      :title="$t(expanded ? 'hideUsage' : 'showUsage')"
+      aria-controls="chat-stats"
+      :aria-expanded="expanded"
+      @click="expanded = !expanded"
+    />
+    <div v-show="expanded" id="chat-stats" class="chat-stats">
       <slot name="append" />
       <v-tooltip :text="messagesLength + ' ' + $t('messagesLengthMessage')">
         <template #activator="{ props }">
@@ -25,6 +41,18 @@
 </template>
 
 <script setup lang="ts">
+  import { ref } from 'vue'
+  import { useHorizontalSwipe } from '@/composables/useSwipeRight'
+  const expanded = ref(false)
+  const { onTouchStart, onTouchEnd, cancelSwipe } = useHorizontalSwipe(
+    () => {
+      expanded.value = false
+    },
+    42,
+    () => {
+      expanded.value = true
+    },
+  )
   defineProps<{
     messagesLength: number
     maxTokens: number
@@ -35,7 +63,20 @@
 <style scoped>
   .chat-bottom {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) max(5.5rem, 16.667%);
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr) 2rem;
+  }
+
+  .chat-bottom.expanded {
+    grid-template-columns: minmax(0, 1fr) 2rem clamp(5.75rem, 17%, 12rem);
+  }
+
+  .usage-toggle {
+    align-self: stretch;
+    height: auto;
+    width: 100%;
+    border-radius: 0;
+    touch-action: pan-y;
     min-width: 0;
   }
 

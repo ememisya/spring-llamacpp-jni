@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.jni;
 
 import com.ememisya.llamacpp.domain.ChatMessageRole;
+import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -12,6 +13,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -91,6 +93,8 @@ class LlamaCppNativeValidationTest {
     void countsTokensWithoutModelWeights() {
         final String path = Path.of("src/native/llama.cpp/models/ggml-vocab-bert-bge.gguf").toString();
         bridge.initBackend();
+        final var notifications = new AtomicInteger();
+        LlamaCpp.setMemoryListener(notifications::incrementAndGet);
         try {
             final long tokenizer = bridge.loadTokenizer(path);
             try {
@@ -99,9 +103,35 @@ class LlamaCppNativeValidationTest {
             } finally {
                 bridge.freeModel(tokenizer);
             }
+            assertEquals(2, notifications.get());
         } finally {
+            LlamaCpp.setMemoryListener(null);
             bridge.freeBackend();
         }
+    }
+
+    /** All three speech representations must reject a missing model before allocation. */
+    @Test
+    void checksSpeechHandlesAndProjectorPathsBeforeInference() {
+        final var params = new ChatParams();
+        final var words = List.of(new ChatMessage(ChatMessageRole.USER, "Hello"));
+        assertThrows(IllegalArgumentException.class, () -> bridge.generateSpeech(0, params, words, null, null));
+        assertThrows(IllegalArgumentException.class, () -> bridge.generateSpeech(0, params, words, null,
+                new SpeechOptions.Codebooks(8, -1, 1f)));
+        for (final var type : SpeechOptions.Representation.values()) {
+            assertThrows(IllegalArgumentException.class, () -> bridge.generateSpeech(0, params, words, null,
+                    new SpeechOptions.Projected(type, 0, null)));
+            assertThrows(IllegalArgumentException.class, () -> bridge.loadProjector("", type, false));
+        }
+        assertThrows(IllegalArgumentException.class, () -> bridge.estimateSpeechConcurrency(0, params, 1024, 2, 8, -1));
+        assertDoesNotThrow(() -> bridge.freeProjector(0));
+    }
+
+    /** Rejected paths and layer counts must not trigger file access or GPU fitting. */
+    @Test
+    void rejectsInvalidLoadSettings() {
+        assertThrows(IllegalArgumentException.class, () -> bridge.loadPromptUpsampler("a\0b", -1));
+        assertThrows(IllegalArgumentException.class, () -> bridge.loadModel("unused", -2));
     }
 
     /** Confirms embedding validation crosses JNI as an exception. */

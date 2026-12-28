@@ -1,19 +1,95 @@
 #include "adapter.hpp"
-#include "util/weights.hpp"
+#include <exception>
 
 namespace flux {
 static constexpr size_t max_adapter_bytes = size_t{2} << 30;
 
-static std::string target(std::string key) {
-    for (std::string prefix : {"base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer.", "lora_unet_"}) {
+static std::string unprefixed(std::string key) {
+    for (std::string prefix : {"base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer."}) {
         if (key.rfind(prefix, 0) == 0) key.erase(0, prefix.size());
     }
+    return key;
+}
+
+CheckpointBlend::CheckpointBlend(const std::string & model, llama_jni::Weights source, float scale)
+        : base(model), overlay(std::move(source)), scale(scale) {
+    if (!base.gguf || base.entries.empty()) throw std::invalid_argument("Expected a GGUF transformer");
+    if (!std::isfinite(scale)) throw std::invalid_argument("Invalid checkpoint weight");
+    // Keep the full dotted suffix: a layer's .weight, .bias and .scale are distinct.
+    std::map<std::string, std::string> available;
+    for (const auto & entry : overlay.entries) {
+        if (!available.emplace(unprefixed(entry.first), entry.first).second) {
+            throw std::invalid_argument("Duplicate checkpoint tensor " + entry.first);
+        }
+    }
+    for (const auto & [name, entry] : base.entries) {
+        auto found = available.find(unprefixed(name));
+        if (found == available.end()) throw std::invalid_argument("Missing checkpoint tensor " + name);
+        if (overlay.entries.at(found->second).shape != entry.shape) {
+            throw std::invalid_argument("Checkpoint shape mismatch for " + name);
+        }
+        keys.emplace(name, found->second);
+        available.erase(found);
+    }
+    if (!available.empty()) throw std::invalid_argument("Unmatched checkpoint tensor " + available.begin()->second);
+}
+
+bool CheckpointBlend::direct() const {
+    // Preserve mmap and plan offload using the checkpoint's own quantization.
+    if (scale != 1.f || !overlay.gguf) return false;
+    auto architecture = [](const gguf_context * meta) -> const char * {
+        const auto key = gguf_find_key(meta, "general.architecture");
+        return key >= 0 && gguf_get_kv_type(meta, key) == GGUF_TYPE_STRING ? gguf_get_val_str(meta, key) : nullptr;
+    };
+    const auto * from = architecture(base.gguf.get());
+    const auto * to = architecture(overlay.gguf.get());
+    return from && to && std::strcmp(from, to) == 0 &&
+            std::all_of(keys.begin(), keys.end(), [](const auto & k) { return k.first == k.second; });
+}
+
+void CheckpointBlend::populate(ggml_tensor * dest, const InferenceCheckpoint & checkpoint) {
+    const auto it = keys.find(dest->name);
+    if (it == keys.end()) throw std::invalid_argument("Missing transformer tensor " + std::string(dest->name));
+    base.blend(dest, overlay, it->second, scale, checkpoint);
+}
+
+Model CheckpointBlend::load(Graph & graph, int gpu_layers, const InferenceCheckpoint & checkpoint) {
+    auto params = llama_model_default_params();
+    params.devices = graph.devices;
+    params.n_gpu_layers = graph.gpu ? gpu_layers : 0;
+    params.no_host = true;
+    // llama.cpp catches loader exceptions. Preserve cancellation and tensor
+    // diagnostics across the callback boundary.
+    struct Loader {
+        CheckpointBlend & blend;
+        const InferenceCheckpoint & check;
+        std::exception_ptr error;
+    } loader{*this, checkpoint, {}};
+    auto set = [](ggml_tensor * tensor, void * data) {
+        auto & state = *static_cast<Loader *>(data);
+        try {
+            state.blend.populate(tensor, state.check);
+        } catch (...) {
+            state.error = std::current_exception();
+            throw std::runtime_error("FLUX checkpoint loading interrupted");
+        }
+    };
+    Model model(llama_model_init_from_user(base.gguf.get(), set, &loader, params), llama_model_free);
+    if (loader.error) std::rethrow_exception(loader.error);
+    if (!model) throw std::runtime_error("Failed to load blended FLUX checkpoint");
+    return model;
+}
+
+static std::string target(std::string key) {
+    key = unprefixed(std::move(key));
+    if (key.rfind("lora_unet_", 0) == 0) key.erase(0, 10);
     if (key.size() >= 7 && key.compare(key.size()-7, 7, ".weight") == 0) key.resize(key.size()-7);
     std::replace(key.begin(), key.end(), '.', '_');
     return key;
 }
 
-Adapter::Adapter(const std::string & path, float scale, Graph & graph, const InferenceCheckpoint & checkpoint) {
+Adapter::Adapter(const std::string & path, float scale, Graph & graph, const InferenceCheckpoint & checkpoint,
+        const std::string & model) {
     llama_jni::Weights source(path);
     const float default_alpha = source.metadata["adapter.lora.alpha"];
     if (source.entries.empty() || source.entries.size() > 8192) throw std::invalid_argument("Invalid FLUX adapter tensor count");
@@ -61,6 +137,10 @@ Adapter::Adapter(const std::string & path, float scale, Graph & graph, const Inf
         ggml_set_name(t, name.c_str());
     }
     if (pairs.empty()) {
+        if (!model.empty()) {
+            blend = std::make_unique<CheckpointBlend>(model, std::move(source), scale);
+            return;
+        }
         throw std::invalid_argument("Expected FLUX LoRA A/B, down/up or LoKr lokr_w1/lokr_w2 pairs. First tensor was " +
                 source.entries.begin()->first);
     }

@@ -4,13 +4,19 @@
 
 #include "llama_jni_internal.hpp"
 #include "bert-emotion-classifier.h"
-#include "codebook.hpp"
+#include "tts/audio/pcm.hpp"
+#include "tts/generation/codebook.hpp"
+#include "tts/codec/dac.hpp"
+#include "tts/conditioning/projector.hpp"
+#include "tts/audio/decoder.hpp"
+#include "tts/audio/spectrogram.hpp"
 #include "ggml-cpp.h"
 #include "llama-flux.h"
 #include "image/adapter.hpp"
 #include <fstream>
 #include <filesystem>
 #include <chrono>
+#include <future>
 
 #include <array>
 #include <cmath>
@@ -50,6 +56,51 @@ void require_throws(Operation&& operation, const std::string& message) {
         return;
     }
     throw std::runtime_error(message);
+}
+
+/** Model weight preflight uses free space on the individual target device. */
+void test_weight_capacity() {
+    const llama_jni::DeviceBudget busy{1024, 8192};
+    busy.check_weights(1024);
+    require_throws<std::bad_alloc>([&] { busy.check_weights(1025); }, "One byte over the limit must fail");
+    require_throws<std::bad_alloc>([] { llama_jni::DeviceBudget{0, 8192}.check_weights(1); },
+            "A full GPU must reject new weights");
+    llama_jni::DeviceBudget{0, 0}.check_weights(2048);
+    llama_jni::DeviceBudget{4096, 8192}.check_weights(1025);
+}
+
+/** Exercise speech admission using deterministic device readings, without a GPU. */
+void test_speech_capacity() {
+    constexpr size_t mib = 1024 * 1024;
+    const llama_jni::DeviceBudget device{512 * mib, 1024 * mib};
+    require(device.speech_capacity(64 * mib, 1024, 12) == 4, "Reserve graph workspace per clip");
+    require(device.speech_capacity(64 * mib, 768, 12) == 2, "Include memory used by another session");
+    require(device.speech_capacity(64 * mib, 768, 1) == 1, "Honor the caller's limit");
+    require(device.speech_capacity(64 * mib, 256, 12) == 1, "An exhausted budget permits a single attempt");
+    require(device.speech_capacity(64 * mib, 4096, 12) == 4, "The budget cannot increase free memory");
+    require(llama_jni::DeviceBudget{0, 0}.speech_capacity(64 * mib, 512, 3) == 3,
+            "Ignore a device without memory telemetry");
+}
+
+/** Failed allocations must not affect unrelated sessions or nested native calls. */
+void test_memory_diagnostics() {
+    using namespace llama_jni;
+    require_throws<std::bad_alloc>([] {
+        with_memory_diagnostics([] {
+            const auto outer = memory_failure;
+            auto other = std::async(std::launch::async, [] { return memory_failure == nullptr; });
+            require(other.get(), "Allocation flags must be thread local");
+            require_throws<std::runtime_error>([] {
+                with_memory_diagnostics([] { throw std::runtime_error("ordinary failure"); });
+            }, "Nested failures start with a clean flag");
+            require(memory_failure == outer, "Restore outer allocation flags");
+            *memory_failure = true;
+            throw std::runtime_error("allocation failed");
+        });
+    }, "Translate an allocation diagnostic to bad_alloc");
+    require(memory_failure == nullptr, "Release diagnostic scope after exceptional return");
+    require(with_memory_diagnostics([] { return 42; }) == 42, "A later operation can succeed");
+    require(memory_failure == nullptr, "Release diagnostic scope after success");
 }
 
 /** Counts exact substring occurrences in a string. */
@@ -218,6 +269,10 @@ struct AdapterFile {
     const std::filesystem::path path = std::filesystem::temp_directory_path() / ("flux-test-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".safetensors");
 
+    explicit AdapterFile(gguf_context * meta) {
+        require(gguf_write_to_file(meta, path.string().c_str(), false), "write GGUF fixture");
+    }
+
     AdapterFile(const std::string & header, const std::vector<float> & weights, ggml_type type = GGML_TYPE_F32) {
         const uint64_t size = header.size();
         std::ofstream file(path, std::ios::binary);
@@ -234,6 +289,80 @@ struct AdapterFile {
 
     ~AdapterFile() { std::error_code ec; std::filesystem::remove(path, ec); }
 };
+
+/** Checkpoint weights are absolute, including scales outside the linear projections. */
+void test_flux_checkpoint_as_adapter() {
+    flux::Graph g(false);
+    ggml_context_ptr ctx(ggml_init({4096, nullptr, true}));
+    auto weight = ggml_set_name(ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q8_0, 32, 2), "block.proj.weight");
+    auto norm = ggml_set_name(ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 2), "block.norm.key_norm.scale");
+    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), g.cpu.get()));
+    gguf_context_ptr meta(gguf_init_empty());
+    gguf_set_val_str(meta.get(), "general.architecture", "flux");
+    gguf_add_tensor(meta.get(), weight);
+    gguf_add_tensor(meta.get(), norm);
+    const auto * q8 = ggml_get_type_traits(GGML_TYPE_Q8_0);
+    std::vector<uint8_t> packed(ggml_nbytes(weight));
+    std::vector<float> values(64);
+    auto fill = [&](float value) {
+        std::fill(values.begin(), values.end(), value);
+        q8->from_float_ref(values.data(), packed.data(), values.size());
+        ggml_backend_tensor_set(weight, packed.data(), 0, packed.size());
+        ggml_backend_tensor_set(norm, values.data(), 0, ggml_nbytes(norm));
+    };
+    fill(2);
+    AdapterFile base(meta.get());
+    fill(4);
+    AdapterFile other(meta.get());
+    const auto path = base.path.string();
+    flux::Adapter full(other.path.string(), 1.f, g, []{}, path);
+    require(full.blend && full.blend->direct(), "full GGUF should load directly at unit strength");
+
+    // 0x48 is 4 in E4M3. The checkpoint has a wrapper prefix absent from the base.
+    AdapterFile fp8(R"({
+        "model.diffusion_model.block.proj.weight":{"dtype":"F8_E4M3","shape":[2,32],"data_offsets":[0,64]},
+        "model.diffusion_model.block.norm.key_norm.scale":{"dtype":"F8_E4M3","shape":[2],"data_offsets":[64,66]}
+    })", {});
+    {
+        std::ofstream data(fp8.path, std::ios::binary | std::ios::app);
+        data << std::string(66, char(0x48));
+    }
+    for (const auto & file : {fp8.path, other.path}) {
+        for (float scale : {0.25f, 1.f}) {
+            flux::Adapter adapter(file.string(), scale, g, []{}, path);
+            require(adapter.blend != nullptr, "expected a checkpoint blend");
+            adapter.blend->populate(weight, []{});
+            adapter.blend->populate(norm, []{});
+            ggml_backend_tensor_get(weight, packed.data(), 0, packed.size());
+            q8->to_float(packed.data(), values.data(), values.size());
+            const float expected = 2 + 2 * scale;
+            for (float value : values) require(std::abs(value - expected) < 0.01f, "incorrect checkpoint projection");
+            ggml_backend_tensor_get(norm, values.data(), 0, ggml_nbytes(norm));
+            require(values[0] == expected && values[1] == expected, "checkpoint must include norm scales");
+        }
+    }
+    AdapterFile partial(R"({
+        "block.norm.key_norm.scale":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}
+    })", {1, 1});
+    require_throws<std::invalid_argument>([&] {
+        flux::Adapter adapter(partial.path.string(), 1, g, []{}, path);
+    }, "incomplete checkpoint must fail");
+    AdapterFile mismatch(R"({
+        "block.norm.key_norm.scale":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},
+        "block.proj.weight":{"dtype":"F32","shape":[32,2],"data_offsets":[8,264]}
+    })", std::vector<float>(66));
+    require_throws<std::invalid_argument>([&] {
+        flux::Adapter adapter(mismatch.path.string(), 1, g, []{}, path);
+    }, "transposed checkpoint must fail even with the same element count");
+    AdapterFile duplicate(R"({
+        "block.norm.key_norm.scale":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},
+        "transformer.block.norm.key_norm.scale":{"dtype":"F32","shape":[2],"data_offsets":[8,16]},
+        "block.proj.weight":{"dtype":"F32","shape":[2,32],"data_offsets":[16,272]}
+    })", std::vector<float>(68));
+    require_throws<std::invalid_argument>([&] {
+        flux::Adapter adapter(duplicate.path.string(), 1, g, []{}, path);
+    }, "checkpoint aliases must be unambiguous");
+}
 
 /** Check split Q/V updates on a fused projection, including rank and multiplier. */
 void test_flux_adapter() {
@@ -364,7 +493,7 @@ void test_native_argument_validation() {
         run_generation_loop(nullptr, nullptr, nullptr, {}, 0, 0, 0.0f);
     }, "text generation should reject missing inputs");
     require_throws<std::invalid_argument>([] {
-        run_parler_tts_generation(nullptr, nullptr, nullptr, nullptr, {}, {}, 1.0f);
+        CodebookGenerator::generate_pcm(nullptr, nullptr, nullptr, nullptr, {}, {}, 1.0f);
     }, "Parler generation should reject missing request inputs");
 }
 
@@ -410,20 +539,20 @@ void test_pcm_conversion() {
 }
 
 /** Verifies that only sustained quiet samples are removed before assembly. */
-void test_parler_silence_trim() {
-    constexpr size_t frame = 441;
+void test_silence_trim(size_t rate) {
+    const size_t frame = rate / 100;
     std::vector<float> pcm;
     pcm.insert(pcm.end(), 35 * frame, 0.0f);
     pcm.insert(pcm.end(), 3 * frame, 0.25f);
     pcm.insert(pcm.end(), 40 * frame, 0.0f);
     pcm.insert(pcm.end(), 2 * frame, -0.25f);
     pcm.insert(pcm.end(), 35 * frame, 0.0f);
-    trim_parler_clip_silence(pcm);
+    trim_clip_silence(pcm, rate);
     require(pcm.size() == (8 + 3 + 25 + 2 + 8) * frame, "only quiet runs should shrink");
     require(pcm[8 * frame] == 0.25f && pcm[(8 + 3 + 25) * frame] == -0.25f,
         "speech samples should stay in their original order");
     std::vector<float> short_clip = {0.0f, 0.1f, -0.1f};
-    trim_parler_clip_silence(short_clip);
+    trim_clip_silence(short_clip, rate);
     require(short_clip == std::vector<float>({0.0f, 0.1f, -0.1f}), "short clips should pass through");
 }
 
@@ -477,11 +606,11 @@ void test_codebook_alignment_and_trimming() {
             steps[step][codebook] = step * 100 + codebook;
         }
     }
-    require(parler_codebook::align_delayed_steps({}).empty(), "no steps should align to no frames");
-    require(parler_codebook::align_delayed_steps(
+    require(codebook::align_delayed_steps({}).empty(), "no steps should align to no frames");
+    require(codebook::align_delayed_steps(
         std::vector<std::vector<int32_t>>(codebooks - 1, std::vector<int32_t>(codebooks))).empty(),
         "too few delayed steps should align to no frames");
-    const auto aligned = parler_codebook::align_delayed_steps(steps);
+    const auto aligned = codebook::align_delayed_steps(steps);
     require(aligned.size() == 2, "codebook delays plus one extra step should produce two aligned frames");
     for (int32_t codebook = 0; codebook < codebooks; ++codebook) {
         require(aligned[0][codebook] == codebook * 100 + codebook,
@@ -493,13 +622,13 @@ void test_codebook_alignment_and_trimming() {
     auto trimmed = aligned;
     trimmed.push_back(aligned.back());
     trimmed[1][3] = 1024;
-    parler_codebook::trim_invalid_frames(trimmed, 1024);
+    codebook::trim_invalid_frames(trimmed, 1024);
     require(trimmed.size() == 1, "invalid audio token should trim that frame and all following frames");
     auto unchanged = aligned;
-    parler_codebook::trim_invalid_frames(unchanged, 1024);
+    codebook::trim_invalid_frames(unchanged, 1024);
     require(unchanged.size() == aligned.size(), "valid frames should remain unchanged");
     unchanged[0][0] = -1;
-    parler_codebook::trim_invalid_frames(unchanged, 1024);
+    codebook::trim_invalid_frames(unchanged, 1024);
     require(unchanged.empty(), "negative audio token should invalidate its frame");
 }
 
@@ -514,17 +643,17 @@ void test_codebook_flattening() {
         }
     }
     std::vector<int32_t> codes{999};
-    require(parler_codebook::flatten_valid_frames(frames, codes, audio_vocab), "valid codebooks should flatten");
+    require(codebook::flatten_valid_frames(frames, codes, audio_vocab), "valid codebooks should flatten");
     require(codes.size() == 2 * codebooks && codes.front() == 0 &&
             codes[codebooks - 1] == codebooks - 1 && codes[codebooks] == 10,
         "flattening should produce frame-major codebook order");
     frames[1][4] = audio_vocab;
-    require(!parler_codebook::flatten_valid_frames(frames, codes, audio_vocab),
+    require(!codebook::flatten_valid_frames(frames, codes, audio_vocab),
         "tokens at the exclusive audio vocabulary limit should be rejected");
     require(codes.empty(), "invalid input should not leave a partial DAC code sequence");
-    require(!parler_codebook::flatten_valid_frames({}, codes, audio_vocab), "empty frames should not flatten");
+    require(!codebook::flatten_valid_frames({}, codes, audio_vocab), "empty frames should not flatten");
     frames[1][4] = -1;
-    require(!parler_codebook::flatten_valid_frames(frames, codes, audio_vocab), "negative tokens should be rejected");
+    require(!codebook::flatten_valid_frames(frames, codes, audio_vocab), "negative tokens should be rejected");
 }
 
 /** Verifies deterministic top-k, EOS eligibility, and invalid sampler inputs. */
@@ -532,31 +661,31 @@ void test_codebook_sampling() {
     const float logits[] = {0.1f, 4.0f, 2.0f, 100.0f};
     uint64_t first_state = 42;
     uint64_t second_state = 42;
-    require(parler_codebook::sample_head(logits, 4, 3, 3, false,
+    require(codebook::sample_head(logits, 4, 3, 3, false,
         0.0f, 0.0f, 1, first_state) == 1,
         "top-k should exclude EOS when EOS is not allowed");
-    require(parler_codebook::sample_head(logits, 4, 3, 3, true,
+    require(codebook::sample_head(logits, 4, 3, 3, true,
         0.0f, 0.0f, 1, second_state) == 3,
         "allowed EOS should participate in top-k selection");
     first_state = 123;
     second_state = 123;
-    const int32_t sample_a = parler_codebook::sample_head(
+    const int32_t sample_a = codebook::sample_head(
         logits, 4, 3, 3, false, 1.0f, 0.0f, 3, first_state);
-    const int32_t sample_b = parler_codebook::sample_head(
+    const int32_t sample_b = codebook::sample_head(
         logits, 4, 3, 3, false, 1.0f, 0.0f, 3, second_state);
     require(sample_a == sample_b, "identical seeds should sample the same token");
     uint64_t state = 9;
-    require(parler_codebook::sample_head(logits, 4, 3, 3, false,
+    require(codebook::sample_head(logits, 4, 3, 3, false,
         1.0f, 0.9f, 3, state) == 1,
         "min-p should remove audio candidates too far below the highest probability");
     state = 7;
-    require(parler_codebook::sample_head(nullptr, 4, 3, 3, false,
+    require(codebook::sample_head(nullptr, 4, 3, 3, false,
         1.0f, 0.0f, 3, state) < 0, "null logits should be rejected");
-    require(parler_codebook::sample_head(logits, 4, 0, 3, false,
+    require(codebook::sample_head(logits, 4, 0, 3, false,
         1.0f, 0.0f, 3, state) < 0, "empty audio vocabularies should be rejected");
-    require(parler_codebook::sample_head(logits, 4, 5, 3, false,
+    require(codebook::sample_head(logits, 4, 5, 3, false,
         1.0f, 0.0f, 3, state) < 0, "audio vocabularies larger than logits should be rejected");
-    require(parler_codebook::sample_head(logits, 4, 3, 4, false,
+    require(codebook::sample_head(logits, 4, 3, 4, false,
         1.0f, 0.0f, 3, state) < 0, "out-of-range EOS IDs should be rejected");
 }
 
@@ -610,15 +739,15 @@ void test_message_fallback() {
 void test_codec_validation() {
     const int32_t codes[] = {0};
     float pcm[4] = {};
-    require(parler_tts_decode_dac(nullptr, codes, 1, 1, pcm, 4) == 0,
+    require(decode_dac(nullptr, codes, 1, 1, pcm, 4) == 0,
         "DAC should reject a missing model");
-    require(parler_tts_decode_dac(nullptr, nullptr, 1, 1, pcm, 4) == 0,
+    require(decode_dac(nullptr, nullptr, 1, 1, pcm, 4) == 0,
         "DAC should reject missing code data");
-    require(parler_tts_decode_dac(nullptr, codes, 0, 1, pcm, 4) == 0,
+    require(decode_dac(nullptr, codes, 0, 1, pcm, 4) == 0,
         "DAC should reject zero frames");
-    require(parler_tts_decode_dac(nullptr, codes, 1, 0, pcm, 4) == 0,
+    require(decode_dac(nullptr, codes, 1, 0, pcm, 4) == 0,
         "DAC should reject zero codebooks");
-    require(parler_tts_decode_dac(nullptr, codes, 1, 1, nullptr, 4) == 0,
+    require(decode_dac(nullptr, codes, 1, 1, nullptr, 4) == 0,
         "DAC should reject a missing output buffer");
 }
 
@@ -635,8 +764,8 @@ void test_dac_matrix_upsampling() {
     auto* taps = static_cast<float*>(weights->data);
     for (int i = 0; i < 16; ++i) taps[i] = (i - 7) * 0.125f;
 
-    const auto reference = build_parler_dac_upsample(ctx.get(), input, weights, 2, 1, nullptr);
-    const auto matrix = build_parler_dac_upsample(ctx.get(), input, weights, 2, 1, backend.get());
+    const auto reference = build_dac_upsample(ctx.get(), input, weights, 2, 1, nullptr);
+    const auto matrix = build_dac_upsample(ctx.get(), input, weights, 2, 1, backend.get());
     require(matrix->op == GGML_OP_COL2IM_1D, "matrix path should use overlap-add");
     require(ggml_are_same_shape(reference, matrix), "matrix path should preserve DAC frames and channels");
     const auto graph = ggml_new_graph(ctx.get());
@@ -654,6 +783,30 @@ void test_dac_matrix_upsampling() {
     }
 }
 
+/** Exercise the in-place write used by speech prediction on the preferred device. */
+void test_device_cache() {
+    using namespace llama_jni;
+    Backends devices(preferred_device());
+    ComputeGraph graph(devices);
+    auto values = graph.input(64);
+    auto position = graph.input(1, 1, GGML_TYPE_I32);
+    auto cache = graph.cache(64, 3);
+    auto updated = ggml_set_rows(graph.context(), cache, values, position);
+    graph.output(updated);
+    graph.allocate();
+    std::array<float, 64> row;
+    for (int index : {2, 1}) {
+        row.fill(float(index));
+        ggml_backend_tensor_set(values, row.data(), 0, sizeof(row));
+        ggml_backend_tensor_set(position, &index, 0, sizeof(index));
+        require(graph.compute(), "cache update failed");
+    }
+    for (int i = 0; i < 3; ++i) {
+        ggml_backend_tensor_get(cache, row.data(), i * sizeof(row), sizeof(row));
+        for (auto x : row) require(x == i, "cache must preserve each written row");
+    }
+}
+
 /** Silences fixture-loading logs so test output stays readable. */
 void discard_llama_log(enum ggml_log_level, const char*, void*) { }
 
@@ -661,6 +814,9 @@ void discard_llama_log(enum ggml_log_level, const char*, void*) { }
 
 /** Loads the tiny bundled BERT vocabulary fixture and runs all native tests. */
 int main() {
+    run_test("per-device GGUF weight capacity", test_weight_capacity);
+    run_test("parallel speech memory capacity", test_speech_capacity);
+    run_test("thread-local memory diagnostics", test_memory_diagnostics);
     llama_log_set(discard_llama_log, nullptr);
     llama_backend_init();
 #ifdef TEST_METAL_BACKEND
@@ -707,6 +863,7 @@ int main() {
         }, "validation errors must propagate");
         require(attempts == 1, "invalid requests should not be retried");
     });
+    run_test("FLUX checkpoint in adapter slot", test_flux_checkpoint_as_adapter);
     run_test("FLUX split LoRA", test_flux_adapter);
     run_test("FLUX dense BF16 LoKr", test_flux_lokr);
     run_test("FLUX LoKr validation", test_flux_lokr_validation);
@@ -725,7 +882,41 @@ int main() {
     run_test("encoder JSON formatting", test_encoder_json_formatters);
     run_test("T5 description token limit", test_t5_description_limit);
     run_test("PCM conversion", test_pcm_conversion);
-    run_test("Parler silence trimming", test_parler_silence_trim);
+    run_test("44.1 kHz silence trimming", [] { test_silence_trim(44100); });
+    run_test("24 kHz silence trimming", [] { test_silence_trim(24000); });
+    run_test("Shared speech weights outlive the file and clip graphs", [] {
+        llama_jni::GraphWeights weights;
+        {
+            const AdapterFile file(R"({"scale":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}})", {2.f, 3.f});
+            llama_jni::Weights source(file.path.string());
+            weights.load(source, false, [] {});
+        }
+        auto tensor = weights.get("scale", 2, 1, 1);
+        std::array<float, 2> values{};
+        ggml_backend_tensor_get(tensor, values.data(), 0, sizeof(values));
+        require(values[0] == 2.f && values[1] == 3.f, "resident weights should preserve their values");
+        require(tensor == weights.get("scale", 2, 1, 1), "the same weights must serve all contexts");
+        require_throws<std::invalid_argument>([&] { weights.get("scale", 3, 1, 1); }, "reject mismatched dimensions");
+    });
+    run_test("Reject incompatible audio projectors", [] {
+        for (auto type : {SpeechType::Continuous, SpeechType::Residual}) {
+            require_throws<std::invalid_argument>([&] {
+                llama_jni::tts::ProjectorWeights projector(type, TEST_VOCAB_GGUF, false, [] {});
+            }, "reject a vocabulary file before building graphs");
+        }
+    });
+    run_test("Reference audio validation and silence", [] {
+        require_throws<std::invalid_argument>([] {
+            llama_jni::decode_mono({1, 0, 2}, 24000, 24000);
+        }, "reject malformed audio");
+        require_throws<std::invalid_argument>([] {
+            llama_jni::tts::log_mel_spectrogram(std::vector<float>(100));
+        }, "reject samples too short for reflected padding");
+        auto mel = llama_jni::tts::log_mel_spectrogram(std::vector<float>(256 * 10));
+        require(mel.size() == 128 * 10, "incorrect number of mel features");
+        for (float value : mel) require(std::isfinite(value), "silence produced non-finite features");
+    });
+    run_test("In-place device cache updates", test_device_cache);
     run_test("GoEmotions classifier", test_classifier);
     run_test("codebook alignment and trimming", test_codebook_alignment_and_trimming);
     run_test("codebook flattening", test_codebook_flattening);

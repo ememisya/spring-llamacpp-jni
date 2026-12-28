@@ -2,6 +2,7 @@
 
 import { sendRequest, type RequestOptions } from '@/utils/api-transport'
 import type { ChatStateIdentifier } from '@/model/chat-state-identifier'
+import type { ChatStateName } from '@/model/chat-state-name'
 import type { ChatStateView } from '@/model/chat-state-view'
 import type { SaveChatStateRequest } from '@/model/save-chat-state-request'
 
@@ -10,7 +11,7 @@ import type { SaveChatStateRequest } from '@/model/save-chat-state-request'
  * Java method: com.ememisya.llamacpp.controller.ChatStateController.getChatStateIdentifiers
  */
 export function getChatStateIdentifiers(
-  queryParams: { year: number },
+  queryParams?: { year?: number },
   options?: RequestOptions,
 ): Promise<ChatStateIdentifier[]> {
   return sendRequest<ChatStateIdentifier[]>(
@@ -43,6 +44,25 @@ export function deleteChatState(
 ): Promise<void> {
   return sendRequest<void>(
     { method: 'DELETE', url: `/v1/chat-states/${encodeURIComponent(id)}` },
+    options,
+  )
+}
+
+/**
+ * HTTP PUT /v1/chat-states/{id}/name
+ * Java method: com.ememisya.llamacpp.controller.ChatStateController.putStateName
+ */
+export function putStateName(
+  id: number,
+  request: ChatStateName,
+  options?: RequestOptions,
+): Promise<void> {
+  return sendRequest<void>(
+    {
+      method: 'PUT',
+      url: `/v1/chat-states/${encodeURIComponent(id)}/name`,
+      data: request,
+    },
     options,
   )
 }

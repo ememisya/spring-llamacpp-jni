@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp.controller;
 
+import com.ememisya.llamacpp.model.GeneratedImage;
 import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatParams;
@@ -79,7 +80,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * MockMvc integration tests for {@link ChatController}.
  */
 @WebMvcTest({ChatController.class, ChatStateController.class, FrontendConfigController.class})
-@Import(ChatTurnWorkers.class)
+@Import({ChatTurnWorkers.class, com.ememisya.llamacpp.session.MockWorkspaceScope.class})
 class ChatControllerTest {
 
     /**
@@ -181,9 +182,9 @@ class ChatControllerTest {
                     .andExpect(status().isOk()).andExpect(content().string("A green hill"));
         }
         verify(llamaCppService).generateScenePrompt(any(ScenePromptRequest.class));
-        when(llamaCppService.generateImage(any(), any())).thenReturn("iVBORw0KGgo=");
+        when(llamaCppService.generateImage(any(), any())).thenReturn(new GeneratedImage("iVBORw0KGgo=", "A green hill"));
         mockMvc.perform(turnPost(turn, "image").content("{\"prompt\":\"A green hill\"}"))
-                .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.imagePng").value("iVBORw0KGgo="));
         mockMvc.perform(turnPost("scene-prompt").content("{\"messages\":[]}")).andExpect(status().isBadRequest());
     }
 
@@ -194,10 +195,11 @@ class ChatControllerTest {
     @Test
     void resumesImageTurn() throws Exception {
         final UUID turn = UUID.randomUUID();
-        when(llamaCppService.generateImage(eq(new ImageRequest("blue sky", null, List.of(), false)), any())).thenReturn("iVBORw0KGgo=");
+        when(llamaCppService.generateImage(eq(new ImageRequest("blue sky", null, List.of(), false)), any())).thenReturn(new GeneratedImage("iVBORw0KGgo=", "blue sky at sunset"));
         for (int attempt = 0; attempt < 2; attempt++) {
             mockMvc.perform(turnPost(turn, "image").content("{\"prompt\":\" blue sky \"}"))
-                    .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.imagePng").value("iVBORw0KGgo="))
+                    .andExpect(jsonPath("$.prompt").value("blue sky at sunset"));
         }
         verify(llamaCppService).generateImage(eq(new ImageRequest("blue sky", null, List.of(), false)), any());
         final String progress = "/v1/chat/turns/{id}/image/progress";
@@ -214,10 +216,10 @@ class ChatControllerTest {
     void sendsSingleReferenceUnlessImageToImageIsSelected() throws Exception {
         for (final boolean initial : List.of(false, true)) {
             final var request = new ImageRequest("sky", null, List.of("photo"), initial);
-            when(llamaCppService.generateImage(eq(request), any())).thenReturn("iVBORw0KGgo=");
+            when(llamaCppService.generateImage(eq(request), any())).thenReturn(new GeneratedImage("iVBORw0KGgo=", "sky"));
             final String flag = initial ? ",\"imageToImage\":true" : "";
             mockMvc.perform(turnPost("image").content("{\"prompt\":\"sky\",\"references\":[\"photo\"]" + flag + "}"))
-                    .andExpect(status().isOk()).andExpect(content().string("iVBORw0KGgo="));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.imagePng").value("iVBORw0KGgo="));
             verify(llamaCppService).generateImage(eq(request), any());
         }
         mockMvc.perform(turnPost("image").content("{\"prompt\":\"sky\",\"imageToImage\":true}"))
@@ -277,7 +279,7 @@ class ChatControllerTest {
                 .andExpect(jsonPath("$.modelContextSize").value(512));
         mockMvc.perform(turnPost("speech-stream").content("{}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Parler generation settings are required"));
+                .andExpect(jsonPath("$.message").value("Speech generation settings are required"));
     }
 
     /**
@@ -462,12 +464,12 @@ class ChatControllerTest {
         settings.setScratchPad("New Entry ScratchPad");
         ChatMessage message = new ChatMessage(ChatMessageRole.USER, "Hello model");
         when(states.save(any(SaveChatStateRequest.class))).thenReturn(new ChatStateView(1L, LocalDateTime.now(),
-                null, settings, Map.of(), List.of(), null, List.of(message), List.of()));
+                null, settings, Map.of(), List.of(), null, List.of(message), List.of(), null, null, List.of()));
 
         mockMvc.perform(post("/v1/chat-states")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(
-                        new SaveChatStateRequest(null, settings, List.of(message), List.of()))))
+                        new SaveChatStateRequest(null, settings, List.of(message), List.of(), null, null, List.of()))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.chatParams.scratchPad").value("New Entry ScratchPad"))
                 .andExpect(jsonPath("$.messages[0].content").value("Hello model"));
@@ -483,9 +485,9 @@ class ChatControllerTest {
         final Long modelId = 47L;
         final ChatStateConfiguration configuration = new ChatStateConfiguration(
                 new FeatureSlotsRequest(null, null, null, null, null, null, null, null, null, null,
-                        null, null, null, null, null, null, null, null), List.of());
+                        null, null, null, null, null, null, null, null, null, null), List.of());
         when(states.restore(3L)).thenReturn(new ChatStateView(3L, LocalDateTime.now(), modelId,
-                new ChatParams(), Map.of(), List.of(), configuration, List.of(), List.of()));
+                new ChatParams(), Map.of(), List.of(), configuration, List.of(), List.of(), null, null, List.of()));
 
         mockMvc.perform(post("/v1/chat-states/3/restore")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.modelEntryId").value(modelId));

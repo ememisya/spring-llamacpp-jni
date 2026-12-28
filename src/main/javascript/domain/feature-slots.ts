@@ -7,6 +7,15 @@ export interface FeatureSlots {
   encoderScope: SpeechScope
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder
+  bertModelId: number | null
+  t5ModelId: number | null
+  ttsModelId: number | null
+  pocketTtsProjectorId: number | null
+  qwen3TtsProjectorId: number | null
+  summaryModelId: number | null
+  scenePromptModelId: number | null
+  fluxEncoderId: number | null
+  fluxModelId: number | null
   fluxVaeId: number | null
   fluxClipId: number | null
   fluxT5Id: number | null
@@ -15,11 +24,4 @@ export interface FeatureSlots {
   flux1VaeId: number | null
   fluxPupId: number | null
   fluxLoraId: number | null
-  bertModelId: number | null
-  t5ModelId: number | null
-  ttsModelId: number | null
-  summaryModelId: number | null
-  scenePromptModelId: number | null
-  fluxEncoderId: number | null
-  fluxModelId: number | null
 }

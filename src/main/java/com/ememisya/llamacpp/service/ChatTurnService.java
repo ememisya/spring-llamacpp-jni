@@ -1,8 +1,10 @@
 package com.ememisya.llamacpp.service;
 
+import com.ememisya.llamacpp.model.GeneratedImage;
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
-import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ChatTurnPreview;
+import com.ememisya.llamacpp.model.ImageProgress;
+import com.ememisya.llamacpp.session.Workspace;
 import jakarta.annotation.PreDestroy;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -22,6 +24,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -54,7 +57,10 @@ public class ChatTurnService {
     /** No speech concurrency decision applies to this step. */
     private static final int NO_SPEECH_RETRY = 0;
 
-    /** Executors and turn capacity shared by all sessions. */
+    /** Only serialize inference within one workspace. */
+    private final ExecutorService serial = Executors.newSingleThreadExecutor();
+
+    /** Speech workers and total retained turn capacity. */
     private final ChatTurnWorkers workers;
 
     /** Time source for client activity. */
@@ -87,7 +93,7 @@ public class ChatTurnService {
      * @param admitted signals when a clip has acquired a speech context
      * @param task worker that computes the response
      */
-    private record Work(CompletableFuture<String> result, CompletableFuture<Void> admitted, Future<?> task) {
+    private record Work(CompletableFuture<?> result, CompletableFuture<Void> admitted, Future<?> task) {
     }
 
     /** An active turn and the response of each step it has started. */
@@ -148,7 +154,7 @@ public class ChatTurnService {
      * @return step output
      */
     public String run(final UUID id, final String operation, final int index, final Supplier<String> inference) {
-        return run(id, operation, index, inference, workers.inference, NO_SPEECH_RETRY);
+        return run(id, operation, index, inference, serial, NO_SPEECH_RETRY);
     }
 
     /**
@@ -188,7 +194,7 @@ public class ChatTurnService {
      */
     public String speechResult(final UUID id, final int index) {
         // Never hold the session monitor while a clip is still rendering.
-        return await(findSpeechResult(id, index));
+        return (String) await(findSpeechResult(id, index));
     }
 
     /**
@@ -198,7 +204,7 @@ public class ChatTurnService {
      * @param index position of the admitted clip
      * @return shared result of the admitted clip
      */
-    private synchronized CompletableFuture<String> findSpeechResult(final UUID id, final int index) {
+    private synchronized CompletableFuture<?> findSpeechResult(final UUID id, final int index) {
         requireActiveSession(id);
         final Turn turn = turns.get(id);
         final Work work = turn == null ? null : turn.steps.get(new Step(SPEECH_CLIP, index));
@@ -219,7 +225,7 @@ public class ChatTurnService {
      */
     public String runSpeechStream(final UUID id, final int concurrentContexts,
             final Function<ChatTurnService, String> inference) {
-        // Pass this concrete session to nested workers. Spring's scoped proxy needs a request thread.
+        // Nested clips must share this turn cache, including during a browser transfer.
         return run(id, "speech-stream", 0, () -> inference.apply(this), workers.speech, concurrentContexts);
     }
 
@@ -241,7 +247,7 @@ public class ChatTurnService {
         final IntFunction<String> clip = index -> run(id, STREAM_CLIP, index,
                 () -> render.apply(index), workers.speech, concurrency);
         Arrays.setAll(tasks, i -> CompletableFuture.runAsync(
-                () -> renderClips(audio, next, clip, failures), workers.speech));
+                Workspace.wrap(() -> renderClips(audio, next, clip, failures)), workers.speech));
 
         // Drain active contexts before the browser can retry at lower concurrency.
         await(CompletableFuture.allOf(tasks));
@@ -296,7 +302,7 @@ public class ChatTurnService {
      */
     private String run(final UUID id, final String operation, final int index,
             final Supplier<String> inference, final ExecutorService executor, final int concurrentContexts) {
-        return await(attach(id, new Step(operation, index), (turn, admitted) -> inference.get(),
+        return (String) await(attach(id, new Step(operation, index), (turn, admitted) -> inference.get(),
                 executor, concurrentContexts).result());
     }
 
@@ -308,8 +314,8 @@ public class ChatTurnService {
      * @return completed response
      */
     public String complete(final UUID id, final Function<Consumer<byte[]>, String> inference) {
-        return await(attach(id, COMPLETION, (turn, admitted) -> inference.apply(turn.preview::writeBytes),
-                workers.inference, NO_SPEECH_RETRY).result());
+        return (String) await(attach(id, COMPLETION, (turn, admitted) -> inference.apply(turn.preview::writeBytes),
+                serial, NO_SPEECH_RETRY).result());
     }
 
     /**
@@ -318,9 +324,9 @@ public class ChatTurnService {
      * @param inference image operation receiving the progress consumer
      * @return generated PNG
      */
-    public String image(final UUID id, final Function<Consumer<ImageProgress>, String> inference) {
-        return await(attach(id, IMAGE, (turn, admitted) -> inference.apply(update -> turn.imageProgress = update),
-                workers.inference, NO_SPEECH_RETRY).result());
+    public GeneratedImage image(final UUID id, final Function<Consumer<ImageProgress>, GeneratedImage> inference) {
+        return (GeneratedImage) await(attach(id, IMAGE, (turn, admitted) -> inference.apply(update -> turn.imageProgress = update),
+                serial, NO_SPEECH_RETRY).result());
     }
 
     /**
@@ -348,14 +354,14 @@ public class ChatTurnService {
         final Turn turn = turns.get(id);
         final var work = turn == null ? null : turn.steps.get(COMPLETION);
         if (work == null) {
-            return new ChatTurnPreview("", canceled.containsKey(id), List.of());
+            return new ChatTurnPreview("", canceled.containsKey(id), turn == null ? List.of() : completedClips(turn));
         }
         final var completion = work.result();
         if (!completion.isDone()) {
             // ByteArrayOutputStream copies under the same lock used to append token bytes.
             return new ChatTurnPreview(decodePreview(turn.preview.toByteArray()), false, List.of());
         }
-        final String text = completion.isCompletedExceptionally() ? "" : completion.join();
+        final String text = completion.isCompletedExceptionally() ? "" : (String) completion.join();
         return new ChatTurnPreview(text, true, completedClips(turn));
     }
 
@@ -484,7 +490,7 @@ public class ChatTurnService {
      * @return shared step work
      */
     private synchronized Work attach(final UUID id, final Step step,
-            final BiFunction<Turn, Runnable, String> inference, final ExecutorService executor,
+            final BiFunction<Turn, Runnable, ?> inference, final ExecutorService executor,
             final int concurrentContexts) {
         if (step.index() < 0) {
             throw new IllegalArgumentException("Chat turn step must be nonnegative");
@@ -546,11 +552,11 @@ public class ChatTurnService {
      * @param executor pool for this operation
      * @return shared signals and the interruptible task
      */
-    private Work submit(final Turn turn, final Step step, final BiFunction<Turn, Runnable, String> inference,
+    private Work submit(final Turn turn, final Step step, final BiFunction<Turn, Runnable, ?> inference,
             final ExecutorService executor) {
-        final CompletableFuture<String> result = new CompletableFuture<>();
+        final CompletableFuture<Object> result = new CompletableFuture<>();
         final CompletableFuture<Void> admitted = new CompletableFuture<>();
-        final Future<?> task = executor.submit(() -> {
+        final Future<?> task = executor.submit(Workspace.wrap(() -> {
             try {
                 result.complete(inference.apply(turn, () -> admitted.complete(null)));
                 admitted.complete(null);
@@ -559,7 +565,7 @@ public class ChatTurnService {
                 result.completeExceptionally(error);
                 admitted.completeExceptionally(error);
             }
-        });
+        }));
         return new Work(result, admitted, task);
     }
 
@@ -583,7 +589,7 @@ public class ChatTurnService {
      * @param requested concurrency on the new request
      * @return whether a user lowered concurrency after a recoverable speech allocation failure
      */
-    private static boolean canRetrySpeech(final CompletableFuture<String> result, final int requested) {
+    private static boolean canRetrySpeech(final CompletableFuture<?> result, final int requested) {
         if (!result.isCompletedExceptionally()) {
             return false;
         }
@@ -622,6 +628,7 @@ public class ChatTurnService {
         // Mark the cache closed before interrupting workers that may still try to attach clips.
         turns.keySet().forEach(id -> interrupt(removeTurn(id)));
         canceled.clear();
+        serial.shutdownNow();
         workers.unregister(this);
     }
 }

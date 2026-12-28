@@ -27,7 +27,14 @@ import java.util.function.IntConsumer;
  * unsupported inputs and {@link IllegalStateException} for native operation
  * failures. They do not encode failures in returned strings.</p>
  */
-public class LlamaCpp {
+public class LlamaCpp implements NativeBridge {
+
+    /** Native SpeechType identifiers. */
+    private static final int CODEBOOKS = 1;
+    /** Continuous audio latents. */
+    private static final int CONTINUOUS = 2;
+    /** Semantic and residual audio tokens. */
+    private static final int RESIDUAL = 3;
 
     /** Optional observer for changes in model and context allocations. */
     private static volatile Runnable memoryListener;
@@ -165,57 +172,97 @@ public class LlamaCpp {
             final IntConsumer onStep);
 
     /**
-     * Generates chat text or Parler audio with a request-owned context.
+     * Generates chat text with a request-owned context.
      *
      * @param modelPtr pointer to the loaded model
      * @param params context and sampler settings
      * @param messages prompt messages
-     * @param embeddings optional speech conditioning
-     * @return generated text or base64-encoded audio
+     * @param embeddings reserved for compatibility, must be null for text
+     * @return generated text
      * @throws IllegalArgumentException if inputs are invalid or unsupported
      * @throws IllegalStateException if native generation fails
      */
     public String generateChat(final long modelPtr, final ChatParams params,
             final List<ChatMessage> messages, final float[][] embeddings) {
-        return new String(generateReply(modelPtr, params, messages, embeddings, null, 1.0f), StandardCharsets.UTF_8);
+        return new String(generateReply(modelPtr, params, messages, embeddings, null), StandardCharsets.UTF_8);
     }
 
     /**
-     * Generates a complete speech clip with optional voice conditioning.
+     * @param path registered audio projector GGUF
+     * @param type representation supported by the selected speech model
+     * @param offload whether to prefer GPU weights
+     * @return native projector handle shared by concurrent speech contexts
+     */
+    public long loadProjector(final String path, final SpeechOptions.Representation type, final boolean offload) {
+        return loadProjectorFile(path.getBytes(StandardCharsets.UTF_8), nativeType(type), offload);
+    }
+
+    /**
+     * @param type speech representation
+     * @return native SpeechType identifier
+     */
+    private static int nativeType(final SpeechOptions.Representation type) {
+        return switch (type) {
+            case CONTINUOUS -> CONTINUOUS;
+            case RESIDUAL -> RESIDUAL;
+        };
+    }
+
+    /**
+     * @param path UTF-8 path of the projector GGUF
+     * @param type native representation
+     * @param offload whether to prefer GPU weights
+     * @return native projector handle
+     */
+    private native long loadProjectorFile(byte[] path, int type, boolean offload);
+
+    /** @param pointer handle returned by loadProjector */
+    public native void freeProjector(long pointer);
+
+    /**
+     * Generates one clip using the requested representation after checking the loaded model.
      *
      * @param modelPtr loaded speech model
-     * @param params context and sampler settings
-     * @param messages spoken text
-     * @param embeddings optional T5 conditioning
-     * @param repeatPenalty repetition penalty for audio codebook tokens
-     * @return base64-encoded signed 16-bit PCM
+     * @param params context and generation settings
+     * @param messages text to speak
+     * @param embeddings optional speech conditioning
+     * @param options representation-specific generation settings
+     * @return base64 signed 16-bit little-endian PCM
      */
     public String generateSpeech(final long modelPtr, final ChatParams params,
-            final List<ChatMessage> messages, final float[][] embeddings, final float repeatPenalty) {
-        return new String(generateReply(modelPtr, params, messages, embeddings, null, repeatPenalty),
-                StandardCharsets.UTF_8);
+            final List<ChatMessage> messages, final float[][] embeddings, final SpeechOptions options) {
+        if (options instanceof SpeechOptions.Codebooks codes) {
+            return synthesize(modelPtr, params, messages, embeddings, CODEBOOKS, codes.playSteps(),
+                    codes.stride(), codes.repeatPenalty(), 0, null);
+        }
+        if (options instanceof SpeechOptions.Projected audio) {
+            return synthesize(modelPtr, params, messages, embeddings, nativeType(audio.representation()),
+                    0, -1, 1.0f, audio.projector(), audio.speaker());
+        }
+        throw new IllegalArgumentException("Missing speech settings");
     }
 
     /**
-     * Renders and trims a single clip of a server-assembled Parler reply.
-     *
-     * @param modelPtr loaded Parler model
-     * @param params generation settings shared by all clips
-     * @param messages spoken text for this clip
-     * @param embeddings optional conditioning for this clip
-     * @param playSteps decoder steps between codec chunks
-     * @param stride overlap in PCM samples, or -1 to calculate it automatically
-     * @param repeatPenalty repetition penalty for audio codebook tokens
-     * @return base64-encoded signed 16-bit PCM
+     * @param modelPtr loaded model
+     * @param params generation settings
+     * @param messages spoken text
+     * @param embeddings optional speech conditioning
+     * @param type requested speech representation
+     * @param playSteps codebook window size
+     * @param stride overlap in samples
+     * @param repeatPenalty codebook repetition penalty
+     * @param projector pinned projector handle, or zero for codebooks
+     * @param speaker optional WAV or MP3 recording
+     * @return base64 PCM
      */
-    public native String generateParlerClip(final long modelPtr, final ChatParams params,
-            final List<ChatMessage> messages, final float[][] embeddings,
-            final int playSteps, final int stride, final float repeatPenalty);
+    private native String synthesize(long modelPtr, ChatParams params, List<ChatMessage> messages,
+            float[][] embeddings, int type, int playSteps, int stride, float repeatPenalty,
+            long projector, byte[] speaker);
 
     /**
-     * Estimates a safe context count for the configured Parler memory budget.
+     * Estimates a safe context count for the configured speech memory budget.
      *
-     * @param modelPtr resident Parler model
+     * @param modelPtr resident speech model
      * @param params context and decoder settings
      * @param budgetMiB target for total device memory use
      * @param requested maximum user-configured concurrency
@@ -223,7 +270,7 @@ public class LlamaCpp {
      * @param stride codec overlap, or -1 for automatic overlap
      * @return estimated number of contexts that fit, with at least one attempt
      */
-    public native int estimateParlerConcurrency(final long modelPtr, final ChatParams params, final int budgetMiB,
+    public native int estimateSpeechConcurrency(final long modelPtr, final ChatParams params, final int budgetMiB,
             final int requested, final int playSteps, final int stride);
 
     /**
@@ -237,7 +284,7 @@ public class LlamaCpp {
      */
     public String generateChatWithPreview(final long modelPtr, final ChatParams params,
             final List<ChatMessage> messages, final Consumer<byte[]> onPiece) {
-        return new String(generateReply(modelPtr, params, messages, null, onPiece, 1.0f), StandardCharsets.UTF_8);
+        return new String(generateReply(modelPtr, params, messages, null, onPiece), StandardCharsets.UTF_8);
     }
 
     /**
@@ -245,14 +292,12 @@ public class LlamaCpp {
      * @param modelPtr pointer to the loaded model
      * @param params inference settings
      * @param messages prompt messages
-     * @param embeddings optional speech conditioning
+     * @param embeddings reserved for compatibility, must be null for text
      * @param onPiece optional callback for generated text bytes
-     * @param repeatPenalty repetition penalty for audio codebook tokens
      * @return full response bytes
      */
     private native byte[] generateReply(final long modelPtr, final ChatParams params,
-            final List<ChatMessage> messages, final float[][] embeddings, final Consumer<byte[]> onPiece,
-            final float repeatPenalty);
+            final List<ChatMessage> messages, final float[][] embeddings, final Consumer<byte[]> onPiece);
 
     /**
      * Counts the tokens in a formatted prompt using the loaded model's vocabulary.

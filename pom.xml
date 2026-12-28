@@ -143,6 +143,9 @@
                         <pattern>com.ememisya.llamacpp.domain.**</pattern>
                         <pattern>com.ememisya.llamacpp.model.**</pattern>
                     </classPatterns>
+                    <excludeClasses>
+                        <class>com.ememisya.llamacpp.persistence.SharedEntity</class>
+                    </excludeClasses>
                     <classesWithAnnotations>
                         <annotation>org.springframework.web.bind.annotation.RestController</annotation>
                     </classesWithAnnotations>

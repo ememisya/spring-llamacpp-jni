@@ -2,7 +2,10 @@ package com.ememisya.llamacpp.service;
 
 import com.ememisya.llamacpp.controller.MemoryUsageController;
 import com.ememisya.llamacpp.jni.LlamaCpp;
+import com.ememisya.llamacpp.session.SessionController;
+import com.ememisya.llamacpp.session.SessionDirectory;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
@@ -12,6 +15,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -31,6 +36,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Verifies memory events are delivered, ordered, and closed with the application. */
 class MemoryUsageServiceTest {
+    /** @return an active lease for the standalone memory controller */
+    private MockHttpSession login() {
+        final var request = new MockHttpServletRequest();
+        new SessionController(new SessionDirectory(Duration.ofHours(1))).start(request, new SessionController.Login("Test"));
+        return (MockHttpSession) request.getSession();
+    }
 
     /** @throws Exception if the async HTTP stream cannot deliver its readings */
     @Test
@@ -42,7 +53,7 @@ class MemoryUsageServiceTest {
         try {
             ReflectionTestUtils.invokeMethod(LlamaCpp.class, "memoryChanged");
             final var mvc = MockMvcBuilders.standaloneSetup(new MemoryUsageController(memory)).build();
-            final MvcResult response = mvc.perform(get("/v1/memory-usage/events"))
+            final MvcResult response = mvc.perform(get("/v1/memory-usage/events").session(login()))
                     .andExpect(request().asyncStarted())
                     .andExpect(header().string("Cache-Control", "no-store"))
                     .andExpect(header().string("X-Accel-Buffering", "no"))
@@ -112,7 +123,8 @@ class MemoryUsageServiceTest {
         final var executor = mock(ExecutorService.class);
         final var memory = new MemoryUsageService(() -> 1024L, executor);
         final var mvc = MockMvcBuilders.standaloneSetup(new MemoryUsageController(memory)).build();
-        final var stream = mvc.perform(get("/v1/memory-usage/events")).andExpect(request().asyncStarted()).andReturn();
+        final var stream = mvc.perform(get("/v1/memory-usage/events").session(login()))
+                .andExpect(request().asyncStarted()).andReturn();
         final var reading = ArgumentCaptor.forClass(Runnable.class);
         verify(executor).execute(reading.capture());
 

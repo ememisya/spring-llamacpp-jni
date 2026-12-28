@@ -50,9 +50,10 @@
             >{{ t('imageToImage') }}</v-btn
           >
         </v-btn-toggle>
-        <v-text-field
+        <ReferencePrompt
           v-if="supportsNegativePrompt(transformer)"
           v-model="negativePrompt"
+          :references="mentionImages"
           class="negative-prompt mx-2"
           :label="t('negativePrompt')"
           :disabled="disabled || reading"
@@ -97,36 +98,14 @@
         {{ t('drawScene') }}
       </v-btn>
     </div>
-    <div
+    <ReferencePreviews
       v-if="image && references.length"
-      class="d-flex ga-2 overflow-x-auto pa-2"
-    >
-      <div v-for="(refImage, index) in references" :key="index" class="preview">
-        <img :src="refImage.url" :alt="refImage.name" />
-        <v-btn
-          icon="mdi-close"
-          size="x-small"
-          density="compact"
-          :disabled="disabled || reading"
-          :aria-label="t('removeReference', { name: refImage.name })"
-          @click="removeReference(index)"
-        />
-      </div>
-    </div>
-    <div
-      v-if="
-        image && transformer === 'FLUX_1' && references.length && !imageToImage
-      "
-      class="px-2 pb-1 text-caption"
-    >
-      {{ t('flux1ReferenceHint') }}
-    </div>
-    <div
-      v-if="image && transformer === 'FLUX_2' && references.length > 6"
-      class="px-2 pb-1 text-caption"
-    >
-      {{ t('fluxDevReferenceHint') }}
-    </div>
+      :references="references"
+      :image-to-image="imageToImage"
+      :transformer="transformer"
+      :disabled="disabled || reading"
+      @remove="removeReference"
+    />
     <v-alert
       v-if="image && error"
       type="warning"
@@ -136,13 +115,16 @@
       @click:close="error = ''"
       >{{ error }}</v-alert
     >
-    <v-text-field
+    <ReferencePrompt
       ref="promptField"
       v-model="localInput"
+      :references="mentionImages"
       type="text"
       hide-details
       :placeholder="
-        t(image ? 'imagePromptPlaceholder' : 'saySomethingPlaceholder')
+        mentionImages.length
+          ? t('imageMentionPlaceholder', { at: '@' })
+          : t(image ? 'imagePromptPlaceholder' : 'saySomethingPlaceholder')
       "
       :disabled="inputDisabled"
       @keydown="handleKeydown"
@@ -150,15 +132,25 @@
       <template #prepend-inner>
         <v-progress-circular v-if="disabled" class="mr-2" indeterminate />
       </template>
-    </v-text-field>
+    </ReferencePrompt>
   </v-card>
 </template>
 
 <script setup lang="ts">
   import { computed, nextTick, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import type { ImageDetails, ModelPurpose } from '@/domain'
+  import type { ImageDetails, ModelPurpose, StatePreferences } from '@/domain'
   import type { ImageRequest } from '@/model'
+  import { showSnackbar } from '@/composables/useSnackbar'
+  import ReferencePreviews from './ReferencePreviews.vue'
+  import ReferencePrompt from './ReferencePrompt.vue'
+  import {
+    missingImageMention,
+    hasImageMention,
+    referenceId,
+    removeImageMention,
+    type ReferenceImage,
+  } from '@/utils/image-mentions'
   import {
     imageInputLimit,
     isFlux3,
@@ -186,7 +178,7 @@
       ? t('singleImageOnly')
       : t('tooManyReferences', { limit: maxReferences.value }),
   )
-  const negativePrompt = ref<string | null>('')
+  const negativePrompt = ref('')
   const image = defineModel<boolean>('image', { default: false })
   const mode = computed({
     get: () => (image.value ? 'image' : 'text'),
@@ -202,10 +194,13 @@
     },
   })
   const reading = ref(false)
-  const promptField = ref<HTMLInputElement>()
+  const promptField = ref<InstanceType<typeof ReferencePrompt>>()
   const picker = ref<HTMLInputElement>()
   const error = ref('')
-  const references = ref<{ name: string; url: string }[]>([])
+  const references = ref<ReferenceImage[]>([])
+  const mentionImages = computed(() =>
+    image.value && !imageToImage.value ? references.value : [],
+  )
   const inputDisabled = computed(
     () =>
       props.disabled ||
@@ -232,7 +227,7 @@
   async function recreate(details: ImageDetails, inputs: string[] = []) {
     if (props.disabled || !props.transformer || reading.value) return
     image.value = true
-    drafts.value.image = details.prompt
+    drafts.value.image = details.originalPrompt ?? details.prompt
     imageToImage.value =
       !isFlux3(props.transformer) &&
       inputs.length === 1 &&
@@ -240,8 +235,8 @@
     negativePrompt.value = supportsNegativePrompt(props.transformer)
       ? (details.negativePrompt ?? '')
       : ''
-    references.value = inputs.map((base64, index) => ({
-      name: t('referenceImage', { number: index + 1 }),
+    references.value = inputs.map((base64) => ({
+      name: '',
       url: referenceUrl(base64),
     }))
     error.value =
@@ -250,12 +245,56 @@
     promptField.value?.focus()
   }
 
-  defineExpose({ recreate, reading })
+  function captureDraft() {
+    return {
+      textDraft: drafts.value.text,
+      imageDraft: drafts.value.image,
+      negativePrompt: negativePrompt.value,
+      imageToImage: imageToImage.value,
+      references: references.value.slice(),
+    }
+  }
+
+  function restoreDraft(
+    settings?: StatePreferences | null,
+    inputs: ReferenceImage[] = [],
+  ) {
+    drafts.value = {
+      text: settings?.textDraft ?? '',
+      image: settings?.imageDraft ?? '',
+    }
+    imageToImage.value = settings?.imageToImage ?? false
+    negativePrompt.value = settings?.negativePrompt ?? ''
+    references.value = inputs
+    error.value = ''
+  }
+
+  defineExpose({ recreate, reading, captureDraft, restoreDraft })
 
   function removeReference(index: number) {
+    if (
+      hasImageMention(drafts.value.image, index) ||
+      hasImageMention(negativePrompt.value, index)
+    ) {
+      showSnackbar(
+        t('referenceRemoved', { id: referenceId(index) }),
+        'info',
+        2200,
+      )
+    }
     references.value.splice(index, 1)
-    if (references.value.length <= maxReferences.value) error.value = ''
+    drafts.value.image = removeImageMention(drafts.value.image, index)
+    negativePrompt.value = removeImageMention(negativePrompt.value, index)
+    error.value =
+      references.value.length > maxReferences.value ? limitMessage.value : ''
   }
+
+  const mentionError = computed(() => {
+    const id =
+      missingImageMention(drafts.value.image, mentionImages.value.length) ??
+      missingImageMention(negativePrompt.value, mentionImages.value.length)
+    return id ? t('missingImageMention', { id, at: '@' }) : ''
+  })
 
   // Bound the pending turn so session storage can keep it across a reload.
   async function attach(event: Event) {
@@ -326,8 +365,13 @@
           error.value = t('initialImageRequired')
           return
         }
+        if (mentionError.value) {
+          showSnackbar(mentionError.value, 'warning', 3000)
+          return
+        }
+        error.value = ''
         const request: ImageRequest = { prompt: trimmed }
-        const negative = negativePrompt.value?.trim()
+        const negative = negativePrompt.value.trim()
         if (negative && supportsNegativePrompt(props.transformer))
           request.negativePrompt = negative
         if (references.value.length) {
@@ -407,13 +451,13 @@
     }
   }
 
-  .negative-prompt {
+  .chat-input :deep(.negative-prompt) {
     flex: 1 1 180px;
     max-width: 420px;
   }
 
   @container (width < 500px) {
-    .negative-prompt {
+    .chat-input :deep(.negative-prompt) {
       order: 1;
       flex-basis: 100%;
       max-width: none;
@@ -446,24 +490,5 @@
     .chat-input :deep(.v-tab [class~='v-btn__prepend']) {
       display: none;
     }
-  }
-
-  .preview {
-    position: relative;
-    flex: none;
-  }
-
-  .preview img {
-    display: block;
-    width: 60px;
-    height: 60px;
-    border-radius: 6px;
-    object-fit: cover;
-  }
-
-  .preview .v-btn {
-    position: absolute;
-    top: -4px;
-    right: -4px;
   }
 </style>

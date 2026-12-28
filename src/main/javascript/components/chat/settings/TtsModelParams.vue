@@ -1,5 +1,10 @@
 <template>
   <div>
+    <VoiceSampleInput
+      v-if="engine.projector"
+      :model-id="modelId"
+      :disabled="!!disabled"
+    />
     <v-radio-group
       v-model="streamGeneration"
       :label="$t('ttsGenerationMode')"
@@ -8,7 +13,10 @@
       :disabled="!!disabled"
     >
       <v-radio :value="false" :label="$t('concurrentContextsTitle')" />
-      <v-radio :value="true" :label="$t('featureSlotsStreamGeneration')" />
+      <v-radio
+        :value="true"
+        :label="$t(codebooks ? 'featureSlotsStreamGeneration' : 'ttsServerWav')"
+      />
     </v-radio-group>
     <div v-if="!streamGeneration" class="ms-4 mb-4">
       <p v-if="maxSpeechContexts > 0" class="text-caption mt-1">
@@ -58,9 +66,9 @@
       />
     </div>
     <p v-if="streamGeneration" class="text-caption mt-1 ms-4">
-      {{ $t('ttsStreamModeHint') }}
+      {{ $t(codebooks ? 'ttsStreamModeHint' : 'ttsServerWavHint') }}
     </p>
-    <v-row v-if="streamGeneration">
+    <v-row v-if="codebooks && streamGeneration">
       <v-col cols="12" sm="6">
         <ChatSettingsNumberInput
           v-model="playSteps"
@@ -68,7 +76,7 @@
           :min="1"
           :max="2147483647"
           :precision="0"
-          :placeholder="String(DEFAULT_PARLER_PLAY_STEPS)"
+          :placeholder="String(DEFAULT_CODEC_PLAY_STEPS)"
           :hint="$t('featureSlotsPlayStepsHint')"
           :disabled="!!disabled"
           density="compact"
@@ -92,6 +100,7 @@
       </v-col>
     </v-row>
     <ChatSettingsNumberInput
+      v-if="codebooks"
       :model-value="ttsParams.repeatPenalty"
       :label="$t('repeatPenaltyTitle')"
       :hint="$t('ttsRepeatPenaltyHint')"
@@ -109,12 +118,20 @@
 <script setup lang="ts">
   import { computed } from 'vue'
   import { getMaxSpeechContexts } from '@/utils/frontend-config'
+  import type { SpeechEngine } from '@/utils/speech'
   import type { TtsParams } from '@/domain'
-  import { DEFAULT_PARLER_PLAY_STEPS } from '@/types'
+  import { DEFAULT_CODEC_PLAY_STEPS } from '@/types'
+  import VoiceSampleInput from './VoiceSampleInput.vue'
   import ChatSettingsNumberInput from './ChatSettingsNumberInput.vue'
 
   const ttsParams = defineModel<TtsParams>('params', { required: true })
-  defineProps<{ contextSize: number; disabled?: boolean }>()
+  const props = defineProps<{
+    modelId: number
+    engine: SpeechEngine
+    contextSize: number
+    disabled?: boolean
+  }>()
+  const codebooks = computed(() => !props.engine.projector)
   const maxSpeechContexts = computed(getMaxSpeechContexts)
   const streamGeneration = computed({
     get: () => ttsParams.value.streamGeneration ?? false,
@@ -132,7 +149,7 @@
     },
   })
   const playSteps = computed({
-    get: () => ttsParams.value.playSteps ?? DEFAULT_PARLER_PLAY_STEPS,
+    get: () => ttsParams.value.playSteps ?? DEFAULT_CODEC_PLAY_STEPS,
     set: (value: number) => updateTtsParam('playSteps', value),
   })
   const stride = computed({

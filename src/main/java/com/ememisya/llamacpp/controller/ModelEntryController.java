@@ -7,12 +7,14 @@ import com.ememisya.llamacpp.model.ModelEntryRequest;
 import com.ememisya.llamacpp.model.TtsDescriptionRuleSettings;
 import com.ememisya.llamacpp.model.patch.OrderedRules;
 import com.ememisya.llamacpp.model.patch.PatchOperation;
+import com.ememisya.llamacpp.model.patch.PatchOperationType;
 import com.ememisya.llamacpp.service.LlamaCppService;
 import com.ememisya.llamacpp.service.ModelCatalogService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -30,6 +32,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1/model-entries")
 @CrossOrigin(originPatterns = {"http://localhost:[*]", "http://127.0.0.1:[*]"})
 public class ModelEntryController extends AbstractPatchController {
+
+    /** JSON properties that resolve to the first link in an ordered profile collection. */
+    private static final Set<String> PROFILE_FIELDS = Set.of("summaryParams", "scenePromptParams", "ttsParams", "fluxParams");
 
     /** Model catalog. */
     private final ModelCatalogService catalog;
@@ -55,7 +60,7 @@ public class ModelEntryController extends AbstractPatchController {
      */
     @GetMapping
     public List<ModelEntry> getModelEntries() {
-        // Snapshot copies are private to their saved conversations.
+        // Saved copies are private to their saved conversations.
         return catalog.list();
     }
 
@@ -82,7 +87,11 @@ public class ModelEntryController extends AbstractPatchController {
     @PatchMapping(value = "/{id}", consumes = PatchOperation.MEDIA_TYPE)
     public ModelEntry patchModelEntry(@PathVariable final Long id, @RequestBody final List<PatchOperation> patch) {
         // Apply the patch while the registration is locked for update.
-        return catalog.patchEntry(id, model -> applyPatches(patch, model, ModelEntry.class));
+        final boolean profileChanged = patch.stream()
+                .filter(operation -> operation != null && operation.op() != PatchOperationType.TEST)
+                .map(operation -> PatchOperation.pointer(operation.path()).getMatchingProperty())
+                .anyMatch(field -> field != null && PROFILE_FIELDS.contains(field));
+        return catalog.patchEntry(id, model -> applyPatches(patch, model, ModelEntry.class), profileChanged);
     }
 
     /**

@@ -18,6 +18,8 @@ import ChatSettings from '@/components/chat/settings/ChatSettings.vue'
 import SummaryModelParams from '@/components/chat/settings/SummaryModelParams.vue'
 
 import * as chatApi from '@/utils/chat-inference'
+import * as messageMedia from '@/plugins/message-media'
+import { patchFeatureSlots } from '@/api/feature-slots'
 import * as modelApi from '@/api/model-entry'
 import * as memoryApi from '@/utils/memory-usage'
 import {
@@ -129,6 +131,8 @@ const disabledSpeech: FeatureSlots = {
   scenePromptModelId: null,
   fluxPupId: null,
   fluxLoraId: null,
+  pocketTtsProjectorId: null,
+  qwen3TtsProjectorId: null,
   encoderScope: 'PER_RESPONSE',
   ttsScope: 'PER_SENTENCE',
   loadOrder: 'SEQUENTIAL',
@@ -1282,9 +1286,8 @@ describe('HomeView.vue', () => {
         .trigger('click')
       await flushPromises()
       const overlay = document.querySelector('[data-drawer-overlay]')!
-      expect(overlay.querySelector('[role="tablist"]')?.textContent).toContain(
-        'Model load order',
-      )
+      expect(overlay.querySelector('[role="tablist"]')).toBeNull()
+      expect(overlay.textContent).toContain('Model load order')
       overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
       overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -1455,7 +1458,7 @@ describe('HomeView.vue', () => {
       saveChatTurn(pending)
       mockAxios
         .onPost(`/chat/turns/${pending.id}/image`)
-        .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+        .reply(200, { imagePng: 'iVBORw0KGgoAAAANSUhEUg==', prompt: 'Lake' })
       const wrapper = mountHomeView()
       await vi.waitFor(() => expect(readChatTurn()).toBeNull())
       expect(
@@ -1492,7 +1495,7 @@ describe('HomeView.vue', () => {
     })
     mockAxios
       .onPost(/^\/chat\/turns\/[^/]+\/image$/)
-      .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+      .reply(200, { imagePng: 'iVBORw0KGgoAAAANSUhEUg==', prompt: 'Blue sky' })
     const wrapper = mountHomeView()
     await flushPromises()
     const input = wrapper.getComponent(ChatInput)
@@ -1532,7 +1535,8 @@ describe('HomeView.vue', () => {
       ])
     mockAxios.onGet('/feature-slots').reply(200, slots)
     const sceneResponse = deferred<[number, string]>()
-    const imageResponse = deferred<[number, string]>()
+    const imageResponse =
+      deferred<[number, { imagePng: string; prompt: string }]>()
     mockAxios.onPost(/\/scene-prompt$/).reply(() => sceneResponse.promise)
     mockAxios.onPost(/\/image$/).reply(() => imageResponse.promise)
     chat.messages = [
@@ -1595,12 +1599,19 @@ describe('HomeView.vue', () => {
     expect(image.url).toBe('/chat/turns/' + turn.id + '/image')
     expect(JSON.parse(image.data)).toEqual({ prompt: 'A hawk over the hills' })
     expect(readChatTurn()).not.toHaveProperty('scene')
-    imageResponse.resolve([200, 'iVBORw0KGgo='])
+    imageResponse.resolve([
+      200,
+      {
+        imagePng: 'iVBORw0KGgo=',
+        prompt: 'A hawk gliding over the hills at dusk',
+      },
+    ])
     await vi.waitFor(() => expect(readChatTurn()).toBeNull())
     expect(chat.messages).toHaveLength(5)
     expect(chat.messages.at(-1)?.imageDetails).toMatchObject({
       modelId: 21,
-      prompt: 'A hawk over the hills',
+      prompt: 'A hawk gliding over the hills at dusk',
+      originalPrompt: 'A hawk over the hills',
     })
     expect(field.element.value).toBe('unsent draft')
     expect(input.props('image')).toBe(false)
@@ -1620,7 +1631,9 @@ describe('HomeView.vue', () => {
     const path = '/chat/turns/' + pending.id
     mockAxios.onPost(path + '/scene-prompt').reply(200, 'A starry sky')
     mockAxios.onPost(path + '/image').timeoutOnce()
-    mockAxios.onPost(path + '/image').reply(200, 'iVBORw0KGgo=')
+    mockAxios
+      .onPost(path + '/image')
+      .reply(200, { imagePng: 'iVBORw0KGgo=', prompt: 'A starry sky' })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       mountHomeView()
@@ -1694,7 +1707,7 @@ describe('HomeView.vue', () => {
   })
 
   it('sends only the image prompt and renders the PNG in the assistant bubble', async () => {
-    const response = deferred<[number, string]>()
+    const response = deferred<[number, { imagePng: string; prompt: string }]>()
     const fluxParams = {
       width: 640,
       height: 384,
@@ -1760,7 +1773,10 @@ describe('HomeView.vue', () => {
       mockAxios.history.post.some(({ url }) => url?.endsWith('/scene-prompt')),
     ).toBe(false)
     const png = 'iVBORw0KGgoAAAANSUhEUg=='
-    response.resolve([200, png])
+    response.resolve([
+      200,
+      { imagePng: png, prompt: 'a red apple in a basket' },
+    ])
     await vi.waitFor(() => expect(readChatTurn()).toBeNull())
     expect(chatApi.completeChat).not.toHaveBeenCalled()
     expect(chatApi.encodeChatInput).not.toHaveBeenCalled()
@@ -1769,7 +1785,8 @@ describe('HomeView.vue', () => {
       role: 'assistant',
       imagePng: png,
       imageDetails: {
-        prompt: 'a red apple',
+        prompt: 'a red apple in a basket',
+        originalPrompt: 'a red apple',
         modelId: 21,
         model: 'Klein',
         params: { steps: 12 },
@@ -1784,7 +1801,12 @@ describe('HomeView.vue', () => {
     expect(localStorage.getItem('spring-llamacpp-jni')).not.toContain(png)
     await transcript.get('.image-preview').trigger('click')
     const details = wrapper.getComponent(ChatImageDetails)
-    expect(details.text()).toContain('a red apple')
+    expect(details.get('.prompt').text()).toBe('a red apple in a basket')
+    expect(details.text()).toContain('Original prompt')
+    expect(details.findAll('.prompt')[1].text()).toBe('a red apple')
+    const download = transcript.get('a[download]')
+    expect(download.attributes('href')).toBe('data:image/png;base64,' + png)
+    expect(download.attributes('download')).toMatch(/\.png$/u)
     expect(details.text()).toContain('640 × 384 px')
     expect(details.text()).toContain('FLUX.3 Image Klein')
     expect(details.findAll('dd').map((row) => row.text())).toEqual(
@@ -1848,7 +1870,8 @@ describe('HomeView.vue', () => {
         content: 'Generated image',
         imagePng: 'iVBORw0KGgo=',
         imageDetails: {
-          prompt: 'Blue sky',
+          prompt: 'Blue sky on a sunny day',
+          originalPrompt: 'Blue sky',
           negativePrompt: 'clouds',
           modelId: 21,
           model: 'Original',
@@ -1905,7 +1928,9 @@ describe('HomeView.vue', () => {
     const progress = `${path}/progress`
     const original = deferred<[number, string]>()
     mockAxios.onPost(path).replyOnce(() => original.promise)
-    mockAxios.onPost(path).reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+    mockAxios
+      .onPost(path)
+      .reply(200, { imagePng: 'iVBORw0KGgoAAAANSUhEUg==', prompt: 'sailboat' })
     mockAxios
       .onGet(progress)
       .replyOnce(200, { stage: 'DENOISING', step: 3, totalSteps: 12 })
@@ -1993,7 +2018,7 @@ describe('HomeView.vue', () => {
       .reply(200, { modelEntryId: null })
     mockAxios
       .onPost(`/chat/turns/${pending.id}/image`)
-      .reply(200, 'iVBORw0KGgoAAAANSUhEUg==')
+      .reply(200, { imagePng: 'iVBORw0KGgoAAAANSUhEUg==', prompt: 'sailboat' })
     const wrapper = mountHomeView()
     await vi.waitFor(() => expect(readChatTurn()).toBeNull())
     expect(
@@ -2289,6 +2314,259 @@ describe('HomeView.vue', () => {
     ).toEqual({ joy: 40 })
     expect(chatApi.synthesizeSpeechClip).not.toHaveBeenCalled()
   })
+
+  it('creates and replaces audio on an edited user bubble without running a chat turn', async () => {
+    const cache = vi.spyOn(messageMedia, 'cacheMessageMedia')
+    const voice = {
+      ...alternateTtsModel,
+      purpose: 'QWEN3_TTS',
+      ttsParams: { ...DEFAULT_TTS_PARAMS, streamGeneration: true },
+    }
+    mockAxios.onGet('/model-entries').reply(200, [voice])
+    mockAxios
+      .onGet('/model-entries/selection')
+      .reply(200, { modelEntryId: null })
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      ttsModelId: voice.id,
+      qwen3TtsProjectorId: 306,
+    })
+    mockAxios
+      .onPost(inferenceRoute('/chat/tts/stream'))
+      .replyOnce(200, 'UklGRg==')
+    mockAxios.onPost(inferenceRoute('/chat/tts/stream')).replyOnce(200, 'AQI=')
+    chat.messages = [{ id: 0, role: 'user', content: 'First text' }]
+    const wrapper = mountHomeView()
+    await flushPromises()
+    await wrapper.get('.user [aria-label="Create audio"]').trigger('click')
+    await flushPromises()
+    expect(chat.messages[0].audio).toEqual(['data:audio/wav;base64,UklGRg=='])
+    chat.updateMessage(0, 'Updated text')
+    await wrapper.get('.user [aria-label="Recreate audio"]').trigger('click')
+    await flushPromises()
+    expect(chat.messages).toEqual([
+      {
+        id: 0,
+        role: 'user',
+        content: 'Updated text',
+        audio: ['data:audio/wav;base64,AQI='],
+      },
+    ])
+    const streams = mockAxios.history.post.filter(({ url }) =>
+      url?.endsWith('/speech-stream'),
+    )
+    expect(streams).toHaveLength(2)
+    expect(streams[0].url).not.toBe(streams[1].url)
+    expect(cache).toHaveBeenLastCalledWith(0, ['data:audio/wav;base64,AQI='])
+    expect(JSON.parse(streams[1].data)).toMatchObject({
+      modelEntryId: voice.id,
+      clips: [{ text: 'Updated text' }],
+    })
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
+    expect(readChatTurn()).toBeNull()
+    expect(chat.requestPending).toBe(false)
+    expect(mockAxios.history.get.some(({ url }) => url === '/chat-flow')).toBe(
+      false,
+    )
+    expect(mockAxios.history.delete).toHaveLength(2)
+  })
+
+  it('uses the current speech slot for an existing reply and preserves its summary and emotion', async () => {
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [chatModel, ttsModel, alternateTtsModel])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      ttsModelId: alternateTtsModel.id,
+    })
+    mockAxios.onPost(inferenceRoute('/chat/tts')).reply(200, 'AQI=')
+    chat.messages = [
+      { id: 8, role: 'assistant', content: 'Hello.', emotion: { joy: 75 } },
+    ]
+    chat.summaries = [{ id: 'summary', content: 'Greeting', messageIds: [8] }]
+    const wrapper = mountHomeView()
+    await flushPromises()
+    await wrapper.get('.assistant [aria-label="Create audio"]').trigger('click')
+    await vi.waitFor(() => expect(chat.messages[0].audio).toHaveLength(1))
+    expect(chatApi.synthesizeSpeechClip).toHaveBeenCalledWith(
+      expect.objectContaining({ modelEntryId: alternateTtsModel.id }),
+      expect.objectContaining({ index: 0 }),
+      undefined,
+    )
+    expect(chat.messages[0].emotion).toEqual({ joy: 75 })
+    expect(chat.summaries[0].messageIds).toEqual([8])
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
+    expect(catalog.selectedModelId).toBe(chatModel.id)
+  })
+
+  it('previews sentence progress on a single bubble while regenerating audio', async () => {
+    mockAxios.onGet('/model-entries').reply(200, [chatModel, ttsModel])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      ttsModelId: ttsModel.id,
+      ttsScope: 'PER_SENTENCE',
+    })
+    const pending = deferred<string>()
+    vi.mocked(chatApi.synthesizeSpeechClip)
+      .mockResolvedValueOnce('AQI=')
+      .mockReturnValueOnce(pending.promise)
+    chat.messages = [
+      {
+        id: 8,
+        role: 'assistant',
+        content: 'Good morning. Good evening.',
+        audio: ['old'],
+      },
+    ]
+    const wrapper = mountHomeView()
+    await flushPromises()
+    await wrapper.get('[aria-label="Recreate audio"]').trigger('click')
+    await flushPromises()
+    const bubble = wrapper.get('.assistant .chat-bubble')
+    expect(bubble.get('[role="status"]').text()).toBe('Generating speech…')
+    expect(bubble.get('.preview-text strong').text()).toBe('Good morning.')
+    expect(bubble.get('.preview-text').text()).toContain('Good evening.')
+    pending.resolve('AQI=')
+    await vi.waitFor(() => expect(chat.requestPending).toBe(false))
+    expect(bubble.find('.preview-text').exists()).toBe(false)
+    expect(chat.messages).toHaveLength(1)
+  })
+
+  it('keeps the previous recording if regeneration fails or is canceled', async () => {
+    const original = ['data:audio/wav;base64,AA==']
+    chat.messages = [
+      { id: 1, role: 'assistant', content: 'Hello.', audio: original },
+    ]
+    mockAxios.onGet('/model-entries').reply(200, [chatModel, ttsModel])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      ttsModelId: ttsModel.id,
+    })
+    const pending = deferred<string>()
+    vi.mocked(chatApi.synthesizeSpeechClip)
+      .mockRejectedValueOnce(new Error('Speech failed'))
+      .mockReturnValueOnce(pending.promise)
+    const wrapper = mountHomeView()
+    await flushPromises()
+    const button = () => wrapper.get('[aria-label="Recreate audio"]')
+    await button().trigger('click')
+    await flushPromises()
+    expect(chat.messages[0].audio).toEqual(original)
+    expect(chat.requestPending).toBe(false)
+    await button().trigger('click')
+    await flushPromises()
+    expect(readChatTurn()).toBeNull()
+    await wrapper.get('[aria-label="Stop audio generation"]').trigger('click')
+    pending.resolve('AQI=')
+    await flushPromises()
+    expect(chat.messages[0].audio).toEqual(original)
+    expect(chat.requestPending).toBe(false)
+    expect(mockAxios.history.delete.at(-1)?.url).toMatch(/\/generation$/u)
+  })
+
+  it('explains missing speech configuration without generating another reply', async () => {
+    const wrapper = mountHomeView()
+    await flushPromises()
+    await wrapper.get('[aria-label="Create audio"]').trigger('click')
+    await flushPromises()
+    expect(snackbarState.message).toContain('Feature Slots')
+    expect(chatApi.synthesizeSpeechClip).not.toHaveBeenCalled()
+    expect(chatApi.completeChat).not.toHaveBeenCalled()
+    expect(chat.requestPending).toBe(false)
+  })
+
+  it('speaks Pocket text unchanged at 24 kHz and skips Parler descriptions even with T5 selected', async () => {
+    const pocket = {
+      ...alternateTtsModel,
+      label: 'Pocket',
+      purpose: 'POCKET_TTS',
+    }
+    const reply = "It's 2026, isn't it?"
+    mockAxios
+      .onGet('/model-entries')
+      .reply(200, [chatModel, t5Model, ttsModel, pocket])
+    mockAxios.onGet('/feature-slots').reply(200, {
+      ...disabledSpeech,
+      t5ModelId: t5Model.id,
+      ttsModelId: pocket.id,
+      pocketTtsProjectorId: 306,
+      loadOrder: 'CONCURRENT',
+    })
+    mockAxios.onPost(inferenceRoute('/chat/completions')).reply(200, reply)
+    mockAxios.onPost(inferenceRoute('/chat/tts')).reply(200, 'AQI=')
+    const wrapper = mountHomeView()
+    await flushPromises()
+    await wrapper.getComponent(ChatInput).vm.$emit('send-message', 'Speak')
+    await vi.waitFor(() => expect(chat.messages.at(-1)?.audio).toHaveLength(1))
+    expect(chatApi.synthesizeSpeechClip.mock.calls[0][0]).toMatchObject({
+      modelEntryId: pocket.id,
+      messages: [{ role: 'user', content: reply }],
+      speechModels: { ttsModelId: pocket.id, t5ModelId: null },
+    })
+    expect(chatApi.encodeChatInput).not.toHaveBeenCalled()
+    expect(
+      mockAxios.history.get.some(({ url }) =>
+        url?.endsWith('/tts-description-rules'),
+      ),
+    ).toBe(false)
+    const data = chat.messages.at(-1)!.audio![0].split(',')[1]
+    const wav = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    expect(new DataView(wav.buffer).getUint32(24, true)).toBe(24_000)
+  })
+
+  it.each([
+    ['CONCURRENT', 51],
+    ['SEQUENTIAL', 51],
+    ['CONCURRENT', null],
+  ] as const)(
+    'keeps GoEmotion independent of projected speech for %s with projector %s',
+    async (loadOrder, projectorId) => {
+      const decoder = { ...alternateTtsModel, purpose: 'QWEN3_TTS' }
+      mockAxios
+        .onGet('/model-entries')
+        .reply(200, [chatModel, bertModel, t5Model, decoder])
+      mockAxios.onGet('/feature-slots').reply(200, {
+        ...fullFeatureSlots,
+        ttsModelId: decoder.id,
+        qwen3TtsProjectorId: projectorId,
+        loadOrder,
+      })
+      mockAxios
+        .onPost(inferenceRoute('/chat/completions'))
+        .reply(200, 'Good morning.')
+      vi.mocked(chatApi.encodeChatInput).mockResolvedValue({
+        embeddings: [[1]],
+        n_tokens: 1,
+        n_embd: 1,
+      })
+      vi.mocked(chatApi.classifyEmotion).mockResolvedValue({ joy: 50 })
+      mockAxios.onPost(inferenceRoute('/chat/tts')).reply(200, 'AQI=')
+      const wrapper = mountHomeView()
+      await flushPromises()
+      await wrapper.getComponent(ChatInput).vm.$emit('send-message', 'Speak')
+      await vi.waitFor(() => expect(chat.requestPending).toBe(false))
+      const calls = vi.mocked(chatApi.encodeChatInput).mock.calls
+      expect(calls).toHaveLength(1)
+      expect(calls[0][0].modelEntryId).toBe(bertModel.id)
+      const companions =
+        loadOrder === 'CONCURRENT' && projectorId != null
+          ? {
+              bertModelId: bertModel.id,
+              ttsModelId: decoder.id,
+              t5ModelId: null,
+            }
+          : undefined
+      expect(calls[0][0].speechModels).toEqual(companions)
+      expect(chat.messages.at(-1)?.emotion).toEqual({ joy: 50 })
+      if (projectorId == null) {
+        expect(chatApi.synthesizeSpeechClip).not.toHaveBeenCalled()
+        return
+      }
+      const clip = vi.mocked(chatApi.synthesizeSpeechClip).mock.calls[0][0]
+      expect(clip.speechModels).toEqual(companions)
+      expect(clip.embeddings).toBeUndefined()
+    },
+  )
 
   it('uses the profile of the Parler model selected in Feature Slots', async () => {
     mockAxios
@@ -3435,6 +3713,31 @@ describe('HomeView.vue', () => {
     },
   )
 
+  it.each([200, 409])(
+    'waits for an in-flight slot update before saving (HTTP %i)',
+    async (status) => {
+      const wrapper = mountHomeView()
+      await flushPromises()
+      const pending = deferred<[number, unknown]>()
+      mockAxios.onPatch('/feature-slots').reply(() => pending.promise)
+      mockAxios.onPost('/chat-states').reply(201, { id: 8 })
+      const updating = patchFeatureSlots([
+        { op: 'replace', path: '/ttsModelId', value: null },
+      ]).catch(() => null)
+      wrapper
+        .getComponent(ApplicationSettings)
+        .vm.$emit('save-state', 'After changes')
+      await flushPromises()
+      const posts = () =>
+        mockAxios.history.post.filter(({ url }) => url === '/chat-states')
+      expect(posts()).toHaveLength(0)
+      pending.resolve([status, disabledSpeech])
+      await updating
+      await flushPromises()
+      expect(posts()).toHaveLength(status === 200 ? 1 : 0)
+    },
+  )
+
   it('restores the associated model and transcript from a saved state', async () => {
     const otherModel: ModelEntry = {
       ...chatModel,
@@ -3469,7 +3772,7 @@ describe('HomeView.vue', () => {
     ])
   })
 
-  it('restores the working catalog and saves text and emotion without browser audio', async () => {
+  it('restores the working catalog and saves the name, drafts, preferences and generated audio', async () => {
     const restoredModel = {
       ...chatModel,
       id: 94,
@@ -3484,8 +3787,26 @@ describe('HomeView.vue', () => {
       systemMessage: 'Recovered system prompt',
       scratchPad: 'Recovered notes',
     }
+    const audio = ['data:audio/wav;base64,AQI=']
+    const preferences = {
+      theme: 'light',
+      locale: 'en',
+      audioVolume: 0.6,
+      textDraft: 'Unsent words',
+      imageDraft: 'Landscape',
+      negativePrompt: 'Haze',
+      imageMode: false,
+      imageToImage: false,
+      pausedModelId: null,
+      pausedTriggerPercent: null,
+    }
+    const draftReferences = [
+      { name: 'a.jpg', url: 'data:image/jpeg;base64,AA==' },
+    ]
     mockAxios.onPost('/chat-states/6/restore').reply(200, {
       id: 6,
+      preferences,
+      draftReferences,
       modelEntryId: restoredModel.id,
       modelEntries: [restoredModel],
       chatParams: profile,
@@ -3496,6 +3817,7 @@ describe('HomeView.vue', () => {
           id: 12,
           role: 'assistant',
           content: 'Recovered reply',
+          audio,
           emotion: { anger: 39 },
           sentenceEmotions: [{ start: 0, end: 15, scores: { joy: 82 } }],
         },
@@ -3515,15 +3837,21 @@ describe('HomeView.vue', () => {
     ])
     expect(catalog.selectedModelId).toBe(restoredModel.id)
     expect(catalog.modelSettings.scratchPad).toBe('Recovered notes')
-    const audio = ['data:audio/wav;base64,AQI=']
-    chat.restoreMessageAudio(new Map([[12, audio]]))
+    expect(chat.messages[0].audio).toEqual(audio)
+    expect(localStorage.getItem('llama-chat-audio-volume')).toBe('0.6')
+    expect(wrapper.findComponent(ChatStateSelect).exists()).toBe(false)
 
-    await wrapper.getComponent(ApplicationSettings).vm.$emit('save-state')
+    await wrapper
+      .getComponent(ApplicationSettings)
+      .vm.$emit('save-state', 'My second save')
     await flushPromises()
     const request = mockAxios.history.post.find(
       ({ url }) => url === '/chat-states',
     )!
     expect(JSON.parse(request.data)).toMatchObject({
+      name: 'My second save',
+      preferences,
+      draftReferences,
       modelEntryId: restoredModel.id,
     })
     expect(JSON.parse(request.data).messages).toEqual([
@@ -3531,6 +3859,7 @@ describe('HomeView.vue', () => {
       {
         role: 'assistant',
         content: 'Recovered reply',
+        audio,
         emotion: { anger: 39 },
         sentenceEmotions: [{ start: 0, end: 15, scores: { joy: 82 } }],
       },

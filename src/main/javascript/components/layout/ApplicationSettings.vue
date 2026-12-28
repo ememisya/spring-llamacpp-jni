@@ -25,131 +25,54 @@
     <v-btn
       key="save-state"
       icon="mdi-content-save"
-      :aria-label="t('createSnapshotTitle')"
-      :title="t('createSnapshotTitle')"
+      :aria-label="t('saveStateTitle')"
+      :title="t('saveStateTitle')"
       :disabled="!!saveDisabled"
-      @click="saveState"
+      @click="openSave"
     />
 
     <div key="audio-volume" class="d-flex">
-      <v-menu :close-on-content-click="false" location="bottom end">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            :icon="audioVolume === 0 ? 'mdi-volume-off' : 'mdi-volume-high'"
-            :aria-label="t('audioVolumeTitle')"
-            :title="t('audioVolumeTitle')"
-          />
-        </template>
-        <v-card width="240" class="pa-4">
-          <AudioVolumeSlider />
-        </v-card>
-      </v-menu>
+      <AudioVolumeMenu />
     </div>
 
-    <div v-if="$slots['saved-states']" key="saved-states" class="d-flex">
-      <v-menu :close-on-content-click="false" location="bottom end">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            icon="mdi-sync"
-            :aria-label="t('loadStateTitle')"
-            :title="t('loadStateTitle')"
-          />
-        </template>
-        <slot name="saved-states" />
-      </v-menu>
-    </div>
+    <v-btn
+      v-if="$slots['saved-states']"
+      key="saved-states"
+      icon="mdi-sync"
+      :aria-label="t('loadStateTitle')"
+      :title="t('loadStateTitle')"
+      @click="openLoad"
+    />
 
     <div key="settings" class="d-flex">
-      <v-menu
-        v-model="settingsOpen"
-        :close-on-content-click="false"
-        location="bottom end"
-      >
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            icon="mdi-cog"
-            :aria-label="t('settingsTitle')"
-            :title="t('settingsTitle')"
-          />
-        </template>
-        <v-card min-width="200px" class="pa-3">
-          <v-switch
-            v-model="isDarkTheme"
-            :label="`${t('themeTitle')}: ${t(isDarkTheme ? 'darkThemeTitle' : 'lightThemeTitle')}`"
-            density="compact"
-            hide-details
-            class="mb-2"
-          />
-          <v-switch
-            v-model="isPrimaryLocale"
-            :label="`${t('languageTitle')}: ${t(locale === 'tr' ? 'turkishLanguageName' : 'englishLanguageName')}`"
-            density="compact"
-            hide-details
-          />
-          <v-divider class="my-2" />
-          <v-btn
-            block
-            class="justify-start"
-            variant="text"
-            prepend-icon="mdi-text-box-multiple-outline"
-            @click="manageSummaries"
-          >
-            {{ t('manageSummariesTitle') }}
-          </v-btn>
-          <v-menu location="bottom end">
-            <template #activator="{ props: exportProps }">
-              <v-btn
-                v-bind="exportProps"
-                block
-                class="justify-start"
-                variant="text"
-                prepend-icon="mdi-download"
-                :disabled="!!exportDisabled"
-              >
-                {{ t('exportChatTitle') }}
-              </v-btn>
-            </template>
-            <v-list density="compact">
-              <v-list-item title="JSON (.json)" @click="exportChat('json')" />
-              <v-list-item
-                :title="t('plainTextDownload')"
-                @click="exportChat('txt')"
-              />
-            </v-list>
-          </v-menu>
-          <v-btn
-            block
-            class="justify-start"
-            variant="text"
-            prepend-icon="mdi-upload"
-            :disabled="!!importDisabled"
-            @click="chatFile?.click()"
-          >
-            {{ t('importChatTitle') }}
-          </v-btn>
-          <input
-            ref="chatFile"
-            hidden
-            type="file"
-            accept=".json,application/json"
-            @change="importChat"
-          />
-        </v-card>
-      </v-menu>
+      <SettingsMenu
+        :export-disabled="!!exportDisabled"
+        :import-disabled="!!importDisabled"
+        @close="actionsOpen = false"
+        @manage-summaries="emit('manage-summaries')"
+        @export-chat="emit('export-chat', $event)"
+        @import-chat="emit('import-chat', $event)"
+      />
     </div>
   </v-speed-dial>
+  <SaveStateDialog
+    v-model="saveOpen"
+    :save-disabled="!!saveDisabled"
+    @save-state="emit('save-state', $event)"
+  />
+  <LoadStateDialog v-slot="{ close }" v-model="loadOpen">
+    <slot name="saved-states" :close="close" />
+  </LoadStateDialog>
 </template>
 
 <script setup lang="ts">
-  import { computed, ref } from 'vue'
+  import { ref } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import { useTheme } from 'vuetify'
-  import { useAudio } from '@/composables/useAudio'
   import type { TranscriptFormat } from '@/utils/transcript-download'
-  import AudioVolumeSlider from './AudioVolumeSlider.vue'
+  import AudioVolumeMenu from './AudioVolumeMenu.vue'
+  import SettingsMenu from './SettingsMenu.vue'
+  import SaveStateDialog from '@/components/chat/SaveStateDialog.vue'
+  import LoadStateDialog from '@/components/chat/LoadStateDialog.vue'
 
   defineProps<{
     saveDisabled?: boolean
@@ -158,66 +81,30 @@
   }>()
 
   const emit = defineEmits<{
-    'save-state': []
+    'save-state': [name?: string]
     'clear-chat': []
     'manage-summaries': []
     'export-chat': [format: TranscriptFormat]
     'import-chat': [file: File]
   }>()
 
-  const { locale, t } = useI18n()
-  const theme = useTheme()
-  const { audioVolume } = useAudio()
+  const { t } = useI18n()
   const actionsOpen = ref(false)
-  const settingsOpen = ref(false)
-  const chatFile = ref<HTMLInputElement>()
+  const saveOpen = ref(false)
+  const loadOpen = ref(false)
 
-  const isDarkTheme = computed({
-    get: () => theme.global.current.value.dark,
-    set: (dark) => {
-      theme.change(dark ? 'dark' : 'light')
-      localStorage.setItem('user-theme', theme.global.name.value)
-    },
-  })
-
-  const isPrimaryLocale = computed({
-    get: () => locale.value === 'tr',
-    set: (primary) => {
-      locale.value = primary ? 'tr' : 'en'
-      document.title = t('appTitle')
-      localStorage.setItem('user-locale', locale.value)
-    },
-  })
-
-  function saveState() {
+  function openSave() {
     actionsOpen.value = false
-    emit('save-state')
+    saveOpen.value = true
+  }
+
+  function openLoad() {
+    actionsOpen.value = false
+    loadOpen.value = true
   }
 
   function clearChat() {
     actionsOpen.value = false
     emit('clear-chat')
-  }
-
-  function manageSummaries() {
-    settingsOpen.value = false
-    actionsOpen.value = false
-    emit('manage-summaries')
-  }
-
-  function exportChat(format: TranscriptFormat) {
-    settingsOpen.value = false
-    actionsOpen.value = false
-    emit('export-chat', format)
-  }
-
-  function importChat(event: Event) {
-    const input = event.target as HTMLInputElement
-    const file = input.files?.[0]
-    if (!file) return
-    input.value = ''
-    settingsOpen.value = false
-    actionsOpen.value = false
-    emit('import-chat', file)
   }
 </script>

@@ -17,10 +17,10 @@ Weights::Weights(const std::string & path)
     read(0, &length, sizeof(length));
     if (std::memcmp(&length, "GGUF", 4) == 0) {
         ggml_context * raw = nullptr;
-        gguf_context_ptr header(gguf_init_from_file(path.c_str(), {true, &raw}));
+        gguf.reset(gguf_init_from_file(path.c_str(), {true, &raw}));
         ggml_context_ptr ctx(raw);
-        if (!header) throw std::invalid_argument("Invalid GGUF");
-        auto meta = header.get();
+        if (!gguf) throw std::invalid_argument("Invalid GGUF");
+        auto meta = gguf.get();
         for (int64_t i = 0; i < gguf_get_n_kv(meta); ++i) {
             if (gguf_get_kv_type(meta, i) == GGUF_TYPE_FLOAT32) {
                 metadata.emplace(gguf_get_key(meta, i), gguf_get_val_f32(meta, i));
@@ -103,20 +103,81 @@ void Weights::load(const std::string & key, const std::vector<int64_t> & shape, 
     auto it = entries.find(key);
     if (it == entries.end()) throw std::invalid_argument("Missing tensor " + key);
     const auto & e = it->second;
-    if (e.fp8 && e.shape == shape && e.size == values.size()) {
-        std::vector<uint8_t> bytes(e.size);
-        read(e.start, bytes.data(), bytes.size());
-        for (size_t i = 0; i < bytes.size(); ++i) values[i] = fp8[bytes[i]];
+    if (e.shape != shape || !e.has_elements(values.size())) throw std::invalid_argument("Invalid tensor " + key);
+    std::vector<uint8_t> packed;
+    read_floats(e, 0, values.data(), values.size(), packed);
+}
+
+void Weights::read_floats(const Entry & e, size_t offset, float * dest, size_t count,
+        std::vector<uint8_t> & packed) {
+    if (e.fp8) {
+        packed.resize(count);
+        read(e.start + offset, packed.data(), count);
+        const auto * lut = fp8.data();
+        const auto * src = packed.data();
+        for (size_t i = 0; i < count; ++i) dest[i] = lut[src[i]];
         return;
     }
-    if (e.shape != shape || e.type == GGML_TYPE_COUNT || values.size() % ggml_blck_size(e.type) ||
-            e.size != ggml_row_size(e.type, values.size())) throw std::invalid_argument("Invalid tensor " + key);
-    if (e.type == GGML_TYPE_F32) return read(e.start, values.data(), e.size);
+    const auto start = e.start + ggml_row_size(e.type, offset);
+    const auto bytes = ggml_row_size(e.type, count);
+    if (e.type == GGML_TYPE_F32) return read(start, dest, bytes);
     const auto convert = ggml_get_type_traits(e.type)->to_float;
-    if (!convert) throw std::invalid_argument("Unsupported weight type for " + key);
-    std::vector<uint8_t> packed(e.size);
-    read(e.start, packed.data(), packed.size());
-    convert(packed.data(), values.data(), values.size());
+    if (!convert) throw std::invalid_argument("Unsupported weight type " + std::string(ggml_type_name(e.type)));
+    packed.resize(bytes);
+    read(start, packed.data(), bytes);
+    convert(packed.data(), dest, count);
+}
+
+// Stream complete rows so the two input files and the destination can use
+// different block sizes. Only the resulting transformer is resident.
+void Weights::blend(ggml_tensor * dest, Weights & other, const std::string & key, float scale,
+        const InferenceCheckpoint & checkpoint) {
+    const auto & base = entries.at(dest->name);
+    const auto & overlay = other.entries.at(key);
+    const size_t width = dest->ne[0], total = ggml_nelements(dest);
+    if (!width || base.type != dest->type || base.shape != overlay.shape ||
+            !base.has_elements(total) || !overlay.has_elements(total) ||
+            (!overlay.fp8 && width % ggml_blck_size(overlay.type) != 0)) {
+        throw std::invalid_argument("Invalid checkpoint tensor " + key);
+    }
+    auto encode = ggml_get_type_traits_cpu(dest->type)->from_float;
+    if (!encode) encode = ggml_get_type_traits(dest->type)->from_float_ref;
+    const bool copy = scale == 1.f && overlay.type == dest->type;
+    if (!copy && dest->type != GGML_TYPE_F32 && !encode) {
+        throw std::invalid_argument("Cannot blend checkpoint into " + std::string(ggml_type_name(dest->type)) + " weights");
+    }
+    if (!copy && ggml_is_quantized(dest->type)) ggml_quantize_init(dest->type);
+    const size_t chunk = std::min(total, std::max<size_t>(1, (1 << 20) / width) * width);
+    std::vector<uint8_t> packed;
+    std::vector<float> values(copy ? 0 : chunk), original(scale == 1.f ? 0 : chunk);
+    for (size_t offset = 0; offset < total; offset += chunk) {
+        checkpoint();
+        const size_t count = std::min(chunk, total - offset);
+        const auto start = ggml_row_size(dest->type, offset);
+        const auto bytes = ggml_row_size(dest->type, count);
+        if (copy) {
+            packed.resize(bytes);
+            other.read(overlay.start + start, packed.data(), bytes);
+        } else {
+            auto * y = values.data();
+            other.read_floats(overlay, offset, y, count, packed);
+            if (scale != 1.f) {
+                auto * x = original.data();
+                read_floats(base, offset, x, count, packed);
+                for (size_t i = 0; i < count; ++i) y[i] = x[i] + scale * (y[i] - x[i]);
+            }
+            if (!ggml_validate_row_data(GGML_TYPE_F32, y, count * sizeof(float))) {
+                throw std::invalid_argument("Non-finite checkpoint blend for " + key);
+            }
+            if (dest->type == GGML_TYPE_F32) {
+                ggml_backend_tensor_set(dest, y, start, bytes);
+                continue;
+            }
+            packed.resize(bytes);
+            encode(y, packed.data(), count);
+        }
+        ggml_backend_tensor_set(dest, packed.data(), start, bytes);
+    }
 }
 
 ggml_backend_buffer_ptr Weights::upload(ggml_context * weights, ggml_backend_t backend,

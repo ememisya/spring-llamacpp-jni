@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.controller;
 
 import com.ememisya.llamacpp.model.ChatStateIdentifier;
+import com.ememisya.llamacpp.model.ChatStateName;
 import com.ememisya.llamacpp.model.ChatStateView;
 import com.ememisya.llamacpp.model.SaveChatStateRequest;
 import com.ememisya.llamacpp.service.ChatStateService;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -48,12 +50,12 @@ public class ChatStateController extends AbstractApplicationController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ChatStateView postChatState(@RequestBody final SaveChatStateRequest request) {
-        // The snapshot owns its model copies so later catalog edits cannot change it.
+        // The saved state owns its model copies so later catalog edits cannot change it.
         return states.save(request);
     }
 
     /**
-     * Restores a snapshot and resets the loaded model selection.
+     * Restores a saved state and resets the loaded model selection.
      *
      * @param id state to restore
      * @return restored working configuration and transcript
@@ -64,6 +66,16 @@ public class ChatStateController extends AbstractApplicationController {
         final ChatStateView restored = states.restore(id);
         llama.ifPresent(backend -> backend.resetForRestore(restored.modelEntryId()));
         return restored;
+    }
+
+    /**
+     * @param id state to name
+     * @param request replacement name
+     */
+    @PutMapping("/{id}/name")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void putStateName(@PathVariable final Long id, @RequestBody final ChatStateName request) {
+        states.rename(id, request.name());
     }
 
     /**
@@ -79,14 +91,14 @@ public class ChatStateController extends AbstractApplicationController {
     }
 
     /**
-     * Lists restore points without loading their full transcripts.
+     * Lists saved states without loading their full transcripts.
      *
-     * @param year selected year
-     * @return identifiers of states saved that year
+     * @param year selected year or null for all years
+     * @return saved state metadata
      */
     @GetMapping
-    public List<ChatStateIdentifier> getChatStateIdentifiers(@RequestParam final int year) {
-        // The picker needs only identifiers and timestamps.
+    public List<ChatStateIdentifier> getChatStateIdentifiers(
+            @RequestParam(required = false) final Integer year) {
         return states.identifiers(year);
     }
 }

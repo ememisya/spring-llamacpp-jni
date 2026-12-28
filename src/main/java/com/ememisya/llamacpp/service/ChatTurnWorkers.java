@@ -17,21 +17,19 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Scope;
+import org.springframework.context.annotation.ScopedProxyMode;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.context.annotation.SessionScope;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Shares native workers and the memory limit across all browser sessions. */
+/** Shares speech threads and the overall cache limit. Each session owns its inference queue. */
 @Service
 @EnableConfigurationProperties(ChatTurnProperties.class)
 public class ChatTurnWorkers {
 
     /** Remains stable across sessions and changes when the application restarts. */
     final UUID serverId = UUID.randomUUID();
-
-    /** Serializes chat, summary and encoder requests. */
-    final ExecutorService inference = Executors.newSingleThreadExecutor();
 
     /** Runs independent speech clips, including nested stream jobs. */
     final ExecutorService speech;
@@ -83,7 +81,7 @@ public class ChatTurnWorkers {
      * @return the session's turn service
      */
     @Bean
-    @SessionScope
+    @Scope(value = "workspace", proxyMode = ScopedProxyMode.TARGET_CLASS)
     public synchronized ChatTurnService chatTurnService() {
         if (cleanup.isShutdown()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Chat workers are shutting down");
@@ -125,7 +123,6 @@ public class ChatTurnWorkers {
     public synchronized void shutdown() {
         cleanup.shutdownNow();
         sessions.forEach(ChatTurnService::shutdown);
-        inference.shutdownNow();
         speech.shutdownNow();
     }
 }

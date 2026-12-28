@@ -4,6 +4,10 @@
       <dt>{{ $t('imagePrompt') }}</dt>
       <dd class="prompt">{{ details.prompt }}</dd>
     </div>
+    <div v-if="details?.originalPrompt" class="full-width">
+      <dt>{{ $t('originalPrompt') }}</dt>
+      <dd class="prompt">{{ details.originalPrompt }}</dd>
+    </div>
     <div v-if="details?.negativePrompt" class="full-width">
       <dt>{{ $t('negativePrompt') }}</dt>
       <dd class="prompt">{{ details.negativePrompt }}</dd>
@@ -49,13 +53,16 @@
     <div v-if="references?.length" class="full-width">
       <dt>{{ $t(initialImage ? 'initialImage' : 'referenceImages') }}</dt>
       <dd class="d-flex flex-wrap ga-2 mt-1">
-        <img
-          v-for="(reference, index) in references"
-          :key="index"
-          class="reference-image rounded"
-          :src="referenceUrl(reference)"
-          :alt="$t('referenceImage', { number: index + 1 })"
-        />
+        <figure v-for="(reference, index) in references" :key="index">
+          <img
+            class="reference-image rounded d-block"
+            :src="referenceUrl(reference)"
+            :alt="$t('referenceImage', { number: index + 1 })"
+          />
+          <figcaption v-if="!initialImage" class="text-caption text-center">
+            {{ referenceId(index) }}
+          </figcaption>
+        </figure>
       </dd>
     </div>
   </dl>
@@ -66,6 +73,7 @@
   import { useI18n } from 'vue-i18n'
   import type { ImageDetails } from '@/domain'
   import { IMAGE_STAGES, referenceUrl } from '@/types/image'
+  import { referenceId } from '@/utils/image-mentions'
 
   const props = defineProps<{
     details: ImageDetails | undefined

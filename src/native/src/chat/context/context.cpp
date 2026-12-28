@@ -8,13 +8,14 @@
 namespace {
 
 /**
- * Checks whether a model needs encoder output embeddings enabled.
+ * Checks whether inference consumes hidden states.
  *
  * @param model loaded model to inspect
- * @return true when llama.cpp identifies an encoder architecture
+ * @return true for an encoder or a speech backbone requiring a projector
  */
 bool requires_embeddings(const llama_model* model) {
-    return model && llama_model_has_encoder(model);
+    const auto type = speech_type(model);
+    return model && (llama_model_has_encoder(model) || type == SpeechType::Continuous || type == SpeechType::Residual);
 }
 
 /**

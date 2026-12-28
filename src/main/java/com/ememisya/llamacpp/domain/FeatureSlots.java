@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.domain;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -18,11 +19,25 @@ import org.jspecify.annotations.Nullable;
 @Entity
 @Table(name = "feature_slots")
 public class FeatureSlots {
+    /** Only working rows have an owner. Saved copies are shared across workspaces. */
+    @Column(length = 160, updatable = false, unique = true)
+    private String workspace;
 
-    /** Generated for both working and snapshot configurations. */
+    /**
+     * Assigns this new working row to the current catalog.
+     * @param owner normalized working catalog identifier
+     * @return the new working row
+     */
+    public FeatureSlots forWorkspace(final String owner) {
+        workspace = owner;
+        return this;
+    }
+
+
+    /** Generated for both working and saved configurations. */
     @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "feature_slots_snapshot")
-    @SequenceGenerator(name = "feature_slots_snapshot", sequenceName = "feature_slots_snapshot_seq",
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "feature_slots_saved_state")
+    @SequenceGenerator(name = "feature_slots_saved_state", sequenceName = "feature_slots_snapshot_seq",
             allocationSize = 1)
     private Integer id;
 
@@ -36,10 +51,20 @@ public class FeatureSlots {
     @JoinColumn(name = "t5_model_id")
     private ModelEntry t5Model;
 
-    /** Selected Parler decoder. */
+    /** Selected speech decoder. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "tts_model_id")
     private ModelEntry ttsModel;
+
+    /** Selected Pocket TTS audio projector. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "pocket_tts_projector_id")
+    private ModelEntry pocketTtsProjector;
+
+    /** Selected Qwen3-TTS audio projector. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "qwen3_tts_projector_id")
+    private ModelEntry qwen3TtsProjector;
 
     /** The model used to compact the transcript. */
     @ManyToOne(fetch = FetchType.LAZY)
@@ -105,7 +130,7 @@ public class FeatureSlots {
     @Enumerated(EnumType.STRING)
     private SpeechScope encoderScope;
 
-    /** SpeechScope of T5 voice conditioning and Parler synthesis. */
+    /** Scope of speech synthesis and optional T5 conditioning. */
     @Enumerated(EnumType.STRING)
     private SpeechScope ttsScope;
 
@@ -122,7 +147,7 @@ public class FeatureSlots {
      *
      * @param bertModel selected GoEmotions encoder
      * @param t5Model selected text encoder
-     * @param ttsModel selected Parler decoder
+     * @param ttsModel selected speech decoder
      */
     public FeatureSlots(final ModelEntry bertModel, final ModelEntry t5Model, final ModelEntry ttsModel) {
         this(bertModel, t5Model, ttsModel, SpeechScope.PER_RESPONSE, SpeechScope.PER_SENTENCE, FeatureLoadOrder.SEQUENTIAL);
@@ -133,9 +158,9 @@ public class FeatureSlots {
      *
      * @param bertModel selected GoEmotions encoder
      * @param t5Model selected text encoder
-     * @param ttsModel selected Parler decoder
+     * @param ttsModel selected speech decoder
      * @param encoderScope scope of GoEmotion classification
-     * @param ttsScope scope of T5 voice conditioning and Parler synthesis
+     * @param ttsScope scope of speech synthesis and optional T5 conditioning
      * @param loadOrder model loading policy
      */
     public FeatureSlots(final ModelEntry bertModel, final ModelEntry t5Model, final ModelEntry ttsModel,
@@ -155,6 +180,7 @@ public class FeatureSlots {
         encoderScope = encoder;
         ttsScope = speech;
         loadOrder = order;
+        normalizeLoadOrder();
     }
 
     /** @param model GoEmotions encoder */
@@ -167,9 +193,17 @@ public class FeatureSlots {
         t5Model = model;
     }
 
-    /** @param model Parler decoder */
+    /** @param model speech decoder */
     public void setTtsModel(final ModelEntry model) {
         ttsModel = model;
+        normalizeLoadOrder();
+    }
+
+    /** Encoders first only applies to the optional T5 conditioning stage. */
+    private void normalizeLoadOrder() {
+        if (loadOrder == FeatureLoadOrder.ENCODERS_FIRST && ttsModel != null && ttsModel.getPurpose().usesAudioProjector()) {
+            loadOrder = FeatureLoadOrder.SEQUENTIAL;
+        }
     }
 
     /**
@@ -195,7 +229,7 @@ public class FeatureSlots {
     /**
      * Resolves the registration that generates speech audio.
      *
-     * @return selected Parler model, or null
+     * @return selected speech model, or null
      */
     @JsonIgnore
     public ModelEntry getTtsModel() {
@@ -223,10 +257,42 @@ public class FeatureSlots {
     /**
      * Exposes the speech decoder selection to the browser.
      *
-     * @return selected Parler model ID, or null
+     * @return selected speech model ID, or null
      */
     public @Nullable Long getTtsModelId() {
         return ttsModel == null ? null : ttsModel.getId();
+    }
+
+    /** @param model Pocket TTS audio projector */
+    public void setPocketTtsProjector(final ModelEntry model) {
+        pocketTtsProjector = model;
+    }
+
+    /** @return selected Pocket TTS audio projector */
+    @JsonIgnore
+    public ModelEntry getPocketTtsProjector() {
+        return pocketTtsProjector;
+    }
+
+    /** @return selected Pocket TTS audio projector ID, or null */
+    public @Nullable Long getPocketTtsProjectorId() {
+        return pocketTtsProjector == null ? null : pocketTtsProjector.getId();
+    }
+
+    /** @param model Qwen3-TTS audio projector */
+    public void setQwen3TtsProjector(final ModelEntry model) {
+        qwen3TtsProjector = model;
+    }
+
+    /** @return selected Qwen3-TTS audio projector */
+    @JsonIgnore
+    public ModelEntry getQwen3TtsProjector() {
+        return qwen3TtsProjector;
+    }
+
+    /** @return selected Qwen3-TTS audio projector ID, or null */
+    public @Nullable Long getQwen3TtsProjectorId() {
+        return qwen3TtsProjector == null ? null : qwen3TtsProjector.getId();
     }
 
     /**
@@ -241,7 +307,7 @@ public class FeatureSlots {
     /**
      * Defaults to per-sentence voice conditioning and synthesis.
      *
-     * @return scope for T5 and Parler
+     * @return scope for speech and optional T5 conditioning
      */
     public SpeechScope getTtsScope() {
         return ttsScope == null ? SpeechScope.PER_SENTENCE : ttsScope;
@@ -268,7 +334,7 @@ public class FeatureSlots {
     /**
      * Resolves the summary model within the owning catalog.
      *
-     * @return assigned summary model for snapshot remapping
+     * @return assigned summary model for ID remapping
      */
     @JsonIgnore
     public ModelEntry getSummaryModel() {

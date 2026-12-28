@@ -60,6 +60,51 @@ describe('ChatMessages.vue', () => {
     wrapper.unmount()
   })
 
+  it('polls only the active message when regenerating a streamed recording', async () => {
+    const getPreview = vi.spyOn(chatApi, 'getTurnPreview').mockResolvedValue({
+      text: '',
+      complete: false,
+      completedSpeechClips: [1],
+    })
+    const wrapper = mount(ChatMessages, {
+      props: {
+        messages: [
+          { id: 1, role: 'user', content: 'First.' },
+          { id: 2, role: 'assistant', content: 'One. Two.' },
+        ],
+        editing: [],
+        typing: false,
+        generatingAudioId: 2,
+        audioPreview: {
+          turnId: 'regen',
+          progress: {
+            stage: 'generatingSpeech',
+            text: 'One. Two.',
+            trackStreamClips: true,
+            speechClips: [
+              { sourceEnd: 4, complete: false },
+              { sourceEnd: 9, complete: false },
+            ],
+          },
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.preview-text')).toHaveLength(1)
+      expect(wrapper.get('.assistant .preview-text strong').text()).toBe('Two.')
+      expect(getPreview).toHaveBeenCalledWith('regen', {
+        signal: expect.any(AbortSignal),
+      })
+      await wrapper.setProps({ generatingAudioId: null, audioPreview: null })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(getPreview).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.preview-text').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('updates the live preview only while the typing bubble is expanded', async () => {
     const getPreview = vi
       .spyOn(chatApi, 'getTurnPreview')
@@ -187,9 +232,7 @@ describe('ChatMessages.vue', () => {
       expect(preview.classes()).not.toContain('animate-pulse')
       expect(preview.element.textContent).toBe(text)
       expect(preview.get('strong').text()).toBe('Second reply.')
-      expect(bubble.get('[role="status"]').text()).toBe(
-        'Parler is generating audio…',
-      )
+      expect(bubble.get('[role="status"]').text()).toBe('Generating speech…')
 
       await wrapper.setProps({
         typingProgress: {
@@ -442,7 +485,7 @@ describe('ChatMessages.vue', () => {
     }
   })
 
-  it('places the summary below play and pause and shows it alone for a user message', async () => {
+  it('places audio creation below the summary action on user and assistant messages', async () => {
     vi.stubGlobal(
       'Audio',
       class extends MockAudio {
@@ -467,7 +510,7 @@ describe('ChatMessages.vue', () => {
         editing: [],
       },
     })
-    const [audioButton, summaryButton] = wrapper
+    const [audioButton, summaryButton, recreate] = wrapper
       .get('.assistant .bubble-actions')
       .findAll('button')
     expect(summaryButton.attributes('aria-label')).toBe(
@@ -478,7 +521,14 @@ describe('ChatMessages.vue', () => {
         .get('.user .bubble-actions')
         .findAll('button')
         .map((button) => button.attributes('aria-label')),
-    ).toEqual(['Edit message group summary'])
+    ).toEqual(['Edit message group summary', 'Create audio'])
+    expect(recreate.attributes('aria-label')).toBe('Recreate audio')
+    await recreate.trigger('click')
+    await wrapper.get('.user [aria-label="Create audio"]').trigger('click')
+    expect(wrapper.emitted('generate-audio')).toEqual([
+      [wrapper.props('messages')[1]],
+      [wrapper.props('messages')[0]],
+    ])
 
     expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
     await expect(
@@ -490,6 +540,31 @@ describe('ChatMessages.vue', () => {
     await audioButton.trigger('click')
     expect(audioButton.attributes('aria-label')).toBe('Play assistant audio')
     wrapper.unmount()
+  })
+
+  it('keeps create audio available without a summary and limits cancellation to the active bubble', async () => {
+    const messages: ChatMessage[] = [
+      { id: 0, role: 'user', content: 'Read this' },
+      { id: 'answer', role: 'assistant', content: 'Or this' },
+      { id: 'image', role: 'assistant', content: 'Image', imagePng: 'abc' },
+    ]
+    const wrapper = mount(ChatMessages, {
+      props: { messages, typing: false, editing: [] },
+    })
+    try {
+      expect(wrapper.findAll('[aria-label="Create audio"]')).toHaveLength(2)
+      expect(wrapper.find('.image-bubble .bubble-actions').exists()).toBe(false)
+      await wrapper.setProps({ generatingAudioId: 0, audioDisabled: true })
+      expect(
+        wrapper
+          .get('.assistant [aria-label="Create audio"]')
+          .attributes('disabled'),
+      ).toBeDefined()
+      await wrapper.get('[aria-label="Stop audio generation"]').trigger('click')
+      expect(wrapper.emitted('generate-audio')).toEqual([[messages[0]]])
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('offers association and disassociation from the message popover', async () => {

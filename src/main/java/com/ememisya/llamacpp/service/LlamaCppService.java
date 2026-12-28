@@ -1,23 +1,29 @@
 package com.ememisya.llamacpp.service;
 
-import com.ememisya.llamacpp.domain.ChatMessageRole;
+import com.ememisya.llamacpp.model.GeneratedImage;
 import com.ememisya.llamacpp.domain.ChatMessage;
+import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.domain.ChatParams;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.domain.TtsParams;
 import com.ememisya.llamacpp.jni.LlamaCpp;
+import com.ememisya.llamacpp.jni.NativeBridge;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
+import com.ememisya.llamacpp.jni.SpeechOptions;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ImageRequest;
 import com.ememisya.llamacpp.model.ScenePromptRequest;
 import com.ememisya.llamacpp.model.SpeechModels;
 import com.ememisya.llamacpp.model.SummaryRequest;
-import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
+import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.service.ModelCatalogService.PromptModel;
 import com.ememisya.llamacpp.service.ModelMemoryException.Stage;
+import com.ememisya.llamacpp.service.SpeechEngine.MemoryPlan;
+import com.ememisya.llamacpp.session.Workspace;
+import com.ememisya.llamacpp.worker.WorkerClient;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
@@ -34,8 +40,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,20 +50,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.context.annotation.Scope;
+import org.springframework.context.annotation.ScopedProxyMode;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Owns the loaded native weights and protects them until all active contexts finish. */
 @Service
+@Scope(value = "workspace", proxyMode = ScopedProxyMode.TARGET_CLASS)
 @ConditionalOnProperty(name = "llama.enabled", havingValue = "true")
 @ConfigurationProperties(prefix = "llama")
-public class LlamaCppService {
+public class LlamaCppService implements Workspace.Resource {
 
     /** Native bridge. */
-    private final LlamaCpp llama = new LlamaCpp();
+    private final NativeBridge llama;
+
+    /** Child process owning every cached handle. */
+    private final WorkerClient worker;
 
     /** Registry consulted on each load. */
     private final ModelCatalogService catalog;
@@ -71,7 +84,7 @@ public class LlamaCppService {
     /** Loads up to three feature models concurrently without acquiring the inference monitor. */
     private final ExecutorService modelLoaders = Executors.newFixedThreadPool(3);
 
-    /** Model pinned by the current group of Parler contexts. */
+    /** Model pinned by the current group of speech contexts. */
     private ModelLoad activeSpeechModel;
 
     /** Speech contexts holding a reference to the loaded model. */
@@ -81,7 +94,7 @@ public class LlamaCppService {
     private int speechContextLimit;
 
     /** Settings that affect GPU sizing for the active context group. */
-    private SpeechMemoryPlan activeSpeechMemoryPlan;
+    private MemoryPlan activeSpeechMemoryPlan;
 
     /** Deployment-wide maximum active speech contexts. Zero lets model settings set the limit. */
     private int maxSpeechContexts;
@@ -110,8 +123,9 @@ public class LlamaCppService {
      * @param id registered model ID
      * @param path GGUF file path
      * @param gpuLayers offloaded layer count
+     * @param purpose determines the native loader and handle ownership
      */
-    private record ModelLoad(Long id, String path, int gpuLayers) {
+    private record ModelLoad(Long id, String path, int gpuLayers, ModelPurpose purpose) {
 
         /**
          * Captures the loading settings used to identify resident weights.
@@ -119,7 +133,7 @@ public class LlamaCppService {
          * @param entry model registration and loading settings
          */
         private ModelLoad(final ModelEntry entry) {
-            this(entry.getId(), entry.getPath(), entry.getGpuLayers());
+            this(entry.getId(), entry.getPath(), entry.getGpuLayers(), entry.getPurpose());
         }
     }
 
@@ -131,20 +145,11 @@ public class LlamaCppService {
     /**
      * @param model registration for the pinned speech weights
      * @param pointer native model pointer
+     * @param projector pinned native projector handle or zero
      * @param concurrent whether companion models are kept resident
      * @param contextPeak peak number of simultaneously pinned contexts in the same group
      */
-    private record SpeechModel(ModelEntry model, long pointer, boolean concurrent, AtomicInteger contextPeak) {
-    }
-
-    /**
-     * @param budgetMiB configured GPU memory target
-     * @param contextSize configured context tokens
-     * @param maxTokens configured generation limit
-     * @param playSteps decoder steps per chunk
-     * @param stride codec overlap in samples
-     */
-    private record SpeechMemoryPlan(int budgetMiB, int contextSize, int maxTokens, int playSteps, int stride) {
+    private record SpeechModel(ModelEntry model, long pointer, long projector, boolean concurrent, AtomicInteger contextPeak) {
     }
 
     /**
@@ -154,10 +159,11 @@ public class LlamaCppService {
      * @param target loading parameters
      * @param group weights needed for this request
      * @param limit context limit before GPU sizing
+     * @param projector required speech module, if applicable
      * @param memory optional sizing inputs
      */
     private record SpeechPlan(ModelEntry entry, ModelLoad target, Set<ModelLoad> group, int limit,
-            SpeechMemoryPlan memory) {
+            ModelEntry projector, MemoryPlan memory) {
     }
 
     /**
@@ -165,8 +171,27 @@ public class LlamaCppService {
      *
      * @param catalog registry of model entries
      */
-    public LlamaCppService(final ModelCatalogService catalog) {
+    LlamaCppService(final ModelCatalogService catalog) {
+        worker = null;
+        llama = new LlamaCpp();
         this.catalog = catalog;
+    }
+
+    /**
+     * Run all native inference in the session's child process.
+     * @param catalog workspace model catalog
+     * @param memory resident memory observer
+     */
+    @Autowired
+    public LlamaCppService(final ModelCatalogService catalog, final MemoryUsageService memory) {
+        worker = new WorkerClient(memory.listener());
+        llama = worker.bridge();
+        this.catalog = catalog;
+    }
+
+    @Override
+    public boolean retired() {
+        return worker != null && worker.isClosed();
     }
 
     /** Initializes the backend. Models are loaded on demand. */
@@ -236,6 +261,9 @@ public class LlamaCppService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Add a model entry first");
         }
         final ModelEntry entry = catalog.requireModel(id);
+        if (entry.getPurpose().isAudioProjector()) {
+            throw new IllegalArgumentException("Select an audio projector in Feature Slots under Text-to-Speech");
+        }
         if (entry.getPurpose().isImage()) {
             throw new IllegalArgumentException("Use Image mode for FLUX model registrations");
         }
@@ -249,7 +277,14 @@ public class LlamaCppService {
      * @return native model pointer
      */
     private long ensureModel(final ModelEntry entry) {
-        return ensureModels(entry, Set.of(new ModelLoad(entry)));
+        final Set<ModelLoad> group = new LinkedHashSet<>();
+        group.add(new ModelLoad(entry));
+        final ModelEntry projector = addProjector(group, entry);
+        final long pointer = ensureModels(entry, group);
+        if (projector != null) {
+            loadedPointer(projector, new ModelLoad(projector), false);
+        }
+        return pointer;
     }
 
     /**
@@ -269,7 +304,7 @@ public class LlamaCppService {
         } else {
             loadCompanions(group);
         }
-        return loadedPointer(entry, target, group.size() > 1);
+        return loadedPointer(entry, target, group.size() > (entry.getPurpose().usesAudioProjector() ? 2 : 1));
     }
 
     /**
@@ -282,11 +317,35 @@ public class LlamaCppService {
         final var previous = modelLoads.get(target);
         if (previous == null || previous.isCompletedExceptionally()) {
             final long pointer = withModelMemoryDiagnostics(entry, Stage.WEIGHTS, false,
-                    () -> entry.getPurpose() == ModelPurpose.FLUX_PUP
-                            ? llama.loadPromptUpsampler(target.path(), target.gpuLayers())
-                            : llama.loadModel(target.path(), target.gpuLayers()));
+                    () -> loadWeights(target));
             modelLoads.put(target, CompletableFuture.completedFuture(pointer));
         }
+    }
+
+    /**
+     * @param model registered weight file and role
+     * @return handle owned by the stage until it is evicted
+     */
+    private long loadWeights(final ModelLoad model) {
+        final long handle = openWeights(model);
+        if (handle == 0) {
+            throw new NativeMemoryException("Could not allocate model weights");
+        }
+        return handle;
+    }
+
+    /**
+     * Load a native model or audio projector into this worker.
+     * @param model model and device configuration
+     * @return native handle
+     */
+    private long openWeights(final ModelLoad model) {
+        if (model.purpose().isAudioProjector()) {
+            return llama.loadProjector(model.path(), SpeechEngine.representation(model.purpose()), model.gpuLayers() != 0);
+        }
+        return model.purpose() == ModelPurpose.FLUX_PUP
+                ? llama.loadPromptUpsampler(model.path(), model.gpuLayers())
+                : llama.loadModel(model.path(), model.gpuLayers());
     }
 
     /**
@@ -297,7 +356,7 @@ public class LlamaCppService {
     private void loadCompanions(final Set<ModelLoad> group) {
         for (final ModelLoad model : group) {
             modelLoads.computeIfAbsent(model, pending -> CompletableFuture.supplyAsync(
-                    () -> llama.loadModel(pending.path(), pending.gpuLayers()), modelLoaders));
+                    () -> loadWeights(pending), modelLoaders));
         }
         // Each model reports its own failure when it becomes the requested target.
         CompletableFuture.allOf(modelLoads.values().toArray(CompletableFuture<?>[]::new))
@@ -316,6 +375,8 @@ public class LlamaCppService {
         try {
             return modelLoads.get(target).join();
         } catch (final CompletionException error) {
+            // Report a failed preload once and let the next request retry the same file.
+            modelLoads.remove(target);
             if (error.getCause() instanceof NativeMemoryException cause) {
                 throw new ModelMemoryException(entry.getId(), entry.getLabel(), Stage.WEIGHTS, concurrent, cause);
             }
@@ -354,15 +415,34 @@ public class LlamaCppService {
      * @return model configurations for this stage
      */
     private Set<ModelLoad> speechGroup(final ModelEntry entry, final ModelLoad target, final SpeechModels companions) {
-        if (companions == null || entry.getPurpose() == ModelPurpose.CHAT) {
-            return Set.of(target);
-        }
         final Set<ModelLoad> group = new LinkedHashSet<>();
         group.add(target);
+        if (companions == null || entry.getPurpose() == ModelPurpose.CHAT) {
+            return group;
+        }
         addCompanion(group, entry, companions.bertModelId(), ModelPurpose.BERT_ENCODER);
-        addCompanion(group, entry, companions.t5ModelId(), ModelPurpose.T5_ENCODER);
-        addCompanion(group, entry, companions.ttsModelId(), ModelPurpose.TTS);
+        final ModelEntry decoder = addCompanion(group, entry, companions.ttsModelId(), ModelPurpose.TTS);
+        if (decoder != null) {
+            addProjector(group, decoder);
+        }
+        if (!entry.getPurpose().usesAudioProjector() && (decoder == null || !decoder.getPurpose().usesAudioProjector())) {
+            addCompanion(group, entry, companions.t5ModelId(), ModelPurpose.T5_ENCODER);
+        }
         return group;
+    }
+
+    /**
+     * @param group weights to load together
+     * @param entry main model for this stage
+     * @return the required projector, or null for a standalone model
+     */
+    private ModelEntry addProjector(final Set<ModelLoad> group, final ModelEntry entry) {
+        if (!entry.getPurpose().usesAudioProjector()) {
+            return null;
+        }
+        final ModelEntry projector = catalog.requireSpeechProjector(SpeechEngine.forModel(entry).projector);
+        group.add(new ModelLoad(projector));
+        return projector;
     }
 
     /**
@@ -372,22 +452,25 @@ public class LlamaCppService {
      * @param target registered model performing inference
      * @param id optional companion ID
      * @param purpose companion role
+     * @return the matching registration or null
      */
-    private void addCompanion(final Set<ModelLoad> group, final ModelEntry target, final Long id,
+    private ModelEntry addCompanion(final Set<ModelLoad> group, final ModelEntry target, final Long id,
             final ModelPurpose purpose) {
-        if (id == null || purpose == target.getPurpose()) {
-            return;
+        if (id == null || purpose == target.getPurpose().slotPurpose()) {
+            return null;
         }
         try {
             final ModelEntry companion = catalog.requireModel(id);
-            if (companion.getPurpose() == purpose) {
+            if (companion.getPurpose().slotPurpose() == purpose) {
                 group.add(new ModelLoad(companion));
+                return companion;
             }
         } catch (final ResponseStatusException error) {
             if (error.getStatusCode() != HttpStatus.NOT_FOUND) {
                 throw error;
             }
         }
+        return null;
     }
 
     /**
@@ -432,7 +515,7 @@ public class LlamaCppService {
      * @param progress receives stage changes and completed diffusion steps
      * @return base64 PNG for the assistant message
      */
-    public synchronized String generateImage(final ImageRequest request, final Consumer<ImageProgress> progress) {
+    public synchronized GeneratedImage generateImage(final ImageRequest request, final Consumer<ImageProgress> progress) {
         progress.accept(new ImageProgress(ImageProgress.Stage.PREPARING));
         final var stages = catalog.requireImageModels();
         final var flux = stages.model().getFluxParams();
@@ -443,6 +526,10 @@ public class LlamaCppService {
         if (request.negativePrompt() != null && (!stages.model().getPurpose().isKleinBase() || flux.guidanceScale() == 1)) {
             throw new IllegalArgumentException("Negative prompts require Klein Base with guidance other than 1");
         }
+        final int referenceCount = request.imageToImage() ? 0 : request.references().size();
+        final String prompt = ImageReferences.resolve(request.prompt(), version, referenceCount);
+        final String negative = request.negativePrompt() == null ? null
+                : ImageReferences.resolve(request.negativePrompt(), version, referenceCount);
         final int[][] images = ImageReferences.prepare(request, stages.model().getPurpose(), flux);
         final byte[] adapter = stages.lora() == null ? null : imagePath(stages.lora());
         final byte[] clip = stages.clip() == null ? null : imagePath(stages.clip());
@@ -454,18 +541,20 @@ public class LlamaCppService {
         awaitSpeechIdle();
         requireOpenBackend();
         freeModelsOutside(Set.of());
-        final String caption = imageCaption(request.prompt(), stages.upsampler(), progress);
+        final String expanded = imageCaption(request.prompt(), stages.upsampler(), progress);
+        final String caption = expanded.equals(request.prompt()) ? prompt : ImageReferences.resolve(expanded, version, referenceCount);
         progress.accept(new ImageProgress(ImageProgress.Stage.ENCODING));
         final int[] clipTokens = clip == null ? null : ClipTokenizer.encode(caption);
-        final int[] pixels = llama.generateImage(encoder, model, vae, caption.getBytes(StandardCharsets.UTF_8),
+        final int[] pixels = withModelMemoryDiagnostics(stages.model(), Stage.CONTEXT, false,
+                () -> llama.generateImage(encoder, model, vae, caption.getBytes(StandardCharsets.UTF_8),
                 flux.width(), flux.height(), flux.steps(), flux.shift(), stages.tokenLimit(),
                 stages.encoder().getGpuLayers(), stages.model().getGpuLayers(),
                 flux.seed() == null ? ThreadLocalRandom.current().nextInt() : flux.seed(),
                 version, flux.guidanceScale(), adapter, adapter == null ? 1 : stages.lora().getAdapterWeight(),
                 clip, clipTokens, images, tokenizer, flux.capacity(), request.imageToImage(), flux.strength(),
-                request.negativePrompt() == null ? null : request.negativePrompt().getBytes(StandardCharsets.UTF_8),
+                negative == null ? null : negative.getBytes(StandardCharsets.UTF_8),
                 step -> progress.accept(new ImageProgress(step == flux.steps()
-                        ? ImageProgress.Stage.DECODING : ImageProgress.Stage.DENOISING, step, flux.steps())));
+                        ? ImageProgress.Stage.DECODING : ImageProgress.Stage.DENOISING, step, flux.steps()))));
         if (pixels == null || pixels.length != flux.width() * flux.height()) {
             throw new IllegalStateException("FLUX returned an incomplete image");
         }
@@ -475,7 +564,7 @@ public class LlamaCppService {
             if (!ImageIO.write(image, "png", png)) {
                 throw new IllegalStateException("PNG encoding is unavailable");
             }
-            return Base64.getEncoder().encodeToString(png.toByteArray());
+            return new GeneratedImage(Base64.getEncoder().encodeToString(png.toByteArray()), expanded);
         } catch (final IOException error) {
             throw new IllegalStateException("Could not encode the generated image", error);
         }
@@ -494,10 +583,17 @@ public class LlamaCppService {
             return prompt;
         }
         progress.accept(new ImageProgress(ImageProgress.Stage.EXPANDING_PROMPT));
-        final String system = upsampler.profile().getSystemMessage();
+        final var mentions = ImageReferences.mentions(prompt);
+        String system = upsampler.profile().getSystemMessage();
+        if (!mentions.isEmpty()) {
+            system = (system == null || system.isBlank() ? "" : system + "\n\n")
+                    + "Keep each @imageN reference exactly as written, in order and attached to the same subject or edit.";
+        }
         final ChatMessage user = new ChatMessage(ChatMessageRole.USER, prompt);
-        return generateCaption(upsampler, system == null || system.isBlank() ? List.of(user)
+        final String expanded = generateCaption(upsampler, system == null || system.isBlank() ? List.of(user)
                 : List.of(new ChatMessage(ChatMessageRole.SYSTEM, system), user));
+        // A text-only upsampler cannot recover which pixels a dropped or reassigned ID described.
+        return mentions.equals(ImageReferences.mentions(expanded)) ? expanded : prompt;
     }
 
     /** @return standard T5 vocabulary omitted from the standalone safetensors weights */
@@ -663,7 +759,7 @@ public class LlamaCppService {
     }
 
     /**
-     * Generates Parler audio with a fresh context and optional conditioning.
+     * Generates speech with a fresh context and optional conditioning.
      *
      * @param request speech text, generation settings, and optional embeddings
      * @return base64-encoded audio
@@ -683,11 +779,19 @@ public class LlamaCppService {
         final TtsParams params = request.getTtsParams();
         final int requested = params.concurrentContexts();
         final SpeechModel speech = acquireSpeechModel(request.getModelEntryId(), request.getSpeechModels(),
-                request.getChatParams(), params, 0, -1, false);
+                request.getChatParams(), params, false);
         return renderSpeech(speech, requested, () -> {
             admitted.run();
-            return llama.generateSpeech(speech.pointer(), request.getChatParams(), request.getMessages(),
-                    request.getEmbeddings(), params.repeatPenalty());
+            // Keep the legacy standalone chat call independent of the speech engine registry.
+            if (speech.model().getPurpose() == ModelPurpose.CHAT) {
+                return llama.generateChat(speech.pointer(), request.getChatParams(), request.getMessages(),
+                        request.getEmbeddings());
+            }
+            final SpeechEngine engine = SpeechEngine.forModel(speech.model());
+            final SpeechOptions options = engine.options(speech.projector(),
+                    engine.sample(catalog, speech.model()), params, false);
+            return engine.render(llama, speech.pointer(), request.getChatParams(), request.getMessages(),
+                    request.getEmbeddings(), options);
         });
     }
 
@@ -701,9 +805,12 @@ public class LlamaCppService {
      */
     public String generateTtsStream(final TtsStreamRequest request, final UUID turnId, final ChatTurnService turns) {
         validateStream(request);
+        final ModelEntry model = resolveModel(request.modelEntryId());
+        final SpeechEngine engine = SpeechEngine.forModel(model);
+        final byte[] sample = engine.sample(catalog, model);
         final List<String> clips = turns.runSpeechStreamClips(turnId, request.clips().size(),
-                request.ttsParams().concurrentContexts(), index -> renderStreamClip(request, index));
-        return SpeechWav.assemble(clips);
+                request.ttsParams().concurrentContexts(), index -> renderStreamClip(request, engine, sample, index));
+        return SpeechWav.assemble(clips, engine.sampleRate);
     }
 
     /**
@@ -714,7 +821,7 @@ public class LlamaCppService {
     private static void validateStream(final TtsStreamRequest request) {
         if (request.modelEntryId() == null || request.chatParams() == null
                 || request.clips() == null || request.clips().isEmpty()) {
-            throw new IllegalArgumentException("A Parler model, generation settings and speech clips are required");
+            throw new IllegalArgumentException("A speech model, generation settings and speech clips are required");
         }
         final List<float[][]> embeddings = request.embeddings() == null ? List.of() : request.embeddings();
         for (final var clip : request.clips()) {
@@ -732,21 +839,26 @@ public class LlamaCppService {
      * Synthesizes one validated clip with its optional T5 conditioning.
      *
      * @param request complete speech plan
+     * @param engine backend selected at the start of this reply
+     * @param sample recording shared by every clip
      * @param index clip position in the plan
      * @return encoded PCM for this clip
      */
-    private String renderStreamClip(final TtsStreamRequest request, final int index) {
+    private String renderStreamClip(final TtsStreamRequest request, final SpeechEngine engine,
+            final byte[] sample, final int index) {
         final TtsParams params = request.ttsParams();
-        final int playSteps = params.playSteps() == null ? 10 : params.playSteps();
-        final int stride = params.stride() == null ? -1 : params.stride();
         final var clip = request.clips().get(index);
         final var voice = clip.embeddingIndex() == null ? null : request.embeddings().get(clip.embeddingIndex());
         final SpeechModel speech = acquireSpeechModel(request.modelEntryId(), request.speechModels(),
-                request.chatParams(), params, playSteps, stride, true);
-        return renderSpeech(speech, params.concurrentContexts(),
-                () -> llama.generateParlerClip(speech.pointer(), request.chatParams(),
-                        List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice, playSteps, stride,
-                        params.repeatPenalty()));
+                request.chatParams(), params, true);
+        return renderSpeech(speech, params.concurrentContexts(), () -> {
+            if (SpeechEngine.forModel(speech.model()) != engine) {
+                throw new IllegalStateException("Speech engine changed during synthesis");
+            }
+            return engine.render(llama, speech.pointer(), request.chatParams(),
+                    List.of(new ChatMessage(ChatMessageRole.USER, clip.text())), voice,
+                    engine.options(speech.projector(), sample, params, true));
+        });
     }
 
     /**
@@ -783,26 +895,23 @@ public class LlamaCppService {
     /**
      * Admits a compatible context while preserving priority for exclusive model changes.
      *
-     * @param modelEntryId selected Parler model
-     * @param companions models to keep resident with Parler
+     * @param modelEntryId selected speech model
+     * @param companions models to keep resident during speech synthesis
      * @param params context and sampler settings
      * @param tts speech generation and memory settings
-     * @param playSteps decoder steps between codec chunks
-     * @param stride codec overlap in samples
-     * @param waitForContext whether to wait for a free context
+     * @param stream server-managed stream workers wait for a free context
      * @return model pinned until this speech context finishes
      */
     private synchronized SpeechModel acquireSpeechModel(final Long modelEntryId, final SpeechModels companions,
-            final ChatParams params, final TtsParams tts, final int playSteps, final int stride,
-            final boolean waitForContext) {
+            final ChatParams params, final TtsParams tts, final boolean stream) {
         while (true) {
             requireOpenBackend();
             // A waiting request must recheck the catalog after each model change.
-            final SpeechPlan plan = speechPlan(modelEntryId, companions, params, tts, playSteps, stride);
+            final SpeechPlan plan = speechPlan(modelEntryId, companions, params, tts, stream);
             if (exclusiveWaiters == 0 && (activeSpeechContexts == 0 || canShareSpeech(plan))) {
                 return pinSpeechModel(plan, params);
             }
-            if (!waitForContext) {
+            if (!stream) {
                 throw new SpeechCapacityException();
             }
             awaitModelChange();
@@ -816,21 +925,20 @@ public class LlamaCppService {
      * @param companions additional speech models
      * @param params generation profile
      * @param tts concurrency and memory budget
-     * @param playSteps decoder steps per chunk
-     * @param stride codec overlap in samples
+     * @param stream whether the server assembles the clips
      * @return requirements for the current catalog
      */
     private SpeechPlan speechPlan(final Long modelEntryId, final SpeechModels companions, final ChatParams params,
-            final TtsParams tts, final int playSteps, final int stride) {
+            final TtsParams tts, final boolean stream) {
         final ModelEntry entry = resolveModel(modelEntryId);
         final ModelLoad target = new ModelLoad(entry);
         final Set<ModelLoad> group = speechGroup(entry, target, companions);
-        final int requested = entry.getPurpose() == ModelPurpose.TTS ? tts.concurrentContexts() : 1;
+        final SpeechEngine engine = entry.getPurpose().slotPurpose() == ModelPurpose.TTS ? SpeechEngine.forModel(entry) : null;
+        final ModelEntry projector = addProjector(group, entry);
+        final int requested = engine == null ? 1 : tts.concurrentContexts();
         final int limit = maxSpeechContexts == 0 ? requested : Math.min(maxSpeechContexts, requested);
-        final Integer budget = tts.gpuMemoryBudgetMiB();
-        final SpeechMemoryPlan memory = budget == null ? null
-                : new SpeechMemoryPlan(budget, params.getContextSize(), params.getMaxTokens(), playSteps, stride);
-        return new SpeechPlan(entry, target, group, limit, memory);
+        final MemoryPlan memory = engine == null ? null : engine.memoryPlan(tts, params, stream);
+        return new SpeechPlan(entry, target, group, limit, projector, memory);
     }
 
     /**
@@ -853,12 +961,15 @@ public class LlamaCppService {
      * @return model reference with the shared peak context count
      */
     private SpeechModel pinSpeechModel(final SpeechPlan plan, final ChatParams params) {
+        final boolean concurrent = plan.group().size() > (plan.projector() == null ? 1 : 2);
+        final long pointer = activeSpeechContexts == 0 ? ensureModels(plan.entry(), plan.group())
+                : loadedPointer(plan.entry(), plan.target(), concurrent);
+        final long projector = plan.projector() == null ? 0
+                : loadedPointer(plan.projector(), new ModelLoad(plan.projector()), concurrent);
         if (activeSpeechContexts == 0) {
-            final long pointer = ensureModels(plan.entry(), plan.group());
-            final SpeechMemoryPlan memory = plan.memory();
+            final MemoryPlan memory = plan.memory();
             speechContextLimit = memory != null && plan.target().gpuLayers() != 0 && plan.limit() > 1
-                    ? llama.estimateParlerConcurrency(pointer, params, memory.budgetMiB(), plan.limit(),
-                            memory.playSteps(), memory.stride())
+                    ? memory.capacity(llama, pointer, params, plan.limit())
                     : plan.limit();
             speechContextPeak = new AtomicInteger();
             activeSpeechModel = plan.target();
@@ -866,8 +977,7 @@ public class LlamaCppService {
         }
         activeSpeechContexts++;
         speechContextPeak.accumulateAndGet(activeSpeechContexts, Math::max);
-        return new SpeechModel(plan.entry(), modelLoads.get(plan.target()).join(), plan.group().size() > 1,
-                speechContextPeak);
+        return new SpeechModel(plan.entry(), pointer, projector, concurrent, speechContextPeak);
     }
 
     /** Waits for exclusive access while holding this service's monitor. */
@@ -953,7 +1063,12 @@ public class LlamaCppService {
             final var load = iterator.next();
             if (!retained.contains(load.getKey())) {
                 if (!load.getValue().isCompletedExceptionally()) {
-                    llama.freeModel(load.getValue().join());
+                    final long pointer = load.getValue().join();
+                    if (load.getKey().purpose().isAudioProjector()) {
+                        llama.freeProjector(pointer);
+                    } else {
+                        llama.freeModel(pointer);
+                    }
                 }
                 iterator.remove();
             }
@@ -970,7 +1085,18 @@ public class LlamaCppService {
 
     /** Releases native resources during application shutdown. */
     @PreDestroy
-    public synchronized void shutdown() {
+    public void shutdown() {
+        if (worker != null) {
+            closed = true;
+            worker.close();
+            modelLoaders.shutdownNow();
+            return;
+        }
+        shutdownLocal();
+    }
+
+    /** Release standalone JNI handles after all in-process calls have finished. */
+    private synchronized void shutdownLocal() {
         closed = true;
         awaitSpeechIdle();
         freeModelsOutside(Set.of());

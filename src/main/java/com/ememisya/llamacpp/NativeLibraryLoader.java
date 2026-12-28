@@ -32,6 +32,19 @@ public final class NativeLibraryLoader {
      */
     private static boolean loaded = false;
 
+    /** Shared read-only files, extracted once by the parent JVM. */
+    private static Path nativeDirectory;
+
+    /** @return the parent-owned library directory for all workers */
+    public static synchronized Path directory() throws Exception {
+        if (nativeDirectory == null) {
+            final URL entry = NativeLibraryLoader.class.getResource("/" + System.mapLibraryName("llama_jni"));
+            nativeDirectory = entry != null && "file".equals(entry.getProtocol())
+                    ? Path.of(entry.toURI()).getParent() : extractLibraries(listNativeLibs());
+        }
+        return nativeDirectory;
+    }
+
     /**
      * Utility class constructor.
      *
@@ -60,6 +73,18 @@ public final class NativeLibraryLoader {
 
         try {
             final Path directory = extractLibraries(listNativeLibs());
+            loadFrom(directory);
+        } catch (final Exception error) {
+            throw new RuntimeException("Failed to load native libraries", error);
+        }
+    }
+
+    /**
+     * Loads only the files already extracted by the parent.
+     * @param directory directory containing the extracted libraries
+     */
+    public static synchronized void loadFrom(final Path directory) {
+        try {
             System.load(directory.resolve(System.mapLibraryName("llama_jni")).toString());
             if (isWindows()) {
                 System.load(directory.resolve("dllpath.dll").toString());

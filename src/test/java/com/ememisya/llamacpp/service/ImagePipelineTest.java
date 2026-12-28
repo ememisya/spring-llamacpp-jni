@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp.service;
 
+import com.ememisya.llamacpp.session.WorkspaceTest;
 import com.ememisya.llamacpp.domain.ChatMessage;
 import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.domain.ChatParams;
@@ -51,7 +52,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** Exercises real slot resolution and image inference up to the JNI boundary. */
-class ImagePipelineTest {
+class ImagePipelineTest extends WorkspaceTest {
     /** Each registration gets a distinct, readable path. */
     @TempDir
     private Path directory;
@@ -67,7 +68,7 @@ class ImagePipelineTest {
     void setUp() throws IOException {
         final var models = mock(ModelEntryRepository.class);
         final var assignments = mock(FeatureSlotsRepository.class);
-        when(assignments.findWorking()).thenReturn(Optional.of(slots));
+        when(assignments.findByWorkspace("tester")).thenReturn(Optional.of(slots));
         service = new LlamaCppService(new ModelCatalogService(models, assignments, mock(ChatParamsRepository.class)));
         ReflectionTestUtils.setField(service, "llama", bridge);
         for (final var role : List.of(ModelPurpose.FLUX_CLIP, ModelPurpose.FLUX_T5, ModelPurpose.FLUX_MISTRAL,
@@ -132,7 +133,7 @@ class ImagePipelineTest {
             final boolean draw, final boolean expand) throws IOException {
         final var model = entry(transformer);
         slots.setFluxModel(model);
-        ReflectionTestUtils.setField(model, "fluxParams", new FluxParams(64, 64, 4, 12, 4, 42));
+        model.setFluxParams(new FluxParams(64, 64, 4, 12, 4, 42));
         final var scene = slots.getScenePromptModel();
         final var pup = slots.getFluxPup();
         if (!expand) {
@@ -141,7 +142,7 @@ class ImagePipelineTest {
         when(bridge.loadModel(scene.getPath(), 0)).thenReturn(10L);
         when(bridge.generateChat(eq(10L), any(), any(), isNull())).thenAnswer(call -> {
             final List<ChatMessage> messages = call.getArgument(2);
-            assertEquals(List.of("At sea", "The harbor comes into view.", ScenePromptParams.DEFAULTS.imagePromptGenerationMessage()),
+            assertEquals(List.of("At sea", "The harbor comes into view.", ScenePromptParams.defaults().imagePromptGenerationMessage()),
                     messages.stream().map(ChatMessage::getContent).toList());
             return "<think>notes</think> A lighthouse";
         });
@@ -163,9 +164,10 @@ class ImagePipelineTest {
         final String prompt = draw ? service.generateScenePrompt(new ScenePromptRequest(context, "At sea")) : source;
         assertEquals(source, prompt);
         final var stages = new ArrayList<ImageProgress.Stage>();
-        final String result = service.generateImage(new ImageRequest(prompt, negative, null, false),
+        final var result = service.generateImage(new ImageRequest(prompt, negative, null, false),
                 update -> stages.add(update.stage()));
-        assertTrue(result.startsWith("iVBOR"));
+        assertEquals(caption, result.prompt());
+        assertTrue(result.imagePng().startsWith("iVBOR"));
         assertEquals(expand
                 ? List.of(ImageProgress.Stage.PREPARING, ImageProgress.Stage.EXPANDING_PROMPT, ImageProgress.Stage.ENCODING)
                 : List.of(ImageProgress.Stage.PREPARING, ImageProgress.Stage.ENCODING), stages);
@@ -221,7 +223,7 @@ class ImagePipelineTest {
     void rejectsInvalidConditioningBeforeLoadingTheUpsampler() throws IOException {
         final var base = entry(ModelPurpose.FLUX_3_KLEIN_BASE);
         slots.setFluxModel(base);
-        ReflectionTestUtils.setField(base, "fluxParams", new FluxParams(64, 64, 4, 12, 1, 42));
+        base.setFluxParams(new FluxParams(64, 64, 4, 12, 1, 42));
         assertThrows(IllegalArgumentException.class,
                 () -> service.generateImage(new ImageRequest("Sky", "clouds", null, false), ignored -> { }));
         verifyNoInteractions(bridge);

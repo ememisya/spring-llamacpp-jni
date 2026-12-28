@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, it, expect, vi } from 'vitest'
+import { snackbarState } from '@/composables/useSnackbar'
 import ChatInput from '@/components/chat/ChatInput.vue'
 import {
   availableTransformer,
@@ -28,6 +29,8 @@ const slots: FeatureSlots = {
   scenePromptModelId: null,
   fluxPupId: null,
   fluxLoraId: null,
+  pocketTtsProjectorId: null,
+  qwen3TtsProjectorId: null,
 }
 function entry(id: number, purpose: ModelEntry['purpose']): ModelEntry {
   return {
@@ -267,6 +270,140 @@ describe('Image pipeline selection', () => {
     expect(initial.attributes('disabled')).toBeUndefined()
     expect(initial.attributes('aria-pressed')).toBe('false')
     wrapper.unmount()
+  })
+
+  it('inserts a clicked reference at the caret and keeps attachment order on send', async () => {
+    const wrapper = mount(ChatInput, {
+      attachTo: document.body,
+      props: { disabled: false, transformer: 'FLUX_2_KLEIN', image: true },
+    })
+    try {
+      await wrapper.vm.recreate({ prompt: 'Use  as the backdrop.' }, [
+        'one',
+        'two',
+      ])
+      expect(wrapper.findAll('.preview span').map((el) => el.text())).toContain(
+        '@image2',
+      )
+      const prompt = wrapper.get<HTMLInputElement>('input[type="text"]')
+      prompt.element.value = 'Use @ as the backdrop.'
+      prompt.element.setSelectionRange(5, 5)
+      await prompt.trigger('input')
+      await flushPromises()
+      const options =
+        document.querySelectorAll<HTMLButtonElement>('[role="option"]')
+      expect(options).toHaveLength(2)
+      expect(options[1]!.querySelector('img')?.src).toContain('base64,two')
+      options[1]!.click()
+      await flushPromises()
+      expect(prompt.element.value).toBe('Use @image2 as the backdrop.')
+      expect(prompt.element.selectionStart).toBe('Use @image2'.length)
+      expect(document.activeElement).toBe(prompt.element)
+      expect(document.querySelector('[role="listbox"]')).toBeNull()
+      await prompt.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('send-message')).toEqual([
+        [
+          {
+            prompt: 'Use @image2 as the backdrop.',
+            references: ['one', 'two'],
+            imageToImage: false,
+          },
+        ],
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('uses keyboard selection in both prompts without sending while the list is open', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { disabled: false, transformer: 'FLUX_3_KLEIN_BASE', image: true },
+    })
+    try {
+      await wrapper.vm.recreate({ prompt: '' }, ['a', 'b', 'c'])
+      const prompt = wrapper
+        .findAll<HTMLInputElement>('input[type="text"]')
+        .at(-1)!
+      const negative = wrapper.get<HTMLInputElement>('.negative-prompt input')
+      await prompt.setValue('The boat from @')
+      await prompt.trigger('keydown', { key: 'ArrowDown' })
+      await prompt.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('send-message')).toBeUndefined()
+      expect(prompt.element.value).toBe('The boat from @image2 ')
+      await negative.setValue('Fog from @3')
+      await negative.trigger('keydown', { key: 'Tab' })
+      expect(negative.element.value).toBe('Fog from @image3 ')
+      await wrapper.get('.preview button').trigger('click')
+      expect(prompt.element.value).toBe('The boat from @image1 ')
+      expect(negative.element.value).toBe('Fog from @image2 ')
+      await prompt.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('send-message')).toEqual([
+        [
+          {
+            prompt: 'The boat from @image1',
+            negativePrompt: 'Fog from @image2',
+            references: ['b', 'c'],
+          },
+        ],
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('flags removed references instead of assigning their mentions to another image', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { disabled: false, transformer: 'FLUX', image: true },
+    })
+    await wrapper.vm.recreate({ prompt: 'Copy @image1 to @image2' }, ['a', 'b'])
+    const prompt = wrapper.get<HTMLInputElement>('input[type="text"]')
+    await wrapper.get('.preview button').trigger('click')
+    expect(prompt.element.value).toBe('Copy @image? to @image1')
+    expect(wrapper.find('.v-alert').exists()).toBe(false)
+    expect(snackbarState.message).toBe('@image1 reference removed from prompt.')
+    await prompt.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send-message')).toBeUndefined()
+    expect(wrapper.find('.v-alert').exists()).toBe(false)
+    expect(snackbarState.message).toContain('@image?')
+    prompt.element.setSelectionRange(8, 8)
+    await prompt.trigger('click')
+    await prompt.trigger('keydown', { key: 'Enter' })
+    expect(prompt.element.value).toBe('Copy @image1 to @image1')
+    expect(wrapper.find('.v-alert').exists()).toBe(false)
+    await prompt.setValue('Use @image10.')
+    await prompt.trigger('keydown', { key: 'Enter' })
+    expect(snackbarState.message).toContain('@image10')
+    await prompt.setValue('Use @image1.')
+    await prompt.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send-message')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('dismisses a mention and leaves email, text mode and initial images alone', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { disabled: false, transformer: 'FLUX_2', image: true },
+    })
+    try {
+      const prompt = wrapper.get<HTMLInputElement>('input[type="text"]')
+      await prompt.setValue('@')
+      expect(prompt.attributes('aria-expanded')).toBeUndefined()
+      await wrapper.vm.recreate({ prompt: '' }, ['one'])
+      await prompt.setValue('person@image1.example')
+      expect(prompt.attributes('aria-expanded')).toBe('false')
+      await prompt.setValue('Use @')
+      expect(prompt.attributes('aria-expanded')).toBe('true')
+      await prompt.trigger('keydown', { key: 'Escape' })
+      expect(prompt.attributes('aria-expanded')).toBe('false')
+      await wrapper.findAll('.attachment-mode button')[1]!.trigger('click')
+      await prompt.setValue('Edit @')
+      expect(prompt.attributes('aria-expanded')).toBeUndefined()
+      await wrapper.setProps({ image: false })
+      await prompt.setValue('Hello @')
+      await prompt.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('send-message')).toEqual([['Hello @']])
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('previews ordered attachments and sends the remaining reference with the prompt', async () => {

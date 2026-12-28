@@ -1,11 +1,7 @@
 <template>
   <v-list-item class="chat-bubble-row" :class="role">
     <template v-if="role === 'assistant'" #prepend>
-      <v-avatar size="48" class="chat-avatar">
-        <span class="text-white font-weight-bold">
-          {{ $t('aiNickname') }}
-        </span>
-      </v-avatar>
+      <ChatAvatar assistant />
     </template>
 
     <div
@@ -31,7 +27,7 @@
         <div v-if="$slots.actions" class="bubble-actions">
           <slot name="actions" />
         </div>
-        <v-card-text :class="flush ? 'pa-0' : 'px-5'">
+        <v-card-text :class="flush ? 'pa-0' : 'pa-3'">
           <slot name="image" />
           <slot />
         </v-card-text>
@@ -49,16 +45,13 @@
     </div>
 
     <template v-if="role === 'user'" #append>
-      <v-avatar size="48" class="chat-avatar">
-        <span class="text-white font-weight-bold">
-          {{ $t('userNickname') }}
-        </span>
-      </v-avatar>
+      <ChatAvatar />
     </template>
   </v-list-item>
 </template>
 
 <script setup lang="ts">
+  import ChatAvatar from './ChatAvatar.vue'
   import type { ChatMessageRole } from '@/domain'
 
   defineProps<{ role: ChatMessageRole; flush?: boolean }>()
@@ -76,6 +69,7 @@
     display: flex !important;
     align-items: center;
     margin-bottom: 8px;
+    padding-inline: 0;
 
     &.v-theme--dark {
       --app-user-bubble: #{theme.$user-bubble-dark};
@@ -100,23 +94,22 @@
   .chat-bubble {
     position: relative;
     max-width: 60%;
-    min-width: 210px;
+    min-width: 0;
     background-color: var(--bubble-color) !important;
   }
 
   @media (width <= 600px) {
     .chat-bubble-row {
       padding-inline: 4px;
-
-      :deep(.v-list-item__prepend > .v-list-item__spacer) {
-        width: 8px;
-      }
     }
 
     .chat-bubble {
-      min-width: min(210px, calc(100% - 14px));
       max-width: calc(100% - 14px);
     }
+  }
+
+  .chat-bubble:has([contenteditable='true']) {
+    min-width: min(210px, calc(100% - 14px));
   }
 
   .image-bubble {
@@ -124,11 +117,20 @@
     min-width: 0;
   }
 
+  .chat-bubble:has(.bubble-actions) {
+    display: flex;
+    flex-direction: row-reverse;
+
+    .v-card-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding-inline-end: 0 !important;
+    }
+  }
+
   .bubble-actions {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    z-index: 1;
+    flex-shrink: 0;
+    padding: 2px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -143,8 +145,13 @@
     padding: 0;
   }
 
-  .chat-avatar {
-    background-color: var(--avatar-color) !important;
+  .chat-bubble-row :deep(.v-list-item__spacer) {
+    width: 0 !important;
+  }
+
+  .chat-bubble-row :deep(.v-list-item__content) {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .chat-tail {

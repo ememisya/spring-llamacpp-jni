@@ -31,6 +31,36 @@ describe('ChatBottom.vue', () => {
     expect(progress.attributes('aria-valuenow')).toBe('10')
   })
 
+  it('opens and closes usage with the toggle or a horizontal swipe', async () => {
+    const wrapper = mount(ChatBottom, {
+      attachTo: document.body,
+      props: { currentTokens: 50, maxTokens: 80, messagesLength: 2 },
+    })
+    const button = wrapper.get('button[aria-expanded]')
+    const stats = wrapper.get('.chat-stats')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(stats.isVisible()).toBe(false)
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(stats.isVisible()).toBe(true)
+    async function swipe(x: number, y: number) {
+      const bar = wrapper.get('.chat-bottom')
+      await bar.trigger('touchstart', {
+        touches: [{ identifier: 1, clientX: 100, clientY: 100 }],
+      })
+      await bar.trigger('touchend', {
+        changedTouches: [{ identifier: 1, clientX: x, clientY: y }],
+      })
+    }
+    await swipe(154, 220)
+    expect(stats.isVisible()).toBe(true)
+    await swipe(192, 102)
+    expect(stats.isVisible()).toBe(false)
+    await swipe(12, 95)
+    expect(stats.isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('renders custom prepend slot content', () => {
     const wrapper = mount(ChatBottom, {
       props: { currentTokens: 0, maxTokens: 10, messagesLength: 0 },

@@ -1,5 +1,9 @@
-/** Detects a single-finger rightward swipe on a touch target. */
-export function useSwipeRight(onSwipe: () => void, threshold = 180) {
+/** Detect horizontal gestures while leaving vertical scroll and multitouch alone. */
+export function useHorizontalSwipe(
+  onRight: () => void,
+  threshold: number,
+  onLeft?: () => void,
+) {
   let start: Touch | undefined
 
   function onTouchStart(event: TouchEvent) {
@@ -22,8 +26,14 @@ export function useSwipeRight(onSwipe: () => void, threshold = 180) {
 
     const distanceX = end.clientX - initial.clientX
     const distanceY = end.clientY - initial.clientY
-    if (distanceX > threshold && distanceX > Math.abs(distanceY)) onSwipe()
+    if (Math.abs(distanceX) <= Math.max(threshold, Math.abs(distanceY))) return
+    if (distanceX > 0) onRight()
+    else onLeft?.()
   }
 
   return { onTouchStart, onTouchEnd, cancelSwipe }
+}
+
+export function useSwipeRight(onSwipe: () => void, threshold = 180) {
+  return useHorizontalSwipe(onSwipe, threshold)
 }

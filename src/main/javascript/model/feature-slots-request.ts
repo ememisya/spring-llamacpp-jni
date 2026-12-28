@@ -7,6 +7,8 @@ export interface FeatureSlotsRequest {
   bertModelId: number | null
   t5ModelId: number | null
   ttsModelId: number | null
+  pocketTtsProjectorId: number | null
+  qwen3TtsProjectorId: number | null
   encoderScope: SpeechScope
   ttsScope: SpeechScope
   loadOrder: FeatureLoadOrder

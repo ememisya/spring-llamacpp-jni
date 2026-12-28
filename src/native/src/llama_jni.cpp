@@ -4,7 +4,12 @@
  */
 
 #include "llama_jni_internal.hpp"
-#include "codebook.hpp"
+#include "llama-ext.h"
+#include "util/graph.hpp"
+#include "tts/audio/pcm.hpp"
+#include "tts/generation/codebook.hpp"
+#include "tts/generation/continuous.hpp"
+#include "tts/generation/residual.hpp"
 #include "image/flux.hpp"
 #include "models/models.h"
 
@@ -22,7 +27,7 @@
  * @param n_enc number of encoded T5 tokens
  * @param n_embd embedding width for each token
  */
-extern "C" void parler_tts_set_thread_embeddings(
+extern "C" void llama_set_thread_cross_embeddings(
         const float* embeddings,
         int32_t n_enc,
         int32_t n_embd) noexcept;
@@ -187,8 +192,8 @@ struct Flattened2DEmbeddings {
     }
 };
 
-void use_compatible_parler_embeddings(const llama_model* model, Flattened2DEmbeddings& embeddings) {
-    if (!embeddings.valid || !is_parler_tts(model)) return;
+void use_compatible_embeddings(const llama_model* model, Flattened2DEmbeddings& embeddings) {
+    if (!embeddings.valid || speech_type(model) != SpeechType::Codebooks) return;
 
     const auto* parler = static_cast<const llama_model_parler_tts*>(model);
     const auto expected_width = parler->wk_cross.front()->ne[0];
@@ -201,15 +206,15 @@ void use_compatible_parler_embeddings(const llama_model* model, Flattened2DEmbed
     embeddings.valid = false;
 }
 
-struct ParlerCrossEmbeddingsGuard {
-    explicit ParlerCrossEmbeddingsGuard(const Flattened2DEmbeddings& embeddings) {
+struct CrossEmbeddingsGuard {
+    explicit CrossEmbeddingsGuard(const Flattened2DEmbeddings& embeddings) {
         if (embeddings.valid) {
-            parler_tts_set_thread_embeddings(embeddings.flat.data(), embeddings.rows, embeddings.cols);
+            llama_set_thread_cross_embeddings(embeddings.flat.data(), embeddings.rows, embeddings.cols);
         }
     }
 
-    ~ParlerCrossEmbeddingsGuard() {
-        parler_tts_set_thread_embeddings(nullptr, 0, 0);
+    ~CrossEmbeddingsGuard() {
+        llama_set_thread_cross_embeddings(nullptr, 0, 0);
     }
 };
 
@@ -464,11 +469,11 @@ std::vector<llama_token> tokenize_prompt(
 }
 
 std::vector<llama_token> tokenize_prepared_prompt(
-        const llama_vocab* vocab, const std::string& prompt, bool parlerModel) {
+        const llama_vocab* vocab, const std::string& prompt, bool codebookModel) {
     if (prompt.empty()) throw std::invalid_argument("Prompt is empty");
-    auto tokens = tokenize_prompt(vocab, prompt, !parlerModel);
+    auto tokens = tokenize_prompt(vocab, prompt, !codebookModel);
     if (tokens.empty()) throw std::invalid_argument("Prompt tokenization failed");
-    if (parlerModel && llama_vocab_eos(vocab) >= 0) tokens.push_back(llama_vocab_eos(vocab));
+    if (codebookModel && llama_vocab_eos(vocab) >= 0) tokens.push_back(llama_vocab_eos(vocab));
     return tokens;
 }
 
@@ -479,7 +484,7 @@ std::vector<llama_token> tokenize_prepared_prompt(
  * @param model loaded model
  * @param vocab model vocabulary
  * @param applyTemplate whether to apply the model's chat template
- * @param parlerModel whether to tokenize spoken text and append EOS
+ * @param codebookModel whether to tokenize spoken text and append EOS
  * @return the input tokens
  */
 std::vector<llama_token> prepare_prompt_tokens(
@@ -488,11 +493,11 @@ std::vector<llama_token> prepare_prompt_tokens(
         const llama_model* model,
         const llama_vocab* vocab,
         bool applyTemplate,
-        bool parlerModel) {
+        bool codebookModel) {
     MessageListGuard messages{extract_messages(env, javaMessages)};
     const std::string prompt = applyTemplate ? apply_chat_template(model, messages.value)
         : concatenate_message_content(messages.value);
-    return tokenize_prepared_prompt(vocab, prompt, parlerModel);
+    return tokenize_prepared_prompt(vocab, prompt, codebookModel);
 }
 
 /**
@@ -589,50 +594,76 @@ std::string run_chat_completion(
         get_float_field(env, params, "getSoftLimitPenalty"), on_piece, checkpoint);
 }
 
-int64_t parler_audio_steps(JNIEnv* env, jobject params, const llama_model_parler_tts& model) {
+int64_t audio_steps(JNIEnv* env, jobject params, const llama_model_parler_tts& model) {
     const int maxTokens = get_int_field(env, params, "getMaxTokens");
     return maxTokens > 0 ? std::min<int64_t>(model.max_generation, maxTokens) : model.max_generation;
 }
 
-int parler_context_size(JNIEnv* env, jobject params, const llama_model_parler_tts& model, int64_t promptSize) {
+int codebook_context_size(JNIEnv* env, jobject params, const llama_model_parler_tts& model, int64_t promptSize) {
     const int requested = get_int_field(env, params, "getContextSize");
     const int trained = llama_model_n_ctx_train(&model);
     const int context = trained > 0 ? std::min(requested, trained) : requested;
-    return static_cast<int>(std::min<int64_t>(context, promptSize + parler_audio_steps(env, params, model)));
+    return static_cast<int>(std::min<int64_t>(context, promptSize + audio_steps(env, params, model)));
 }
 
-llama_context* create_parler_context(JNIEnv* env, jobject params, llama_model* model, size_t promptSize) {
-    const int contextSize = parler_context_size(env, params, *static_cast<const llama_model_parler_tts*>(model), promptSize);
+llama_context* create_codebook_context(JNIEnv* env, jobject params, llama_model* model, size_t promptSize) {
+    const int contextSize = codebook_context_size(env, params, *static_cast<const llama_model_parler_tts*>(model), promptSize);
     // Prompt ingestion is the only step that needs more than one input token at a time.
     const int batchSize = std::min(get_int_field(env, params, "getBatchSize"), static_cast<int>(promptSize));
     const int microBatchSize = std::min(get_int_field(env, params, "getuBatchSize"), static_cast<int>(promptSize));
     return create_context(model, contextSize, batchSize, microBatchSize);
 }
 
-int estimate_parler_concurrency(JNIEnv* env, jobject params, const llama_model_parler_tts& model,
-        int budgetMiB, int requested, int playSteps, int stride) {
-    constexpr int64_t mebibyte = 1024 * 1024;
+using DeviceMemory = std::map<ggml_backend_dev_t, int64_t>;
+constexpr int64_t mebibyte = 1024 * 1024;
+
+bool is_gpu(ggml_backend_dev_t device) {
+    return device && (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU
+            || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_IGPU);
+}
+
+llama_context * create_speech_context(JNIEnv * env, jobject params, llama_model * model) {
+    const int size = std::min(get_int_field(env, params, "getContextSize"), llama_model_n_ctx_train(model));
+    auto context = create_context(model, size, get_int_field(env, params, "getBatchSize"),
+            get_int_field(env, params, "getuBatchSize"));
+    if (!context) throw std::runtime_error("Could not create speech context");
+    return context;
+}
+
+// A single context probe measures the actual layer split, KV cache and scheduler
+// reservations. Free it before querying available memory or admitting a clip.
+DeviceMemory projected_memory(JNIEnv * env, jobject params, llama_model * model) {
+    auto device = llama_jni::preferred_device();
+    if (!device) return {};
+    std::unique_ptr<llama_context, decltype(&llama_free)> probe(create_speech_context(env, params, model), llama_free);
+    DeviceMemory perContext;
+    for (const auto & [buffer, usage] : llama_get_memory_breakdown(probe.get())) {
+        auto owner = ggml_backend_buft_get_device(buffer);
+        if (is_gpu(owner)) perContext[owner] += usage.context + usage.compute;
+    }
+    // Projector weights are already resident. Only graph scratch space is per clip.
+    const auto scratch = speech_type(model) == SpeechType::Residual ? 256 : 128;
+    perContext[device] += scratch * mebibyte;
+    return perContext;
+}
+
+DeviceMemory codebook_memory(JNIEnv* env, jobject params, const llama_model_parler_tts& model,
+        int playSteps, int stride) {
     constexpr int64_t cellAlignment = 256;
     constexpr int64_t maxPromptSize = 256;
-    if (requested < 1 || budgetMiB < 1 || playSteps < 0 || stride < -1) {
-        throw std::invalid_argument("Invalid GPU memory target or Parler generation settings");
-    }
-    const int64_t context = std::max<int64_t>(1, parler_context_size(env, params, model, maxPromptSize));
+    const int64_t context = std::max<int64_t>(1, codebook_context_size(env, params, model, maxPromptSize));
     const int64_t cells = (context + cellAlignment - 1) / cellAlignment * cellAlignment;
-    std::map<ggml_backend_dev_t, int64_t> perContext;
-    const auto isGpu = [](ggml_backend_dev_t device) {
-        return device && ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU;
-    };
+    DeviceMemory perContext;
     for (uint32_t layer = 0; layer < model.hparams.n_layer(); ++layer) {
         auto* device = model.dev_layer(layer);
-        if (isGpu(device)) {
+        if (is_gpu(device)) {
             perContext[device] += cells * (model.hparams.n_embd_k_gqa(layer) + model.hparams.n_embd_v_gqa(layer))
                 * sizeof(ggml_fp16_t);
         }
     }
     auto* output = model.dev_output();
-    if (isGpu(output)) {
-        const int64_t steps = std::min(context, parler_audio_steps(env, params, model));
+    if (is_gpu(output)) {
+        const int64_t steps = std::min(context, audio_steps(env, params, model));
         const int64_t overlap = stride < 0 ? playSteps / 6 : stride / model.dac_hop_length + 1;
         // Include convolution context and a partial final window in the codec estimate.
         const int64_t window = playSteps > 0 ? std::min(steps, playSteps + overlap + 32) : steps;
@@ -645,63 +676,39 @@ int estimate_parler_concurrency(JNIEnv* env, jobject params, const llama_model_p
         // Budget for codec activations and their working buffers in addition to the decoder KV cache.
         perContext[output] += window * activationValues * sizeof(float) * 6;
     }
+    return perContext;
+}
+
+llama_jni::DeviceBudget device_budget(ggml_backend_dev_t device) {
+    llama_jni::DeviceBudget budget{};
+    ggml_backend_dev_memory(device, &budget.available, &budget.total);
+    return budget;
+}
+
+int speech_capacity(const DeviceMemory & perContext, int budgetMiB, int requested) {
+    if (perContext.empty()) return 1;
     int capacity = requested;
     for (const auto& [device, reserved] : perContext) {
-        size_t free = 0;
-        size_t total = 0;
-        ggml_backend_dev_memory(device, &free, &total);
-        if (total == 0) continue;
-        const auto used = static_cast<int64_t>(total - std::min(free, total));
-        const auto available = std::min<int64_t>(free, static_cast<int64_t>(budgetMiB) * mebibyte - used);
-        constexpr int64_t graphWorkspace = 64 * mebibyte;
-        const auto estimate = std::clamp<int64_t>(available / (reserved + graphWorkspace), 1, capacity);
-        capacity = static_cast<int>(estimate);
+        capacity = device_budget(device).speech_capacity(reserved, budgetMiB, capacity);
     }
     return capacity;
 }
 
-/**
- * Creates a context and generates one chat or speech response.
- * @param env JNI environment
- * @param params Java generation settings
- * @param javaMessages Java prompt messages
- * @param model loaded model
- * @param javaEmbeddings optional T5 embedding matrix
- * @param on_piece optional receiver for generated text
- * @param repeatPenalty repetition penalty for audio codebook tokens
- * @return generated text or base64-encoded audio
- */
-std::string generate_with_new_context(
-        JNIEnv* env,
-        jobject params,
-        jobject javaMessages,
-        llama_model* model,
-        jobjectArray javaEmbeddings,
-        const TokenPieceCallback& on_piece, const InferenceCheckpoint& checkpoint, float repeatPenalty) {
+/** Chat uses the text sampler. Speech decoding is selected separately by model type. */
+std::string generate_with_new_context(JNIEnv* env, jobject params, jobject messages, llama_model* model,
+        jobjectArray embeddings, const TokenPieceCallback& on_piece, const InferenceCheckpoint& checkpoint) {
     checkpoint();
-    const bool parlerModel = is_parler_tts(model);
-    Flattened2DEmbeddings embeddings(env, javaEmbeddings);
-    if (!parlerModel) {
-        if (embeddings.valid) {
-            throw std::invalid_argument("Supplied embeddings require a Parler-TTS model");
-        }
-        if (llama_model_has_encoder(model)) {
-            throw std::invalid_argument("Use the encoder endpoint for models with an encoder");
-        }
+    if (speech_type(model) != SpeechType::None || embeddings) {
+        throw std::invalid_argument("Use the speech endpoint for speech models and voice conditioning");
+    }
+    if (llama_model_has_encoder(model)) {
+        throw std::invalid_argument("Use the encoder endpoint for models with an encoder");
     }
     const auto vocab = llama_model_get_vocab(model);
-    const auto tokens = prepare_prompt_tokens(env, javaMessages, model, vocab, !parlerModel, parlerModel);
-
-    use_compatible_parler_embeddings(model, embeddings);
-    const ParlerCrossEmbeddingsGuard conditioning{embeddings};
-    ContextGuard context{env, parlerModel ? create_parler_context(env, params, model, tokens.size())
-        : create_context(model, get_int_field(env, params, "getContextSize"), get_int_field(env, params, "getBatchSize"),
-            get_int_field(env, params, "getuBatchSize"))};
+    const auto tokens = prepare_prompt_tokens(env, messages, model, vocab, true, false);
+    ContextGuard context{env, create_context(model, get_int_field(env, params, "getContextSize"),
+        get_int_field(env, params, "getBatchSize"), get_int_field(env, params, "getuBatchSize"))};
     if (!context.value) throw std::runtime_error("Could not create inference context");
-
-    if (parlerModel) {
-        return run_parler_tts_generation(env, params, context.value, model, tokens, checkpoint, repeatPenalty);
-    }
     return run_chat_completion(env, params, context.value, vocab, model, tokens, on_piece, checkpoint);
 }
 
@@ -715,6 +722,25 @@ std::string read_utf8(JNIEnv * env, jbyteArray input) {
     llama_jni::check_java_exception(env, "Could not read UTF-8 input");
     if (value.find('\0') != std::string::npos) throw std::invalid_argument("Unexpected NUL in UTF-8 input");
     return value;
+}
+
+// Ask llama.cpp for the size of this exact layer split without materializing weights.
+// This is an early rejection only. Other workers may allocate between the probe and load.
+static void check_weight_capacity(const std::string & path, llama_model_params params) {
+    if (params.vocab_only || params.n_gpu_layers == 0 || !llama_jni::preferred_device()) return;
+    params.no_alloc = true;
+    params.load_mode = LLAMA_LOAD_MODE_NONE;
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> probe(
+            llama_model_load_from_file(path.c_str(), params), llama_model_free);
+    if (!probe) throw std::runtime_error("Could not load model: " + path);
+    DeviceMemory required;
+    for (const auto & [buffer, bytes] : probe->memory_breakdown()) {
+        const auto device = ggml_backend_buft_get_device(buffer);
+        if (is_gpu(device) && !ggml_backend_buft_is_host(buffer)) required[device] += bytes;
+    }
+    for (const auto & [device, bytes] : required) {
+        device_budget(device).check_weights(bytes);
+    }
 }
 
 /**
@@ -743,6 +769,7 @@ llama_model* load_model(JNIEnv* env, jbyteArray modelPath, jint gpuLayers, bool 
     params.vocab_only = vocabOnly;
     params.no_host = true;
     return llama_jni::with_memory_diagnostics([&] {
+        check_weight_capacity(path, params);
         auto* model = llama_model_load_from_file(path.c_str(), params);
         if (!model) throw std::runtime_error("Could not load model: " + path);
         if (model->arch == LLM_ARCH_FLUX) {
@@ -969,9 +996,9 @@ JNIEXPORT jint JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_countChatTokens(
     return llama_jni::call<jint>(env, -1, [&] {
         const auto* model = reinterpret_cast<llama_model*>(modelPtr);
         if (!model) throw std::invalid_argument("Model is required to count prompt tokens");
-        const bool parlerModel = is_parler_tts(model);
+        const bool codebookModel = speech_type(model) == SpeechType::Codebooks;
         const auto tokens = prepare_prompt_tokens(env, javaMessages, model,
-            llama_model_get_vocab(model), !parlerModel, parlerModel);
+            llama_model_get_vocab(model), !codebookModel, codebookModel);
         return static_cast<jint>(tokens.size());
     });
 }
@@ -994,57 +1021,113 @@ JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_encodeChat(
  * @param javaMessages prompt messages
  * @param embeddings optional T5 conditioning vectors
  * @param consumer optional receiver of generated chat bytes
- * @param repeatPenalty repetition penalty for audio codebook tokens
  * @return generated response bytes
  */
 JNIEXPORT jbyteArray JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateReply(
         JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject javaMessages,
-        jobjectArray embeddings, jobject consumer, jfloat repeatPenalty) {
+        jobjectArray embeddings, jobject consumer) {
     (void)obj;
     return call_with_memory_diagnostics<jbyteArray>(env, nullptr, [&] {
         auto* model = reinterpret_cast<llama_model*>(modelPtr);
         if (!model || !params) throw std::invalid_argument("Model and request are required");
         return to_java_bytes(env, generate_with_new_context(env, params, javaMessages, model, embeddings,
-            token_piece_callback(env, consumer), inference_checkpoint(env), repeatPenalty));
+            token_piece_callback(env, consumer), inference_checkpoint(env)));
     });
 }
 
-/** Runs a single clip of a server-assembled reply. */
-JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_generateParlerClip(
-        JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jobject messages, jobjectArray embeddings,
-        jint playSteps, jint stride, jfloat repeatPenalty) {
-    (void)obj;
+/** Projectors contain standalone ggml graphs and have a different lifetime from clip contexts. */
+JNIEXPORT jlong JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_loadProjectorFile(
+        JNIEnv * env, jobject, jbyteArray path, jint type, jboolean offload) {
+    return call_with_memory_diagnostics<jlong>(env, 0, [&] {
+        auto projector = std::make_unique<llama_jni::tts::ProjectorWeights>(static_cast<SpeechType>(type),
+                read_utf8(env, path), offload == JNI_TRUE, inference_checkpoint(env));
+        notify_memory_changed(env);
+        return reinterpret_cast<jlong>(projector.release());
+    });
+}
+
+JNIEXPORT void JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_freeProjector(
+        JNIEnv * env, jobject, jlong pointer) {
+    llama_jni::call_void(env, [&] {
+        delete reinterpret_cast<llama_jni::tts::ProjectorWeights *>(pointer);
+        notify_memory_changed(env);
+    });
+}
+
+/** Validate the registration against the loaded architecture before creating a context. */
+JNIEXPORT jstring JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_synthesize(
+        JNIEnv* env, jobject, jlong modelPtr, jobject params, jobject messages, jobjectArray embeddings,
+        jint requestedType, jint playSteps, jint stride, jfloat repeatPenalty,
+        jlong projectorPtr, jbyteArray speaker) {
     return call_with_memory_diagnostics<jstring>(env, nullptr, [&] {
         auto* model = reinterpret_cast<llama_model*>(modelPtr);
-        if (!params || !is_parler_tts(model) || playSteps <= 0 || stride < -1) {
-            throw std::invalid_argument("A Parler model and valid generation settings are required");
+        const auto type = speech_type(model);
+        if (!params || type == SpeechType::None || static_cast<int>(type) != requestedType) {
+            throw std::invalid_argument("The loaded model does not support the requested speech type");
         }
         const auto checkpoint = inference_checkpoint(env);
         checkpoint();
-        const auto tokens = prepare_prompt_tokens(env, messages, model, llama_model_get_vocab(model), false, true);
-        Flattened2DEmbeddings voice(env, embeddings);
-        use_compatible_parler_embeddings(model, voice);
-        const ParlerCrossEmbeddingsGuard conditioning{voice};
-        ContextGuard context{env, create_parler_context(env, params, model, tokens.size())};
-        if (!context.value) throw std::runtime_error("Could not create Parler stream context");
-        auto pcm = ParlerCodebookGenerator::generate_pcm(
-            env, params, context.value, model, tokens, checkpoint, repeatPenalty, {playSteps, stride});
+        std::vector<float> pcm;
+        switch (type) {
+            case SpeechType::Residual:
+            case SpeechType::Continuous: {
+                if (embeddings) throw std::invalid_argument("This speech model does not accept T5 embeddings");
+                const auto * projector = reinterpret_cast<const llama_jni::tts::ProjectorWeights *>(projectorPtr);
+                if (!projector || projector->type != type) {
+                    throw std::invalid_argument("A matching audio projector is required");
+                }
+                MessageListGuard prompt{extract_messages(env, messages)};
+                ContextGuard context{env, create_speech_context(env, params, model)};
+                std::vector<uint8_t> sample(speaker ? env->GetArrayLength(speaker) : 0);
+                if (!sample.empty()) {
+                    env->GetByteArrayRegion(speaker, 0, sample.size(), reinterpret_cast<jbyte *>(sample.data()));
+                    llama_jni::check_java_exception(env, "Could not read voice sample");
+                }
+                auto generate = type == SpeechType::Residual ? llama_jni::generate_residual_pcm
+                                                            : llama_jni::generate_continuous_pcm;
+                pcm = generate(context.value, concatenate_message_content(prompt.value),
+                        *projector, sample,
+                        get_int_field(env, params, "getRngSeed"), get_int_field(env, params, "getMaxTokens"), checkpoint);
+                break;
+            }
+            case SpeechType::Codebooks: {
+                if (playSteps < 0 || stride < -1) throw std::invalid_argument("Invalid codec window settings");
+                const auto tokens = prepare_prompt_tokens(env, messages, model, llama_model_get_vocab(model), false, true);
+                Flattened2DEmbeddings voice(env, embeddings);
+                use_compatible_embeddings(model, voice);
+                const CrossEmbeddingsGuard conditioning{voice};
+                ContextGuard context{env, create_codebook_context(env, params, model, tokens.size())};
+                if (!context.value) throw std::runtime_error("Could not create speech context");
+                pcm = CodebookGenerator::generate_pcm(env, params, context.value, model, tokens,
+                        checkpoint, repeatPenalty, {playSteps, stride});
+                if (playSteps > 0) trim_clip_silence(pcm, 44100);
+                break;
+            }
+            default:
+                throw std::invalid_argument("Unsupported speech model");
+        }
         checkpoint();
-        trim_parler_clip_silence(pcm);
+        if (pcm.empty()) throw std::runtime_error("Speech generation returned no samples");
         return to_jstring_safe(env, pcm_f32_to_base64_s16le(pcm.data(), pcm.size()));
     });
 }
 
 /** Estimates the number of contexts that fit after loading the shared model weights. */
-JNIEXPORT jint JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_estimateParlerConcurrency(
+JNIEXPORT jint JNICALL Java_com_ememisya_llamacpp_jni_LlamaCpp_estimateSpeechConcurrency(
         JNIEnv* env, jobject obj, jlong modelPtr, jobject params, jint budgetMiB,
         jint requested, jint playSteps, jint stride) {
     (void)obj;
-    return llama_jni::call<jint>(env, 1, [&] {
-        const auto* model = reinterpret_cast<const llama_model*>(modelPtr);
-        if (!is_parler_tts(model)) return requested;
-        return estimate_parler_concurrency(env, params, *static_cast<const llama_model_parler_tts*>(model),
-            budgetMiB, requested, playSteps, stride);
+    return call_with_memory_diagnostics<jint>(env, 1, [&] {
+        auto * model = reinterpret_cast<llama_model *>(modelPtr);
+        const auto type = speech_type(model);
+        if (type == SpeechType::None || !params || requested < 1 || budgetMiB < 1 || playSteps < 0 ||
+                stride < -1) {
+            throw std::invalid_argument("Invalid speech memory settings");
+        }
+        const auto memory = type == SpeechType::Codebooks
+                ? codebook_memory(env, params, *static_cast<const llama_model_parler_tts*>(model), playSteps, stride)
+                : projected_memory(env, params, model);
+        return speech_capacity(memory, budgetMiB, requested);
     });
 }
 

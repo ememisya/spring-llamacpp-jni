@@ -37,7 +37,7 @@ import static org.mockito.Mockito.when;
 /** Checks saved-chat compatibility independently of database migrations. */
 class ChatStateServiceTest {
 
-    /** Snapshot persistence. */
+    /** Saved state persistence. */
     private final ChatStateRepository states = mock(ChatStateRepository.class);
 
     /** Working model catalog. */
@@ -49,9 +49,9 @@ class ChatStateServiceTest {
     /** Service under test. */
     private final ChatStateService service = new ChatStateService(states, mock(ModelEntryRepository.class), catalog, flow);
 
-    /** Older snapshots without either feature configuration cannot be restored. */
+    /** Older saved states without either feature configuration cannot be restored. */
     @Test
-    void rejectsIncompleteLegacySnapshots() {
+    void rejectsIncompleteLegacyStates() {
         final var legacy = new ChatState(LocalDateTime.now(), new ChatParams());
         when(states.findById(7L)).thenReturn(Optional.of(legacy));
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class, () -> service.restore(7L))
@@ -61,13 +61,13 @@ class ChatStateServiceTest {
                 .getStatusCode());
     }
 
-    /** Missing scratchpad text is normalized when sending a snapshot to the browser. */
+    /** Missing scratchpad text is normalized when sending a saved state to the browser. */
     @Test
     void describesAnUnassignedProfileWithEmptyNotes() {
         when(catalog.getFeatureSlots()).thenReturn(new FeatureSlots(null, null, null));
         when(catalog.list()).thenReturn(List.of());
         when(flow.list()).thenReturn(List.of());
-        final var saved = service.save(new SaveChatStateRequest(null, new ChatParams(), List.of(), List.of()));
+        final var saved = service.save(new SaveChatStateRequest(null, new ChatParams(), List.of(), List.of(), null, null, List.of()));
         assertEquals("", saved.chatParams().getScratchPad());
     }
 
@@ -84,7 +84,7 @@ class ChatStateServiceTest {
     }
 
     /**
-     * Invalid summary groups must fail before the snapshot is written.
+     * Invalid summary groups must fail before the saved state is written.
      *
      * @param group malformed group submitted by the client
      */
@@ -93,7 +93,8 @@ class ChatStateServiceTest {
     void rejectsInvalidSummaryGroups(final ChatSummaryGroup group) {
         final var messages = List.of(new ChatMessage(ChatMessageRole.SYSTEM, "instructions"),
                 new ChatMessage(ChatMessageRole.USER, "question"));
-        final var request = new SaveChatStateRequest(null, new ChatParams(), messages, Collections.singletonList(group));
+        final var request = new SaveChatStateRequest(null, new ChatParams(), messages,
+                Collections.singletonList(group), null, null, List.of());
         assertThrows(IllegalArgumentException.class, () -> service.save(request));
         verifyNoInteractions(states);
     }

@@ -11,7 +11,7 @@ class SpeechWavTest {
     /** Empty data and clip boundaries that split 16-bit samples are invalid. */
     @Test
     void rejectsEmptyAudioAndOddLengthClips() {
-        assertThrows(IllegalStateException.class, () -> SpeechWav.assemble(List.of("")));
-        assertThrows(IllegalStateException.class, () -> SpeechWav.assemble(List.of("AQ==", "Ag==")));
+        assertThrows(IllegalStateException.class, () -> SpeechWav.assemble(List.of(""), 44_100));
+        assertThrows(IllegalStateException.class, () -> SpeechWav.assemble(List.of("AQ==", "Ag=="), 44_100));
     }
 }

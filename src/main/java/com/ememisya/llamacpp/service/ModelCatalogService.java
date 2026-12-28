@@ -5,12 +5,14 @@ import com.ememisya.llamacpp.domain.FeatureSlots;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.domain.TtsDescriptionRule;
+import com.ememisya.llamacpp.domain.VoiceSample;
 import com.ememisya.llamacpp.model.FeatureSlotsRequest;
 import com.ememisya.llamacpp.model.ModelEntryRequest;
 import com.ememisya.llamacpp.model.TtsDescriptionRuleSettings;
 import com.ememisya.llamacpp.repository.ChatParamsRepository;
 import com.ememisya.llamacpp.repository.FeatureSlotsRepository;
 import com.ememisya.llamacpp.repository.ModelEntryRepository;
+import com.ememisya.llamacpp.session.Workspace;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -33,7 +35,7 @@ public class ModelCatalogService {
     /** Configured model assignments for each feature. */
     private final FeatureSlotsRepository featureSlots;
 
-    /** Parameter snapshots with references to catalog entries. */
+    /** Saved parameters with references to catalog entries. */
     private final ChatParamsRepository chatParams;
 
     /**
@@ -51,12 +53,38 @@ public class ModelCatalogService {
     }
 
     /**
-     * Lists the registrations available outside saved snapshots.
+     * @param id working model ID
+     * @return the model's own recording or null when using its default voice
+     */
+    @Transactional(readOnly = true)
+    public VoiceSample voiceSample(final Long id) {
+        final var sample = requireModel(id).getVoiceSample();
+        return sample == null ? null : Hibernate.unproxy(sample, VoiceSample.class);
+    }
+
+    /**
+     * @param id working model ID
+     * @param sample replacement audio or null to clear it
+     * @return the persisted recording, or null when removed
+     */
+    @Transactional
+    public VoiceSample replaceVoiceSample(final Long id, final VoiceSample sample) {
+        final var model = requireModelForUpdate(id);
+        if (!model.getPurpose().usesAudioProjector()) {
+            throw new IllegalArgumentException("This model does not use reference recordings");
+        }
+        model.setVoiceSample(sample);
+        models.flush();
+        return sample;
+    }
+
+    /**
+     * Lists the registrations available outside saved states.
      *
      * @return working catalog in its saved order
      */
     public List<ModelEntry> list() {
-        return models.listWorkingModels();
+        return models.listWorkingModels(Workspace.key());
     }
 
     /**
@@ -66,19 +94,20 @@ public class ModelCatalogService {
      * @return registered model
      */
     public ModelEntry requireModel(final Long id) {
-        return models.findByIdAndSnapshotStateIsNull(id).orElseThrow(() ->
+        return models.findByIdAndWorkspaceAndSavedStateIsNull(id, Workspace.key()).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Model entry not found"));
     }
 
     /**
      * Prefers a chat registration when choosing the initial model.
      *
-     * @return the first chat model, or the first non-image registration
+     * @return the first chat model, or the first independently loadable registration
      */
     public Long defaultModelId() {
         final List<ModelEntry> entries = list();
         return entries.stream().filter(entry -> entry.getPurpose() == ModelPurpose.CHAT)
-                .findFirst().or(() -> entries.stream().filter(entry -> !entry.getPurpose().isImage()).findFirst())
+                .findFirst().or(() -> entries.stream()
+                        .filter(entry -> !entry.getPurpose().isImage() && !entry.getPurpose().isAudioProjector()).findFirst())
                 .map(ModelEntry::getId).orElse(null);
     }
 
@@ -94,10 +123,11 @@ public class ModelCatalogService {
         final ModelEntryRequest settings = validatedSettings(request);
         if (id == null) {
             final ModelEntry entry = models.save(new ModelEntry(settings.label(), settings.path(),
-                    settings.gpuLayers(), settings.purpose()));
-            // Fill new image stages even when the user already saved speech slots.
-            if (entry.getPurpose().isFlux() && models.countByPurposeAndSnapshotStateIsNull(entry.getPurpose()) == 1) {
-                featureSlots.findWorking().ifPresent(slots -> FeatureSlot.fillAvailable(slots, entry));
+                    settings.gpuLayers(), settings.purpose()).forWorkspace(Workspace.key()));
+            // Fill newly registered module roles without replacing existing selections.
+            if ((entry.getPurpose().isFlux() || entry.getPurpose().isAudioProjector())
+                    && models.countByPurposeAndWorkspaceAndSavedStateIsNull(entry.getPurpose(), Workspace.key()) == 1) {
+                featureSlots.findByWorkspace(Workspace.key()).ifPresent(slots -> FeatureSlot.fillAvailable(slots, entry));
             }
             return entry;
         }
@@ -121,8 +151,7 @@ public class ModelCatalogService {
         }
         final String path = Path.of(request.path().strip()).toString();
         final ModelPurpose purpose = request.purpose() == null ? ModelPurpose.CHAT : request.purpose();
-        final int defaultLayers = purpose.isFlux() ? -1 : 0;
-        final int layers = request.gpuLayers() == null ? defaultLayers : request.gpuLayers();
+        final int layers = purpose.isAudioProjector() || request.gpuLayers() == null ? -1 : request.gpuLayers();
         if (layers < -1) {
             throw new IllegalArgumentException("GPU layers must be -1 or a non-negative integer");
         }
@@ -139,7 +168,7 @@ public class ModelCatalogService {
     private ModelEntry updateRegistration(final Long id, final ModelEntryRequest settings) {
         final ModelEntry model = requireModelForUpdate(id);
         if (model.getPurpose() != settings.purpose()) {
-            featureSlots.findWorking().ifPresent(slots -> FeatureSlot.clear(slots, id));
+            featureSlots.findByWorkspace(Workspace.key()).ifPresent(slots -> FeatureSlot.clear(slots, id));
             if (settings.purpose() == ModelPurpose.FLUX_ENCODER && model.getDefaultChatParams() != null) {
                 model.getDefaultChatParams().setContextSize(FLUX_CONTEXT);
             }
@@ -153,10 +182,11 @@ public class ModelCatalogService {
      *
      * @param id registered model ID
      * @param patch changes to model loading settings
+     * @param profileChanged whether an active profile is being replaced
      * @return updated model entry
      */
     @Transactional
-    public ModelEntry patchEntry(final Long id, final UnaryOperator<ModelEntry> patch) {
+    public ModelEntry patchEntry(final Long id, final UnaryOperator<ModelEntry> patch, final boolean profileChanged) {
         final ModelEntry current = Hibernate.unproxy(requireModelForUpdate(id), ModelEntry.class);
         final ModelEntry updated = patch.apply(current);
         if (updated == current) {
@@ -164,7 +194,7 @@ public class ModelCatalogService {
         }
         final ModelEntry saved = save(id, new ModelEntryRequest(updated.getLabel(), updated.getPath(),
                 updated.getGpuLayers(), updated.getPurpose()));
-        saved.copyModelParams(updated);
+        saved.applyModelEdits(updated, profileChanged);
         return saved;
     }
 
@@ -176,7 +206,7 @@ public class ModelCatalogService {
     @Transactional
     public void delete(final Long id) {
         final ModelEntry model = requireModelForUpdate(id);
-        featureSlots.findWorking().ifPresent(slots -> FeatureSlot.clear(slots, id));
+        featureSlots.findByWorkspace(Workspace.key()).ifPresent(slots -> FeatureSlot.clear(slots, id));
         chatParams.detachModel(id);
         models.delete(model);
     }
@@ -188,11 +218,25 @@ public class ModelCatalogService {
      */
     @Transactional(readOnly = true)
     public FeatureSlots getFeatureSlots() {
-        return featureSlots.findWorking().orElseGet(() -> {
+        return featureSlots.findByWorkspace(Workspace.key()).orElseGet(() -> {
             final var slots = new FeatureSlots();
             list().forEach(entry -> FeatureSlot.fillAvailable(slots, entry));
             return slots;
         });
+    }
+
+    /**
+     * @param slot audio projector required by the selected speech architecture
+     * @return initialized registration for native graph loading
+     */
+    @Transactional(readOnly = true)
+    ModelEntry requireSpeechProjector(final FeatureSlot slot) {
+        final ModelEntry entry = slot.read.apply(getFeatureSlots());
+        if (entry == null || !matches(entry, slot.purpose)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Select the matching mmproj model in Feature Slots under Text-to-Speech.");
+        }
+        return Hibernate.unproxy(entry, ModelEntry.class);
     }
 
     /**
@@ -203,12 +247,12 @@ public class ModelCatalogService {
      */
     @Transactional
     public FeatureSlots saveFeatureSlots(final FeatureSlotsRequest selection) {
-        final var slots = featureSlots.findWorking().orElseGet(FeatureSlots::new);
-        slots.configure(selection.encoderScope(), selection.ttsScope(), selection.loadOrder());
+        final var slots = featureSlots.findByWorkspace(Workspace.key()).orElseGet(() -> new FeatureSlots().forWorkspace(Workspace.key()));
         for (final FeatureSlot slot : FeatureSlot.values()) {
             final Long id = slot.selected.apply(selection);
             slot.assign.accept(slots, requireFeatureModel(id, slot.purpose));
         }
+        slots.configure(selection.encoderScope(), selection.ttsScope(), selection.loadOrder());
         return featureSlots.save(slots);
     }
 
@@ -387,7 +431,7 @@ public class ModelCatalogService {
                 params.setContextSize(512);
                 params.setBatchSize(512);
             }
-            case TTS -> {
+            case TTS, POCKET_TTS, QWEN3_TTS -> {
                 params.setContextSize(4096);
                 params.setBatchSize(512);
                 params.setTemperature(1.0f);
@@ -441,20 +485,20 @@ public class ModelCatalogService {
     /**
      * Reads the model's speech rules in first-match order.
      *
-     * @param id Parler model ID
+     * @param id speech model ID
      * @return speech descriptions in priority order
      */
     @Transactional(readOnly = true)
     public List<TtsDescriptionRuleSettings> getTtsDescriptionRules(final Long id) {
         final ModelEntry model = requireModel(id);
-        requireTtsPurpose(model);
+        requireDescriptionSupport(model);
         return describeTtsDescriptionRules(model);
     }
 
     /**
      * Validates the edited descriptions before replacing the managed rule list.
      *
-     * @param id registered Parler model ID
+     * @param id registered speech model ID
      * @param patch changes to its ordered speech rules
      * @return updated rules
      */
@@ -462,7 +506,7 @@ public class ModelCatalogService {
     public List<TtsDescriptionRuleSettings> patchTtsDescriptionRules(final Long id,
             final UnaryOperator<List<TtsDescriptionRuleSettings>> patch) {
         final ModelEntry model = requireModelForUpdate(id);
-        requireTtsPurpose(model);
+        requireDescriptionSupport(model);
         final List<TtsDescriptionRuleSettings> current = describeTtsDescriptionRules(model);
         final List<TtsDescriptionRuleSettings> rules = patch.apply(current);
         if (rules == current) {
@@ -490,13 +534,13 @@ public class ModelCatalogService {
     }
 
     /**
-     * Rejects speech rule edits on models without Parler support.
+     * Rejects speech rule edits on models without description support.
      *
      * @param model registration that owns the speech rules
      */
-    private static void requireTtsPurpose(final ModelEntry model) {
-        if (model.getPurpose() != ModelPurpose.TTS) {
-            throw new IllegalArgumentException("Speech description rules belong to a Parler model");
+    private static void requireDescriptionSupport(final ModelEntry model) {
+        if (model.getPurpose().slotPurpose() != ModelPurpose.TTS || !SpeechEngine.forModel(model).descriptions) {
+            throw new IllegalArgumentException("This model does not support speech descriptions");
         }
     }
 
@@ -507,7 +551,7 @@ public class ModelCatalogService {
      * @return locked model
      */
     ModelEntry requireModelForUpdate(final Long id) {
-        return models.findForUpdateById(id).orElseThrow(() ->
+        return models.findForUpdateById(id, Workspace.key()).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Model entry not found"));
     }
 }

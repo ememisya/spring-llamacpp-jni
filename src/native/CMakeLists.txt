@@ -47,15 +47,26 @@ add_library(llama_jni SHARED
     src/image/adapter.cpp
     src/image/clip.cpp
     src/image/t5.cpp
-    src/tts/codebook.cpp
-    src/tts/codec.cpp
+    src/util/graph.cpp
+    src/tts/audio/pcm.cpp
+    src/tts/audio/decoder.cpp
+    src/tts/audio/spectrogram.cpp
+    src/tts/codec/waveform.cpp
+    src/tts/conditioning/speaker.cpp
+    src/tts/generation/residual.cpp
+    src/tts/generation/transformer.cpp
+    src/tts/codec/dac.cpp
+    src/tts/codec/mimi.cpp
+    src/tts/conditioning/projector.cpp
+    src/tts/generation/codebook.cpp
+    src/tts/generation/continuous.cpp
+    src/tts/generation/flow.cpp
 )
 
 target_include_directories(llama_jni PRIVATE
     ${JNI_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/classifier
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/tts
     ${CMAKE_SOURCE_DIR}/llama.cpp
     ${CMAKE_SOURCE_DIR}/llama.cpp/include
     ${CMAKE_SOURCE_DIR}/llama.cpp/src
@@ -90,7 +101,6 @@ if (BUILD_TESTING)
         ${JNI_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/classifier
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/tts
         ${CMAKE_SOURCE_DIR}/llama.cpp/include
         ${CMAKE_SOURCE_DIR}/llama.cpp/src
         ${CMAKE_SOURCE_DIR}/llama.cpp/ggml/include

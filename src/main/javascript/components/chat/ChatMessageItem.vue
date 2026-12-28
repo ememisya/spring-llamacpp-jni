@@ -7,12 +7,13 @@
     @touchend.passive="onTouchEnd"
     @touchcancel="cancelSwipe"
   >
-    <template v-if="audioClips.length || showSummaryMenu" #actions>
+    <template v-if="audioClips.length || isTextMessage" #actions>
       <AudioTrackButton
         v-if="audioClips.length"
         class="bubble-action"
         :message-id="message.id ?? rowKey"
         :audio-clips="audioClips"
+        :user-message="message.role === 'user'"
       />
       <MessageSummaryMenu
         v-if="showSummaryMenu"
@@ -23,6 +24,21 @@
         @parameters="emit('parameters', $event)"
         @update-summary="emit('update-summary', $event)"
         @select-summary="emit('select-summary', $event)"
+      />
+      <v-btn
+        v-if="isTextMessage"
+        class="bubble-action"
+        :icon="generatingAudio ? 'mdi-stop-circle-outline' : 'mdi-waveform'"
+        size="x-small"
+        density="compact"
+        variant="text"
+        :class="{ 'text-primary': generatingAudio }"
+        :aria-label="$t(audioAction)"
+        :title="$t(audioAction)"
+        :disabled="
+          !generatingAudio && (audioDisabled || !editable || !hasContent)
+        "
+        @click.stop="emit('generate-audio')"
       />
     </template>
 
@@ -45,8 +61,15 @@
         <span v-else class="d-block pa-4">{{ $t('generatedImage') }}</span>
       </button>
     </template>
+    <ChatTurnPreview
+      v-if="audioPreview && !editing"
+      :turn-id="audioPreview.turnId"
+      :progress="audioPreview.progress"
+      visible
+      preview-ready
+    />
     <div
-      v-if="!isImage"
+      v-else-if="!isImage"
       ref="editor"
       class="text-field"
       :class="{ 'empty-text-field': !hasContent }"
@@ -67,6 +90,15 @@
 
     <div v-if="editing" ref="controls" :class="{ 'image-editor': isImage }">
       <div v-if="isImage && message.role === 'assistant'" class="image-actions">
+        <v-btn
+          v-if="message.imagePng"
+          :href="`data:image/png;base64,${message.imagePng}`"
+          download="generated-image.png"
+          prepend-icon="mdi-download"
+          variant="tonal"
+          size="small"
+          >{{ $t('downloadImage') }}</v-btn
+        >
         <v-btn
           v-if="message.imageDetails?.prompt"
           variant="tonal"
@@ -131,6 +163,8 @@
   import { canSummarize, isImageMessage } from '@/types/chat-message'
   import { replyEmotionScores } from '@/utils/chat-flow'
   import AudioTrackButton from './AudioTrackButton.vue'
+  import type { ChatTurnProgress } from '@/utils/chat-turn'
+  import ChatTurnPreview from './ChatTurnPreview.vue'
   import ChatBubble from './ChatBubble.vue'
   import ChatImageDetails from './ChatImageDetails.vue'
   import ChatSentenceEmotion from './ChatSentenceEmotion.vue'
@@ -143,6 +177,9 @@
     rowKey: string
     editing: boolean
     canRecreate?: boolean
+    audioPreview?: { turnId: string; progress: ChatTurnProgress } | null
+    generatingAudio?: boolean
+    audioDisabled?: boolean
     imageModelId: number | undefined
     summary: ChatSummary | undefined
     summaries: ChatSummary[]
@@ -152,6 +189,7 @@
   const emit = defineEmits<{
     'image-loaded': [event: Event]
     recreate: []
+    'generate-audio': []
     parameters: [id: number]
     edit: [id: ChatMessageId]
     done: [id: ChatMessageId]
@@ -167,8 +205,9 @@
   const dimensions = ref<{ width: number; height: number }>()
   const editor = ref<HTMLElement | null>(null)
   const deleting = ref(false)
+  const isTextMessage = computed(() => canSummarize(props.message))
   const showSummaryMenu = computed(
-    () => canSummarize(props.message) && props.summaries.length > 0,
+    () => isTextMessage.value && props.summaries.length > 0,
   )
   const hasContent = computed(() => Boolean(props.message.content?.trim()))
   const editable = computed(() => props.message.id != null && !deleting.value)
@@ -209,6 +248,13 @@
   })
   const audioClips = computed(() =>
     isImage.value ? [] : (props.message.audio ?? []),
+  )
+  const audioAction = computed(() =>
+    props.generatingAudio
+      ? 'stopMessageAudioGeneration'
+      : audioClips.value.length
+        ? 'recreateAudio'
+        : 'createAudio',
   )
   let deleteTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -338,7 +384,8 @@
   }
 
   .text-field {
-    padding: 5px;
+    padding-block: 5px;
+    overflow-wrap: anywhere;
   }
 
   .empty-text-field {

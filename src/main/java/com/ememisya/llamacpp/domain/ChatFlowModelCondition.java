@@ -1,16 +1,21 @@
 package com.ememisya.llamacpp.domain;
 
+import com.ememisya.llamacpp.persistence.SharedEntity;
 import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import org.hibernate.annotations.Immutable;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 
 /** One model accepted by a routing rule. */
-@Embeddable
-public class ChatFlowModelCondition {
+@Entity
+@Table(name = "chat_flow_model_condition")
+@Immutable
+public class ChatFlowModelCondition extends SharedEntity {
 
     /** Original identifier retained if a registration has been removed. */
     @Column(name = "condition_model_id", nullable = false)
@@ -20,7 +25,7 @@ public class ChatFlowModelCondition {
     @Column(name = "join_operator", nullable = false)
     private String join = "OR";
 
-    /** Model belonging to the same catalog or snapshot as the rule. */
+    /** Model belonging to the same catalog or saved state as the rule. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "condition_model_entry_id")
     @OnDelete(action = OnDeleteAction.SET_NULL)

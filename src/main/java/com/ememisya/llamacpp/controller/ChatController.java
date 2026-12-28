@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp.controller;
 
+import com.ememisya.llamacpp.model.GeneratedImage;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
 import com.ememisya.llamacpp.model.ImageRequest;
@@ -97,10 +98,10 @@ public class ChatController extends AbstractApplicationController {
      * @param requestBody prompt without conversation history
      * @param turnId browser turn identifier
      * @param serverId instance that owns the turn
-     * @return base64 PNG
+     * @return base64 PNG and the final prompt
      */
-    @PostMapping(value = "/turns/{turnId}/image", produces = MediaType.TEXT_PLAIN_VALUE)
-    public String postImage(@RequestBody final ImageRequest requestBody, @PathVariable final UUID turnId,
+    @PostMapping("/turns/{turnId}/image")
+    public GeneratedImage postImage(@RequestBody final ImageRequest requestBody, @PathVariable final UUID turnId,
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
         turns.requireServer(serverId);
         final LlamaCppService backend = requireBackend();
@@ -194,7 +195,7 @@ public class ChatController extends AbstractApplicationController {
     }
 
     /**
-     * Generates Parler audio from the last user message and the supplied
+     * Generates speech from the last user message and the supplied
      * sampling and context parameters.
      *
      * @param requestBody request parameters containing the spoken text,
@@ -263,7 +264,7 @@ public class ChatController extends AbstractApplicationController {
             @RequestHeader(TURN_SERVER_HEADER) final UUID serverId) {
         turns.requireServer(serverId);
         if (requestBody.chatParams() == null) {
-            throw new IllegalArgumentException("Parler generation settings are required");
+            throw new IllegalArgumentException("Speech generation settings are required");
         }
         // Nested workers need the concrete session after the HTTP request disconnects.
         return turns.runSpeechStream(turnId, requestBody.ttsParams().concurrentContexts(),

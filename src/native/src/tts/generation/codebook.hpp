@@ -11,22 +11,7 @@
 #include <vector>
 #include <cstdint>
 
-/**
- * Decodes frame-major Parler codebooks through the model's DAC weights.
- *
- * @param model loaded Parler model
- * @param codes frame-major codebook token IDs
- * @param n_frames number of codebook frames
- * @param n_codebooks codebook count per frame
- * @param out_pcm destination PCM buffer
- * @param max_pcm_samples destination buffer capacity
- * @return number of samples written, or zero on invalid input/failure
- */
-extern "C" int32_t parler_tts_decode_dac(
-    const llama_model* model, const int32_t* codes, int32_t n_frames,
-    int32_t n_codebooks, float* out_pcm, int32_t max_pcm_samples);
-
-namespace parler_codebook {
+namespace codebook {
 
 /**
  * Samples one audio-head token with top-k, temperature, and min-p filtering.
@@ -77,15 +62,15 @@ bool flatten_valid_frames(
     const std::vector<std::vector<int32_t>>& frames,
     std::vector<int32_t>& codes, int32_t audio_vocab_size);
 
-} // namespace parler_codebook
+} // namespace codebook
 
 /** Generates and decodes Parler's delayed audio codebook sequence. */
-struct ParlerCodecStreamOptions {
+struct CodecStreamOptions {
     int32_t play_steps = 0;
     int32_t stride = -1;
 };
 
-class ParlerCodebookGenerator final {
+class CodebookGenerator final {
 public:
     /**
      * Generates PCM from text and optional T5 conditioning embeddings.
@@ -108,7 +93,7 @@ public:
         const std::vector<llama_token>& text_tokens,
         const InferenceCheckpoint& checkpoint,
         float repeat_penalty,
-        ParlerCodecStreamOptions stream = {});
+        CodecStreamOptions stream = {});
 };
 
 #endif // LLAMA_JNI_CODEBOOK_HPP

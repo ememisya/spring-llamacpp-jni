@@ -20,7 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Provides consistent JSON errors for chat and model configuration requests. */
 @RestControllerAdvice(assignableTypes = {ChatController.class, ModelEntryController.class, ChatFlowController.class,
-    ChatStateController.class, FeatureSlotsController.class})
+    ChatStateController.class, FeatureSlotsController.class, VoiceSampleController.class})
 public class ChatApiErrors extends AbstractApplicationController {
 
     /** Server-side diagnostics for failed API requests. */

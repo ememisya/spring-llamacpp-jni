@@ -4,7 +4,15 @@ export type ChatMessageId = string | number
 
 export interface ChatMessage extends Omit<WireChatMessage, 'id'> {
   id?: ChatMessageId
-  audio?: string[]
+}
+
+/** Keep the editable transcript and image metadata separate from large binary attachments. */
+export function withoutMessageMedia(message: ChatMessage): ChatMessage {
+  const copy = { ...message }
+  delete copy.audio
+  delete copy.imagePng
+  delete copy.imageReferences
+  return copy
 }
 
 // The details survive reloads while IndexedDB is still reading the pixels.

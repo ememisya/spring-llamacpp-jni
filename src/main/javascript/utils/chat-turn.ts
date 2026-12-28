@@ -18,7 +18,9 @@ import type {
 } from '@/model'
 import { isRecord, isSafeInteger } from './json'
 import { createUuid } from './uuid'
+import type { SpeechEngine } from './speech'
 
+import { workspaceKey } from './workspace'
 const storageKey = 'spring-llamacpp-jni-chat-turn'
 const expandedTurnKey = `${storageKey}-expanded-preview`
 
@@ -30,6 +32,7 @@ export interface ChatTurnFeatures {
   warnings: string[]
   profiles: Partial<Record<number, ChatParams | string>>
   summaryParams: SummaryParams
+  speechPurpose?: SpeechEngine['purpose']
   ttsParams: TtsParams
 }
 
@@ -126,7 +129,7 @@ export function createImageTurn(
 
 export function readChatTurn(): PendingTurn | null {
   try {
-    const saved = sessionStorage.getItem(storageKey)
+    const saved = sessionStorage.getItem(workspaceKey(storageKey))
     const data: unknown = saved ? JSON.parse(saved) : null
     if (!isRecord(data)) return null
     const { id, serverId, modelId, text } = data
@@ -164,10 +167,11 @@ export function readChatTurn(): PendingTurn | null {
 
 export function saveChatTurn(turn: PendingTurn | null) {
   try {
-    if (turn) sessionStorage.setItem(storageKey, JSON.stringify(turn))
+    if (turn)
+      sessionStorage.setItem(workspaceKey(storageKey), JSON.stringify(turn))
     else {
-      sessionStorage.removeItem(storageKey)
-      sessionStorage.removeItem(expandedTurnKey)
+      sessionStorage.removeItem(workspaceKey(storageKey))
+      sessionStorage.removeItem(workspaceKey(expandedTurnKey))
     }
   } catch (error) {
     console.debug('Could not update the pending chat turn', error)
@@ -176,7 +180,7 @@ export function saveChatTurn(turn: PendingTurn | null) {
 
 export function readExpandedChatTurn(): string | null {
   try {
-    return sessionStorage.getItem(expandedTurnKey)
+    return sessionStorage.getItem(workspaceKey(expandedTurnKey))
   } catch {
     return null
   }
@@ -184,8 +188,8 @@ export function readExpandedChatTurn(): string | null {
 
 export function saveExpandedChatTurn(turnId: string | null) {
   try {
-    if (turnId) sessionStorage.setItem(expandedTurnKey, turnId)
-    else sessionStorage.removeItem(expandedTurnKey)
+    if (turnId) sessionStorage.setItem(workspaceKey(expandedTurnKey), turnId)
+    else sessionStorage.removeItem(workspaceKey(expandedTurnKey))
   } catch (error) {
     console.debug('Could not update the chat turn preview', error)
   }

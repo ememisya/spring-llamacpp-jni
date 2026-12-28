@@ -60,7 +60,7 @@ export function useModelSettingsAutosave(onError: (error: unknown) => void) {
   }
 
   function waitForSaves() {
-    return Promise.all(Array.from(saves.values(), ({ finished }) => finished))
+    return Promise.all(Array.from(saves.keys(), (id) => waitForSave(id, true)))
   }
 
   return { queueSave, waitForSave, waitForSaves }

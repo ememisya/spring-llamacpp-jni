@@ -1,21 +1,23 @@
 package com.ememisya.llamacpp.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
-import jakarta.persistence.Embedded;
-import jakarta.persistence.FetchType;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
 import jakarta.persistence.Lob;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.MapKeyColumn;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
@@ -73,8 +75,13 @@ public class ChatMessage {
     private String imagePng;
 
     /** Generation details are available even before the browser restores cached pixels. */
-    @Embedded
-    private ImageDetails imageDetails;
+    @ManyToMany(fetch = FetchType.EAGER, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "chat_message_image_details", joinColumns = @JoinColumn(name = "message_id"),
+            inverseJoinColumns = @JoinColumn(name = "details_id"))
+    @OrderColumn(name = "details_order")
+    @Fetch(FetchMode.SELECT)
+    @BatchSize(size = 32)
+    private List<ImageDetails> imageSnapshots = new ArrayList<>();
 
     /** Ordered FLUX input images used for this generation. */
     @ElementCollection(fetch = FetchType.EAGER)
@@ -84,6 +91,15 @@ public class ChatMessage {
     @Lob
     @Column(name = "image_base64")
     private List<String> imageReferences = new ArrayList<>();
+
+    /** Ordered clips for replay on a different device. */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "chat_message_audio", joinColumns = @JoinColumn(name = "message_id"))
+    @OrderColumn(name = "clip_index")
+    @BatchSize(size = 32)
+    @Lob
+    @Column(name = "audio_data")
+    private List<String> audio = new ArrayList<>();
 
     /** Classifier scores associated with this assistant message. */
     @ElementCollection(fetch = FetchType.EAGER)
@@ -128,8 +144,9 @@ public class ChatMessage {
     public ChatMessage(final ChatMessage source) {
         this(source.getRole(), source.getContent());
         setImagePng(source.getImagePng());
-        setImageDetails(source.getImageDetails());
+        imageSnapshots.addAll(source.getImageSnapshots());
         setImageReferences(source.getImageReferences());
+        setAudio(source.getAudio());
         setEmotion(source.getEmotion());
         setSentenceEmotions(source.getSentenceEmotions());
     }
@@ -150,7 +167,7 @@ public class ChatMessage {
         }
         final ChatMessage copy = new ChatMessage(this);
         copy.id = getId();
-        copy.setImageDetails(new ImageDetails(details.prompt(), details.negativePrompt(), restored,
+        copy.setImageDetails(new ImageDetails(details.prompt(), details.originalPrompt(), details.negativePrompt(), restored,
                 details.model(), details.purpose(), details.params(), details.imageToImage()));
         return copy;
     }
@@ -175,12 +192,38 @@ public class ChatMessage {
     /** @return the original image prompt and settings, if recorded */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public ImageDetails getImageDetails() {
-        return imageDetails;
+        return imageSnapshots.isEmpty() ? null : imageSnapshots.get(0);
+    }
+
+    /** @return image generation records in priority order */
+    @JsonIgnore
+    public List<ImageDetails> getImageSnapshots() {
+        return imageSnapshots;
     }
 
     /** @param imageDetails the image generation snapshot */
     public void setImageDetails(final ImageDetails imageDetails) {
-        this.imageDetails = imageDetails;
+        if (imageDetails == null) {
+            imageSnapshots.clear();
+        } else if (imageSnapshots.isEmpty()) {
+            imageSnapshots.add(imageDetails);
+        } else {
+            imageSnapshots.set(0, imageDetails);
+        }
+    }
+
+    /** @return ordered audio data URLs for playback */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<String> getAudio() {
+        return audio;
+    }
+
+    /** @param clips ordered embedded audio for this reply */
+    public void setAudio(final List<String> clips) {
+        if (clips != null && clips.stream().anyMatch(clip -> clip == null || !clip.startsWith("data:audio/"))) {
+            throw new IllegalArgumentException("Saved audio must be embedded");
+        }
+        audio = clips == null ? new ArrayList<>() : new ArrayList<>(clips);
     }
 
     /** @return ordered base64 reference images */
@@ -198,7 +241,7 @@ public class ChatMessage {
 
     /** @return whether this entry belongs to the image pipeline */
     public boolean hasImage() {
-        return imagePng != null || imageDetails != null;
+        return imagePng != null || !imageSnapshots.isEmpty();
     }
 
     /**

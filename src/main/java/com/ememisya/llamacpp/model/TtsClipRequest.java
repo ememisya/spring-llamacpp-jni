@@ -4,14 +4,14 @@ import com.ememisya.llamacpp.domain.TtsParams;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
 
-/** Speech clip prompt and its Parler-specific settings. */
+/** Speech clip prompt and its speech generation settings. */
 public class TtsClipRequest extends ChatRequest {
 
     /** Request-specific speech settings. */
-    private TtsParams ttsParams = TtsParams.DEFAULTS;
+    private TtsParams ttsParams = TtsParams.defaults();
 
     /**
-     * Resolves the Parler options used for this individual speech request.
+     * Resolves the speech options used for this individual speech request.
      *
      * @return speech settings for this clip
      */

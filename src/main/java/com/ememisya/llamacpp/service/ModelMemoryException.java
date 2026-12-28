@@ -25,7 +25,7 @@ public class ModelMemoryException extends IllegalStateException {
     /** Allocation phase. */
     private final Stage stage;
 
-    /** Number of active Parler contexts when the allocation could be retried with fewer. */
+    /** Number of active speech contexts when the allocation could be retried with fewer. */
     private final int concurrentSpeechContexts;
 
     /**
@@ -49,7 +49,7 @@ public class ModelMemoryException extends IllegalStateException {
      * @param modelLabel model display name
      * @param stage allocation phase
      * @param concurrent whether companion model weights were resident
-     * @param concurrentSpeechContexts peak active Parler contexts for this request's group
+     * @param concurrentSpeechContexts peak active speech contexts for this request's group
      * @param cause native allocation failure
      */
     ModelMemoryException(final Long modelId, final String modelLabel, final Stage stage, final boolean concurrent,

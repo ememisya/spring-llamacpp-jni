@@ -1,4 +1,5 @@
 import axios, { type AxiosInstance } from 'axios'
+import i18n from '@/plugins/i18n'
 import { showSnackbar } from '@/composables/useSnackbar'
 import { isRecord, isSafeInteger } from './json'
 
@@ -142,6 +143,7 @@ export function getRequestErrorMessage(
 
 const instance: AxiosInstance = axios.create({
   baseURL: '/v1/',
+  withCredentials: true,
   timeout: 3000000,
 })
 
@@ -152,7 +154,8 @@ instance.interceptors.response.use(undefined, (error: unknown) => {
     // A resumable turn displays its own reconnect alert and retry action.
     (isRequestTimeout(error) &&
       axios.isAxiosError(error) &&
-      error.config?.headers['X-Chat-Server']) ||
+      (error.config?.headers['X-Chat-Server'] ||
+        error.config?.url === 'session/browser')) ||
     isModelMemoryFailure(error) ||
     isSpeechCapacityError(error)
   )
@@ -166,7 +169,11 @@ instance.interceptors.response.use(undefined, (error: unknown) => {
       case 422:
         break
       case 401:
-        showSnackbar('You need to authenticate!', 'error', 2500)
+        window.dispatchEvent(new Event('session-ended'))
+        break
+      case 413:
+        if (error.config?.url !== 'session/browser')
+          showSnackbar(i18n.global.t('requestTooLarge'), 'warning', 4500)
         break
       case 403:
         showSnackbar('Absolutely haram!', 'error', 2500)

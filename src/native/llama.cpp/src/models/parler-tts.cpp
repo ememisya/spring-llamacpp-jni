@@ -74,10 +74,10 @@ private:
 
 } // namespace
 
-extern "C" void parler_tts_set_thread_embeddings(const float * embeddings, int32_t n_enc, int32_t n_embd) noexcept;
+extern "C" void llama_set_thread_cross_embeddings(const float * embeddings, int32_t n_enc, int32_t n_embd) noexcept;
 
 // Borrows the request's embeddings until this thread finishes generating its clip.
-extern "C" void parler_tts_set_thread_embeddings(
+extern "C" void llama_set_thread_cross_embeddings(
         const float * embeddings,
         int32_t n_enc,
         int32_t n_embd) noexcept {

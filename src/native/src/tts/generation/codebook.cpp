@@ -4,6 +4,7 @@
  */
 
 #include "codebook.hpp"
+#include "tts/codec/dac.hpp"
 #include "models/models.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <future>
 #include <limits>
+#include <random>
 #include <vector>
 
 namespace {
@@ -47,7 +49,7 @@ bool populate_audio_batch(
  * @param pos decoder position for this step
  * @return true when llama.cpp decodes the step successfully
  */
-bool decode_parler_audio_tokens(
+bool decode_audio_tokens(
         llama_context* ctx, int32_t n_embd,
         const std::vector<int32_t>& tokens, llama_pos pos) {
     if (!ctx || n_embd <= 0 || tokens.size() > size_t(n_embd)) return false;
@@ -278,7 +280,7 @@ std::vector<float> decode_dac_frames(
     if (frames.size() > size_t(INT32_MAX / model->dac_hop_length)) return {};
     const int32_t max_samples = static_cast<int32_t>(frames.size()) * model->dac_hop_length;
     std::vector<float> pcm(static_cast<size_t>(max_samples));
-    const int32_t decoded = parler_tts_decode_dac(
+    const int32_t decoded = decode_dac(
         model, codes.data(), static_cast<int32_t>(frames.size()),
         model->codebooks.size(), pcm.data(), max_samples);
     if (decoded <= 0) return {};
@@ -306,7 +308,7 @@ int64_t dac_context_samples(const llama_model_parler_tts& model) {
 /** Decodes finalized windows, keeping enough adjacent frames for the convolutional codec. */
 class CodecStream {
 public:
-    CodecStream(const llama_model_parler_tts* model, ParlerCodecStreamOptions options)
+    CodecStream(const llama_model_parler_tts* model, CodecStreamOptions options)
         : model(model), play_steps(options.play_steps), books(model->codebooks.size()), hop(model->dac_hop_length),
           context_frames((dac_context_samples(*model) + hop - 1) / hop),
           held_samples(std::max<int64_t>(context_frames * hop,
@@ -363,7 +365,7 @@ private:
             if (count > INT32_MAX / hop) throw std::runtime_error("Parler codec chunk is too large");
             std::vector<float> samples(count * hop);
             llama_jni::with_memory_diagnostics([&] {
-                const auto count_read = parler_tts_decode_dac(model, window.data(), count, books,
+                const auto count_read = decode_dac(model, window.data(), count, books,
                     samples.data(), static_cast<int32_t>(samples.size()));
                 if (count_read < skip + keep) throw std::runtime_error("Parler DAC chunk decoding failed");
             });
@@ -387,7 +389,7 @@ private:
     std::future<std::vector<float>> pending;
 };
 
-struct ParlerSettings {
+struct CodebookSettings {
     int32_t n_codebooks;
     int32_t head_vocab_size;
     int32_t audio_vocab_size;
@@ -411,8 +413,8 @@ struct ParlerSettings {
  * @param settings destination decoder settings
  * @param repeat_penalty repetition penalty for audio codebook tokens
  */
-void read_parler_settings(
-        JNIEnv* env, jobject params, const llama_model_parler_tts* model, ParlerSettings& settings,
+void read_codebook_settings(
+        JNIEnv* env, jobject params, const llama_model_parler_tts* model, CodebookSettings& settings,
         float repeat_penalty) {
     settings.n_codebooks = model->codebooks.size();
     settings.head_vocab_size = model->head_vocab_size;
@@ -424,13 +426,14 @@ void read_parler_settings(
     settings.top_k = std::max(1, get_int_field(env, params, "getTopK"));
     settings.repeat_penalty = repeat_penalty;
     settings.repeat_window = std::max(0, get_int_field(env, params, "getPenaltyLastN"));
-    const int32_t seed = get_int_field(env, params, "getRngSeed");
+    int32_t seed = get_int_field(env, params, "getRngSeed");
+    if (seed == -1) seed = static_cast<int32_t>(std::random_device{}());
     settings.rng_state = seed ? static_cast<uint64_t>(seed) * 2685821657736338717ULL
                               : 0x9E3779B97F4A7C15ULL;
 }
 
 /** Applies repetition penalties only within each audio codebook and never to EOS. */
-void penalize_repeated_audio_tokens(const ParlerSettings& settings,
+void penalize_repeated_audio_tokens(const CodebookSettings& settings,
         const std::vector<std::vector<int32_t>>& steps, std::vector<int32_t>& seen, float* logits) {
     const size_t first = steps.size() > static_cast<size_t>(settings.repeat_window)
         ? steps.size() - settings.repeat_window : 0;
@@ -464,7 +467,7 @@ void penalize_repeated_audio_tokens(const ParlerSettings& settings,
  */
 bool sample_audio_head(
         const float* logits, int32_t cb, int32_t step, int32_t eos_head,
-        const ParlerSettings& settings, std::vector<bool>& eos_seen,
+        const CodebookSettings& settings, std::vector<bool>& eos_seen,
         int32_t& next_eos_head, std::vector<int32_t>& tokens,
         int32_t& eos_count, uint64_t& rng_state) {
     if (step < cb) { tokens[cb] = -1; return true; }
@@ -494,7 +497,7 @@ bool sample_audio_head(
  * @return true when every active head produced a valid token
  */
 bool sample_audio_frame(
-        const float* logits, int32_t step, const ParlerSettings& settings,
+        const float* logits, int32_t step, const CodebookSettings& settings,
         std::vector<bool>& eos_seen, int32_t& next_eos_head,
         std::vector<int32_t>& tokens, int32_t& eos_count,
         uint64_t& rng_state) {
@@ -520,13 +523,13 @@ bool sample_audio_frame(
  */
 bool decode_next_audio_step(
         llama_context* ctx, const std::vector<llama_token>& text_tokens,
-        int32_t n_embd, int32_t step, const ParlerSettings& settings,
+        int32_t n_embd, int32_t step, const CodebookSettings& settings,
         const std::vector<bool>& eos_seen,
         const std::vector<int32_t>& previous) {
     std::vector<int32_t> next(settings.n_codebooks);
     for (int32_t cb = 0; cb < settings.n_codebooks; ++cb)
         next[cb] = step + 1 > cb ? (eos_seen[cb] ? settings.eos_token : previous[cb]) : settings.bos_token;
-    return decode_parler_audio_tokens(ctx, n_embd, next,
+    return decode_audio_tokens(ctx, n_embd, next,
         static_cast<llama_pos>(text_tokens.size() + 1 + step));
 }
 
@@ -541,7 +544,7 @@ bool decode_next_audio_step(
  */
 std::vector<std::vector<int32_t>> generate_audio_steps(
         llama_context* ctx, const std::vector<llama_token>& text_tokens,
-        int32_t n_embd, const ParlerSettings& settings, const InferenceCheckpoint& checkpoint,
+        int32_t n_embd, const CodebookSettings& settings, const InferenceCheckpoint& checkpoint,
         CodecStream* stream = nullptr) {
     std::vector<std::vector<int32_t>> steps;
     steps.reserve(settings.max_steps);
@@ -600,7 +603,7 @@ void trim_invalid_audio_frames(
 
 } // namespace
 
-namespace parler_codebook {
+namespace codebook {
 
 /** Samples one audio-head token through the production sampler. */
 int32_t sample_head(
@@ -631,7 +634,7 @@ bool flatten_valid_frames(
     return flatten_valid_audio_codes(frames, codes, audio_vocab_size);
 }
 
-} // namespace parler_codebook
+} // namespace codebook
 
 /**
  * Generates Parler audio codebooks, aligns delayed heads, and decodes PCM.
@@ -644,7 +647,7 @@ bool flatten_valid_frames(
  * @param repeat_penalty repetition penalty for audio codebook tokens
  * @return decoded floating-point PCM
  */
-std::vector<float> ParlerCodebookGenerator::generate_pcm(
+std::vector<float> CodebookGenerator::generate_pcm(
     JNIEnv* env,
     jobject params,
     llama_context* ctx,
@@ -652,19 +655,19 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
     const std::vector<llama_token>& text_tokens,
     const InferenceCheckpoint& checkpoint,
     float repeat_penalty,
-    ParlerCodecStreamOptions stream) {
+    CodecStreamOptions stream) {
     if (!env || !params || !ctx || !model) {
         throw std::invalid_argument("Invalid Parler generation inputs");
     }
     if (!std::isfinite(repeat_penalty) || repeat_penalty < 1.0f) {
         throw std::invalid_argument("Parler repetition penalty must be finite and at least 1");
     }
-    if (!is_parler_tts(model)) throw std::invalid_argument("Expected a Parler TTS model");
+    if (speech_type(model) != SpeechType::Codebooks) throw std::invalid_argument("Expected a Parler TTS model");
     const auto* parler = static_cast<const llama_model_parler_tts*>(model);
     const int32_t width = llama_model_n_embd(model);
 
-    ParlerSettings settings{};
-    read_parler_settings(env, params, parler, settings, repeat_penalty);
+    CodebookSettings settings{};
+    read_codebook_settings(env, params, parler, settings, repeat_penalty);
     if (text_tokens.empty()) throw std::invalid_argument("Parler spoken text is empty");
     const auto context_limit = std::min<int64_t>(llama_n_ctx_seq(ctx), parler->positional_embed->ne[1]);
     const auto available_steps = context_limit - static_cast<int64_t>(text_tokens.size());
@@ -680,7 +683,7 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
     feed_prompt(ctx, text_tokens, checkpoint);
 
     std::vector<int32_t> bos(settings.n_codebooks, settings.bos_token);
-    if (!decode_parler_audio_tokens(
+    if (!decode_audio_tokens(
             ctx, width, bos, static_cast<llama_pos>(text_tokens.size()))) {
         throw std::runtime_error("Could not initialize Parler audio decoder");
     }
@@ -693,9 +696,9 @@ std::vector<float> ParlerCodebookGenerator::generate_pcm(
         if (pcm.empty()) throw std::runtime_error("Parler generated no valid audio frames");
         return pcm;
     }
-    auto frames = parler_codebook::align_delayed_steps(
+    auto frames = codebook::align_delayed_steps(
         generate_audio_steps(ctx, text_tokens, width, settings, checkpoint));
-    parler_codebook::trim_invalid_frames(frames, settings.audio_vocab_size);
+    codebook::trim_invalid_frames(frames, settings.audio_vocab_size);
     if (frames.empty()) throw std::runtime_error("Parler generated no valid audio frames");
     if (checkpoint) checkpoint();
     auto pcm = decode_dac_frames(parler, frames);
