@@ -82,6 +82,7 @@ it('opens the Spring event-stream endpoint against the configured API base', () 
     getMemoryUsage()
     expect(eventSource).toHaveBeenCalledExactlyOnceWith(
       'https://api.example.test/v1/memory-usage/events',
+      { withCredentials: true },
     )
   } finally {
     request.defaults.baseURL = base

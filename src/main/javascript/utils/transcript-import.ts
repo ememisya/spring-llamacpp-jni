@@ -71,6 +71,8 @@ export function isChatMessage(value: unknown): value is ChatMessage {
     (imageDetails === undefined ||
       (isRecord(imageDetails) &&
         typeof imageDetails.prompt === 'string' &&
+        (imageDetails.originalPrompt == null ||
+          typeof imageDetails.originalPrompt === 'string') &&
         (imageDetails.negativePrompt == null ||
           typeof imageDetails.negativePrompt === 'string'))) &&
     (emotion === undefined || isScoreMap(emotion)) &&

@@ -22,7 +22,7 @@ export async function generateImageTurn(
   turn: ImageTurn,
   step: ChatTurnStep,
   progress: ChatTurnProgress,
-): Promise<string> {
+) {
   if (turn.scene) {
     const prompt = await generateScenePrompt(turn.scene, step)
     step.signal.throwIfAborted()

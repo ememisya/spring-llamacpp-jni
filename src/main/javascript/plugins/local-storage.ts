@@ -10,7 +10,8 @@ import {
   isStringList,
 } from '@/utils/json'
 
-const storageKey = 'spring-llamacpp-jni'
+import { withoutMessageMedia } from '@/types/chat-message'
+import { workspaceKey } from '@/utils/workspace'
 
 interface StoredChat extends Partial<ModelChatSettings> {
   chatList?: ChatMessage[]
@@ -24,6 +25,7 @@ export function persistChatStores(
   chat: ReturnType<typeof useChatStore>,
   catalog: ReturnType<typeof useModelCatalogStore>,
 ): void {
+  const storageKey = workspaceKey('spring-llamacpp-jni')
   try {
     const json = localStorage.getItem(storageKey)
     const saved: unknown = json ? JSON.parse(json) : null
@@ -68,14 +70,8 @@ export function persistChatStores(
   }
 
   function save(): void {
-    const chatList = chat.messages.map((message) => {
-      const copy = { ...message }
-      delete copy.audio
-      delete copy.imagePng
-      delete copy.imageReferences
-      return copy
-    })
-    const snapshot: StoredChat = {
+    const chatList = chat.messages.map(withoutMessageMedia)
+    const stored: StoredChat = {
       ...catalog.modelSettings,
       selectedModelId: catalog.selectedModelId,
       chatList,
@@ -83,7 +79,7 @@ export function persistChatStores(
       summaryPause: chat.summaryPause,
     }
     try {
-      localStorage.setItem(storageKey, JSON.stringify(snapshot))
+      localStorage.setItem(storageKey, JSON.stringify(stored))
     } catch (error) {
       console.debug('Could not save state to localStorage', error)
     }

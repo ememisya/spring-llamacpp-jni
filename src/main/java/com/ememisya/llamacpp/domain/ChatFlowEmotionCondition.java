@@ -1,11 +1,16 @@
 package com.ememisya.llamacpp.domain;
 
+import com.ememisya.llamacpp.persistence.SharedEntity;
 import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Table;
+import org.hibernate.annotations.Immutable;
 
 /** A classifier comparison stored in the ordered conditions of a routing rule. */
-@Embeddable
-public class ChatFlowEmotionCondition {
+@Entity
+@Table(name = "chat_flow_emotion_condition")
+@Immutable
+public class ChatFlowEmotionCondition extends SharedEntity {
 
     /** Classifier label. */
     @Column(length = 32, nullable = false)

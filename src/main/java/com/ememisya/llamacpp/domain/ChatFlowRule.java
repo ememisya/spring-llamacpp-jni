@@ -1,15 +1,16 @@
 package com.ememisya.llamacpp.domain;
 
-import jakarta.persistence.CollectionTable;
+import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
-import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
-import jakarta.persistence.ManyToOne;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import java.util.ArrayList;
@@ -31,21 +32,23 @@ public class ChatFlowRule {
     @Column(nullable = false)
     private Long targetModelId;
 
-    /** Destination registration in the same catalog or snapshot. */
+    /** Destination registration in the same catalog or saved state. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "target_model_entry_id")
     @OnDelete(action = OnDeleteAction.SET_NULL)
     private ModelEntry targetModel;
 
     /** Previous-model predicates in the order specified by the user. */
-    @ElementCollection
-    @CollectionTable(name = "chat_flow_rule_model", joinColumns = @JoinColumn(name = "rule_id"))
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "chat_flow_rule_previous_models", joinColumns = @JoinColumn(name = "rule_id"),
+            inverseJoinColumns = @JoinColumn(name = "condition_id"))
     @OrderColumn(name = "condition_order")
     private List<ChatFlowModelCondition> previousModels = new ArrayList<>();
 
     /** Emotion predicates in the order specified by the user. */
-    @ElementCollection
-    @CollectionTable(name = "chat_flow_rule_emotion", joinColumns = @JoinColumn(name = "rule_id"))
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "chat_flow_rule_emotions", joinColumns = @JoinColumn(name = "rule_id"),
+            inverseJoinColumns = @JoinColumn(name = "condition_id"))
     @OrderColumn(name = "condition_order")
     private List<ChatFlowEmotionCondition> emotions = new ArrayList<>();
 
@@ -130,7 +133,7 @@ public class ChatFlowRule {
     }
 
     /**
-     * Links the rule to a working or snapshot-owned model.
+     * Links the rule to a working or saved model.
      *
      * @param targetModel destination registration
      */

@@ -10,6 +10,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Base64;
 import java.util.List;
+import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
@@ -19,9 +20,44 @@ final class ImageReferences {
     private static final int PATCH = 16;
     /** Combined pixel budget across references. */
     private static final int PIXELS = 512 * 512;
+    /** One-based editor IDs. Ignore email addresses and longer handles. */
+    private static final Pattern MENTION = Pattern.compile(
+            "(?<![\\p{L}\\p{N}_@])@image([0-9]+(?![\\p{L}\\p{N}_])|\\?)", Pattern.CASE_INSENSITIVE);
+    /** FLUX.3 uses ordinals for references in ordinary editing instructions. */
+    private static final List<String> ORDINALS = List.of("first", "second", "third", "fourth", "fifth",
+            "sixth", "seventh", "eighth", "ninth", "tenth");
 
     /** Static utility. */
     private ImageReferences() {
+    }
+
+    /**
+     * @param prompt typed or expanded caption
+     * @return attachment numbers in mention order, including repeated mentions
+     */
+    static List<String> mentions(final String prompt) {
+        return MENTION.matcher(prompt).results().map(match -> match.group(1)).toList();
+    }
+
+    /**
+     * Resolve editor IDs before tokenization. The VAE receives the original attachment order.
+     * @param prompt positive or negative prompt
+     * @param version FLUX family
+     * @param count number of attached references
+     * @return model-facing prompt
+     */
+    static String resolve(final String prompt, final int version, final int count) {
+        return MENTION.matcher(prompt).replaceAll(match -> {
+            final String id = match.group(1);
+            if (id.equals("?") || id.startsWith("0") || id.length() > 2 || Integer.parseInt(id) > count) {
+                throw new IllegalArgumentException("Missing reference for " + match.group());
+            }
+            return switch (version) {
+                case 1 -> "the reference image";
+                case 3 -> "the " + ORDINALS.get(Integer.parseInt(id) - 1) + " image";
+                default -> "image " + id;
+            };
+        });
     }
 
     /**

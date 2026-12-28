@@ -23,10 +23,10 @@ class ScenePromptBuilderTest {
     @ValueSource(strings = {"   "})
     void fallsBackToDefaultsWithoutAnActiveChat(final String instruction) {
         final var params = new ScenePromptParams(null, instruction);
-        assertEquals(ScenePromptParams.DEFAULTS, params);
+        assertEquals(ScenePromptParams.CHAT_SYSTEM_PLACEHOLDER, params.systemMessage());
         final var messages = ScenePromptBuilder.messages(params, new ScenePromptRequest(context, null));
         assertEquals(List.of(ChatMessageRole.ASSISTANT, ChatMessageRole.USER), messages.stream().map(ChatMessage::getRole).toList());
-        assertEquals(ScenePromptParams.DEFAULTS.imagePromptGenerationMessage(), messages.get(1).getContent());
+        assertEquals(ScenePromptParams.defaults().imagePromptGenerationMessage(), messages.get(1).getContent());
     }
 
     /** Literal substitution is per-turn and leaves the generation message untouched. */

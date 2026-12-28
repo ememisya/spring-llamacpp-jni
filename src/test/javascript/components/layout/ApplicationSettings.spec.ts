@@ -23,19 +23,61 @@ afterEach(() => {
 })
 
 describe('ApplicationSettings.vue', () => {
-  it.each([
-    ['mdi-delete', 'clear-chat'],
-    ['mdi-content-save', 'save-state'],
-  ])('emits %s action and closes the speed dial', async (icon, event) => {
+  it('clears chat and closes the speed dial', async () => {
     const wrapper = mount(ApplicationSettings)
     try {
       await toolbarButton(wrapper, 'mdi-menu-open').trigger('click')
-      await toolbarButton(wrapper, icon).trigger('click')
-
-      expect(wrapper.emitted(event)).toEqual([[]])
+      await toolbarButton(wrapper, 'mdi-delete').trigger('click')
+      expect(wrapper.emitted('clear-chat')).toEqual([[]])
       expect(wrapper.getComponent(VSpeedDial).props('modelValue')).toBe(false)
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it.each([
+    ['  A new state  ', 'A new state'],
+    ['   ', undefined],
+  ])('accepts an optional name %s before saving', async (input, expected) => {
+    const wrapper = mount(ApplicationSettings, {
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      await toolbarButton(wrapper, 'mdi-menu-open').trigger('click')
+      const save = toolbarButton(wrapper, 'mdi-content-save')
+      expect(save.attributes('title')).toBe('Save State')
+      await save.trigger('click')
+      expect(wrapper.emitted('save-state')).toBeUndefined()
+      expect(wrapper.getComponent(VSpeedDial).props('modelValue')).toBe(false)
+      await wrapper.get('form input').setValue(input)
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('save-state')).toEqual([[expected]])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the name blank and shows the live date and time separately', async () => {
+    vi.useFakeTimers()
+    const start = new Date(2026, 11, 27, 15, 4, 5)
+    vi.setSystemTime(start)
+    const wrapper = mount(ApplicationSettings, {
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      await toolbarButton(wrapper, 'mdi-menu-open').trigger('click')
+      await toolbarButton(wrapper, 'mdi-content-save').trigger('click')
+      const field = wrapper.get<HTMLInputElement>('form input')
+      expect(field.element.placeholder).toBe('')
+      expect(field.element.value).toBe('')
+      expect(wrapper.get('time').text()).toBe('2026-12-27T15:04:05')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.get('time').text()).toBe('2026-12-27T15:04:06')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('save-state')).toEqual([[undefined]])
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
     }
   })
 

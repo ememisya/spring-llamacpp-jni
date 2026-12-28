@@ -274,23 +274,32 @@ static std::vector<float> sample(const std::string & path, const std::vector<flo
     Graph g(gpu_layers != 0, settings.capacity);
     std::unique_ptr<Adapter> adapter;
     if (!settings.adapter.empty() && settings.adapter_weight != 0) {
-        adapter = std::make_unique<Adapter>(settings.adapter, settings.adapter_weight, g, checkpoint);
+        adapter = std::make_unique<Adapter>(settings.adapter, settings.adapter_weight, g, checkpoint, path);
     }
+    // A checkpoint is applied once at load time. Only low-rank updates
+    // participate in the planning and inference graphs.
+    auto * blend = adapter ? adapter->blend.get() : nullptr;
+    auto * projections = blend ? nullptr : adapter.get();
+    const bool direct = blend && blend->direct();
+    const auto & weights = direct ? settings.adapter : path;
     const int patches = w * h;
     const int channels = settings.version == 1 ? dev1_latent_dim : latent_dim;
     const int features = info.text_dim;
+    // Two predictions in one graph keep every staged CPU weight on the GPU
+    // until its second use. Equal-length prompts can share one prediction graph.
+    const bool reuse = g.gpu && !negative.empty() && negative.size() == encoded.size();
     const bool img2img = settings.image_to_image;
     const int ref_count = img2img ? 0 : refs.size() / channels;
     if (img2img && refs.size() != size_t(patches * channels)) throw std::invalid_argument("Incorrect initial latent size");
     if (g.gpu && gpu_layers < 0) {
-        gpu_layers = llama_flux_fit_layers(path.c_str(), g.devices[0], patches, encoded.size() / features,
-                ref_count, negative.size() / features, adapter.get(), settings.capacity);
+        gpu_layers = llama_flux_fit_layers(weights.c_str(), g.devices[0], patches, encoded.size() / features,
+                ref_count, reuse ? 0 : negative.size() / features, projections, settings.capacity);
         if (!gpu_layers) {
             adapter.reset();
             return sample(path, encoded, negative, pooled, refs, settings, info, 0, checkpoint);
         }
     }
-    auto model = load(path, gpu_layers, g, flux_arch);
+    auto model = blend && !direct ? blend->load(g, gpu_layers, checkpoint) : load(weights, gpu_layers, g, flux_arch);
     if (llama_flux_version(model.get()) != settings.version) {
         throw std::invalid_argument("FLUX checkpoint does not match the selected model purpose");
     }
@@ -309,26 +318,39 @@ static std::vector<float> sample(const std::string & path, const std::vector<flo
         return t;
     };
     llama_flux_inputs extra;
-    extra.adapter = adapter.get();
+    extra.adapter = projections;
     if (!pooled.empty()) extra.pooled = constant(GGML_TYPE_F32, clip_dim, 1, pooled.data());
     if (ref_count) extra.references = constant(GGML_TYPE_F32, channels, ref_count, refs.data());
     std::vector<std::vector<int32_t>> positions;
+    ggml_tensor * shared_text = nullptr;
+    ggml_tensor * saved_velocity = nullptr;
     auto predict = [&](const std::vector<float> & embedding) {
         const int tokens = embedding.size() / features;
         const int length = patches + ref_count + tokens;
         auto & ids = positions.emplace_back(position_ids(settings, ref_count, tokens));
         auto text = constant(GGML_TYPE_F32, features, tokens, embedding.data());
+        if (reuse) shared_text = text;
         auto pos = constant(GGML_TYPE_I32, length, position_axes(settings.version, ref_count != 0), ids.data());
         return llama_flux_velocity(model.get(), g, image, text, times, pos, extra);
     };
-    auto velocity = predict(encoded);
+    auto prediction = predict(encoded);
+    auto velocity = prediction;
     if (!negative.empty()) {
-        auto uncond = predict(negative);
+        if (reuse) {
+            // These inputs must also survive the first run of the scheduler.
+            ggml_set_output(times);
+            ggml_set_output(dt);
+            ggml_set_output(prediction);
+            saved_velocity = g.input(GGML_TYPE_F32, channels, patches);
+            ggml_set_output(saved_velocity);
+        }
+        auto uncond = reuse ? saved_velocity : predict(negative);
         velocity = ggml_add(ctx, uncond, ggml_scale(ctx, ggml_sub(ctx, velocity, uncond), settings.guidance));
     }
-    if (adapter) adapter->validate();
+    if (projections) projections->validate();
     g.prepare(ggml_add(ctx, image, ggml_mul(ctx, velocity, dt)), true);
     for (auto [t, data] : uploads) ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t));
+    if (reuse) ggml_backend_tensor_memset(saved_velocity, 0, 0, ggml_nbytes(saved_velocity));
 
     // A single initial image is noised. Reference-conditioned generation
     // starts from pure noise and keeps the conditioning patches unchanged.
@@ -363,6 +385,15 @@ static std::vector<float> sample(const std::string & path, const std::vector<flo
         ggml_backend_tensor_set(times, embedding.data(), 0, ggml_nbytes(times));
         const float delta = target - t;
         ggml_backend_tensor_set(dt, &delta, 0, sizeof(delta));
+        if (reuse) {
+            // Keep the same latent and time for both passes. Only the positive
+            // pass's guided Euler result is copied back to the latent.
+            ggml_backend_tensor_set(shared_text, negative.data(), 0, ggml_nbytes(shared_text));
+            g.run();
+            ggml_backend_tensor_copy(prediction, saved_velocity);
+            checkpoint();
+            ggml_backend_tensor_set(shared_text, encoded.data(), 0, ggml_nbytes(shared_text));
+        }
         g.run();
         if (settings.on_step) settings.on_step(step + 1);
         if (step + 1 < settings.steps) ggml_backend_tensor_copy(g.output, image);

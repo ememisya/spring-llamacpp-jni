@@ -21,6 +21,12 @@ enum FeatureSlot {
     /** Speech decoder. */
     TTS(ModelPurpose.TTS, FeatureSlotsRequest::ttsModelId,
             FeatureSlots::getTtsModel, FeatureSlots::setTtsModel),
+    /** Pocket TTS audio projector. */
+    POCKET_TTS_PROJECTOR(ModelPurpose.POCKET_TTS_PROJECTOR, FeatureSlotsRequest::pocketTtsProjectorId,
+            FeatureSlots::getPocketTtsProjector, FeatureSlots::setPocketTtsProjector),
+    /** Qwen3-TTS audio projector. */
+    QWEN3_TTS_PROJECTOR(ModelPurpose.QWEN3_TTS_PROJECTOR, FeatureSlotsRequest::qwen3TtsProjectorId,
+            FeatureSlots::getQwen3TtsProjector, FeatureSlots::setQwen3TtsProjector),
     /** Optional chat summary model. */
     SUMMARY(ModelPurpose.SUMMARY, FeatureSlotsRequest::summaryModelId,
             FeatureSlots::getSummaryModel, FeatureSlots::setSummaryModel),
@@ -109,7 +115,7 @@ enum FeatureSlot {
 
     /**
      * @param slots managed assignments
-     * @param identity resolves working or original snapshot IDs
+     * @param identity resolves working or original registration IDs
      * @return assignments in the requested catalog
      */
     static FeatureSlotsRequest describe(final FeatureSlots slots, final Function<ModelEntry, Long> identity) {
@@ -120,7 +126,7 @@ enum FeatureSlot {
     }
 
     /**
-     * @param slots snapshot selection
+     * @param slots saved selection
      * @param identity resolves restored registration IDs
      * @return selection in the working catalog
      */
@@ -139,6 +145,7 @@ enum FeatureSlot {
     private static FeatureSlotsRequest request(final SpeechScope encoder, final SpeechScope speech,
             final FeatureLoadOrder order, final Function<FeatureSlot, Long> id) {
         return new FeatureSlotsRequest(id.apply(BERT_ENCODER), id.apply(T5_ENCODER), id.apply(TTS),
+                id.apply(POCKET_TTS_PROJECTOR), id.apply(QWEN3_TTS_PROJECTOR),
                 encoder, speech, order, id.apply(SUMMARY), id.apply(SCENE_PROMPT),
                 id.apply(FLUX_ENCODER), id.apply(FLUX),
                 id.apply(FLUX_VAE), id.apply(FLUX_CLIP), id.apply(FLUX_T5), id.apply(FLUX_MISTRAL),

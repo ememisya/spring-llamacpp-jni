@@ -6,6 +6,7 @@ import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.model.ChatFlowRuleSettings;
 import com.ememisya.llamacpp.repository.ChatFlowRepository;
+import com.ememisya.llamacpp.session.Workspace;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,7 +46,7 @@ public class ChatFlowService {
      */
     @Transactional(readOnly = true)
     public List<ChatFlowRuleSettings> list() {
-        return flows.findById(1).map(ChatFlow::getRules)
+        return flows.findByWorkspace(Workspace.key()).map(ChatFlow::getRules)
                 .orElse(List.of()).stream().map(ChatFlowService::describe).toList();
     }
 
@@ -56,7 +57,7 @@ public class ChatFlowService {
      * @return saved rules in priority order
      */
     private List<ChatFlowRuleSettings> save(final List<ChatFlowRuleSettings> settings) {
-        final ChatFlow flow = flows.findById(1).orElseThrow();
+        final ChatFlow flow = flows.findByWorkspace(Workspace.key()).orElseThrow();
         final Map<Long, ChatFlowRule> existing = new HashMap<>();
         for (final ChatFlowRule rule : flow.getRules()) {
             existing.put(rule.getId(), rule);
@@ -89,14 +90,14 @@ public class ChatFlowService {
     }
 
     /**
-     * Locks the shared rule list for the entire read, patch and save operation.
+     * Locks the working rule list for the entire read, patch and save operation.
      *
      * @param patch changes to the ordered routing rules
      * @return updated rules
      */
     @Transactional
     public List<ChatFlowRuleSettings> patch(final UnaryOperator<List<ChatFlowRuleSettings>> patch) {
-        flows.lockForUpdate();
+        flows.lockForUpdate(Workspace.key());
         final List<ChatFlowRuleSettings> current = list();
         final List<ChatFlowRuleSettings> updated = patch.apply(current);
         return updated == current ? current : save(updated);
@@ -109,8 +110,8 @@ public class ChatFlowService {
      * @param models working registrations indexed by ID
      */
     void restore(final List<ChatFlowRuleSettings> rules, final Map<Long, ModelEntry> models) {
-        flows.lockForUpdate();
-        final ChatFlow flow = flows.findById(1).orElseThrow();
+        flows.lockForUpdate(Workspace.key());
+        final ChatFlow flow = flows.findByWorkspace(Workspace.key()).orElseThrow();
         flow.setRules(rules.stream().map(rule -> copyRule(rule, models)).toList());
     }
 
@@ -157,7 +158,7 @@ public class ChatFlowService {
     }
 
     /**
-     * Resolves live, snapshot and deleted registrations to their original catalog IDs.
+     * Resolves live, saved and deleted registrations to their original catalog IDs.
      *
      * @param model related registration, if still available
      * @param formerId identifier retained for a missing registration
@@ -167,7 +168,7 @@ public class ChatFlowService {
         if (model == null) {
             return formerId;
         }
-        return model.getSnapshotState() == null ? model.getId() : model.getSourceModelId();
+        return model.getSavedState() == null ? model.getId() : model.getSourceModelId();
     }
 
     /**

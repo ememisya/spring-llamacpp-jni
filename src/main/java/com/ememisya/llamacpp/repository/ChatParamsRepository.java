@@ -12,7 +12,7 @@ import org.springframework.data.repository.query.Param;
 public interface ChatParamsRepository extends JpaRepository<ChatParams, Long> {
 
     /**
-     * Clears the model reference while retaining each saved parameter snapshot.
+     * Clears the model reference while retaining saved parameter values.
      *
      * @param modelId model being removed
      */

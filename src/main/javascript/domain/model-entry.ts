@@ -12,9 +12,9 @@ export interface ModelEntry {
   path: string
   gpuLayers: number
   purpose: ModelPurpose
+  adapterWeight?: number | null
   summaryParams?: SummaryParams | null
   scenePromptParams?: ScenePromptParams | null
   ttsParams?: TtsParams | null
   fluxParams?: FluxParams | null
-  adapterWeight?: number | null
 }

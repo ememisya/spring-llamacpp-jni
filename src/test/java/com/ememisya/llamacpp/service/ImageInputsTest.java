@@ -32,7 +32,7 @@ class ImageInputsTest {
         final var oldImage = new ChatMessage(ChatMessageRole.ASSISTANT, "Image");
         oldImage.setImagePng("iVBORw0KGgo=");
         final var image = new ChatMessage(ChatMessageRole.ASSISTANT, "Image");
-        image.setImageDetails(new ImageDetails("Sky", null, null, null, null, null, null));
+        image.setImageDetails(new ImageDetails("Sky", "Blue", null, null, null, null, null, null));
         final var messages = List.of(oldImage, text, image);
         final var chat = new ChatRequest();
         chat.setMessages(messages);
@@ -58,12 +58,13 @@ class ImageInputsTest {
     @Test
     void restoresImageRegistration() {
         final var image = new ChatMessage(ChatMessageRole.ASSISTANT, "Image");
-        image.setImageDetails(new ImageDetails("Sky", "clouds", 8L, "Model", ModelPurpose.FLUX_2, null, true));
+        image.setImageDetails(new ImageDetails("Sky", "Blue", "clouds", 8L, "Model", ModelPurpose.FLUX_2, null, true));
         image.setImageReferences(List.of("first"));
         final var restored = image.restoreImageModel(Map.of(8L, 12L));
         assertEquals(8L, image.getImageDetails().modelId());
         assertEquals(12L, restored.getImageDetails().modelId());
         assertEquals("clouds", restored.getImageDetails().negativePrompt());
+        assertEquals("Blue", restored.getImageDetails().originalPrompt());
         assertEquals(Boolean.TRUE, restored.getImageDetails().imageToImage());
         assertEquals(image.getImageReferences(), restored.getImageReferences());
     }
@@ -75,6 +76,21 @@ class ImageInputsTest {
         final int[] longText = ClipTokenizer.encode("a ".repeat(90));
         assertEquals(77, longText.length);
         assertEquals(49407, longText[76]);
+    }
+
+    /** IDs are one-based, independent of mention order and distinct from email addresses. */
+    @Test
+    void resolvesReferenceMentions() {
+        final String prompt = "Use @image10, then @image1 and @image10. Mail x@image1.org or @image1test.";
+        assertEquals(List.of("10", "1", "10"), ImageReferences.mentions(prompt));
+        assertEquals("Use image 10, then image 1 and image 10. Mail x@image1.org or @image1test.",
+                ImageReferences.resolve(prompt, 2, 10));
+        assertEquals("the second image and the first image", ImageReferences.resolve("@image2 and @image1", 3, 2));
+        assertEquals("Edit the reference image", ImageReferences.resolve("Edit @image1", 1, 1));
+        for (final var id : List.of("@image0", "@image?", "@image3", "@image999999999999")) {
+            assertThrows(IllegalArgumentException.class, () -> ImageReferences.resolve(id, 2, 2));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ImageReferences.resolve("@image1", 2, 0));
     }
 
     /** @throws IOException if the PNG fixture cannot be written */

@@ -201,7 +201,7 @@ public class ChatParams {
     private int dryPenaltyLastN = 512;
 
     /**
-     * RNG seed for deterministic sampling.
+     * RNG seed for deterministic sampling. A value of -1 requests a fresh seed.
      */
     @Patchable
     private int rngSeed = 42;
@@ -213,7 +213,7 @@ public class ChatParams {
     }
 
     /**
-     * Copies generation settings for a snapshot with its own database identity.
+     * Copies generation settings for a saved state with its own database identity.
      *
      * @param source settings to copy
      */
@@ -639,12 +639,12 @@ public class ChatParams {
     }
 
     /**
-     * Sets the RNG seed for deterministic sampling.
+     * Sets the RNG seed for deterministic sampling. A value of -1 requests a fresh seed.
      *
      * @param rngSeed seed value
      */
-    public void setRngSeed(final int rngSeed) {
-        this.rngSeed = rngSeed;
+    public void setRngSeed(final @Nullable Integer rngSeed) {
+        this.rngSeed = rngSeed == null ? -1 : rngSeed;
     }
 
     /**

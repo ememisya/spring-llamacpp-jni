@@ -1,6 +1,7 @@
 package com.ememisya.llamacpp.domain;
 
 import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -17,11 +18,25 @@ import java.util.List;
 @Entity
 @Table(name = "chat_flow")
 public class ChatFlow {
+    /** Only working rows have an owner. Saved copies are shared across workspaces. */
+    @Column(length = 160, updatable = false, unique = true)
+    private String workspace;
 
-    /** The application uses one shared chat flow. */
+    /**
+     * Assigns this new working row to the current catalog.
+     * @param owner normalized working catalog identifier
+     * @return the new working row
+     */
+    public ChatFlow forWorkspace(final String owner) {
+        workspace = owner;
+        return this;
+    }
+
+
+    /** Generated key for a working or saved flow. */
     @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "chat_flow_snapshot")
-    @SequenceGenerator(name = "chat_flow_snapshot", sequenceName = "chat_flow_snapshot_seq",
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "chat_flow_saved_state")
+    @SequenceGenerator(name = "chat_flow_saved_state", sequenceName = "chat_flow_snapshot_seq",
             initialValue = 2, allocationSize = 1)
     private Integer id;
 

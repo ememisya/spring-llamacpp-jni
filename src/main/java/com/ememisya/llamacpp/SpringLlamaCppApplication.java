@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp;
 
+import com.ememisya.llamacpp.worker.InferenceWorker;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
@@ -20,7 +21,10 @@ public class SpringLlamaCppApplication {
      * @param args command-line arguments passed to the application
      */
     public static void main(final String[] args) {
-        NativeLibraryLoader.loadAll();
+        if (args.length == 1 && "--jni-worker".equals(args[0])) {
+            InferenceWorker.run();
+            return;
+        }
         SpringApplication.run(SpringLlamaCppApplication.class, args);
     }
 }

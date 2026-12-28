@@ -92,6 +92,7 @@ describe('ChatLoadModel.vue', () => {
     try {
       await wrapper.get('button').trigger('click')
       const fields = wrapper.findAll('input[required]')
+      expect((fields[2].element as HTMLInputElement).value).toBe('-1')
       await fields[0].setValue(settings.label)
       await fields[1].setValue(settings.path)
       await fields[2].setValue(String(settings.gpuLayers))
@@ -223,6 +224,7 @@ describe('ChatLoadModel.vue', () => {
       await select(adapter.id)
       const strength = wrapper.getComponent(VNumberInput)
       expect(strength.props('label')).toBe('Adapter weight')
+      expect(strength.props('hint')).toContain('1 uses the checkpoint alone')
       strength.vm.$emit('update:modelValue', 0.75)
       await flushPromises()
       expect(JSON.parse(api.history.patch[0].data)).toEqual([
@@ -408,6 +410,120 @@ describe('ChatLoadModel.vue', () => {
       remove.mockRestore()
     }
   })
+
+  it.each([
+    ['POCKET_TTS', 'Pocket TTS'],
+    ['QWEN3_TTS', 'Qwen3-TTS'],
+  ] as const)(
+    'registers mmproj separately and keeps sample controls on %s',
+    async (purpose, title) => {
+      const model = {
+        ...defaultProps.models[1],
+        purpose,
+        path: '/models/voice.gguf',
+        label: title,
+        ttsParams: { ...DEFAULT_TTS_PARAMS, concurrentContexts: 1 },
+      }
+      const api = new MockAdapter(request)
+      api
+        .onGet(`/model-entries/${model.id}/chat-params`)
+        .reply(200, chatSettings)
+      const samplePath = `/model-entries/${model.id}/voice-sample`
+      api
+        .onGet(samplePath)
+        .reply(200, { id: 5, name: 'My sample.mp3', mediaType: 'audio/mpeg' })
+      api.onGet(samplePath + '/audio').reply(200, 'AQID')
+      api.onDelete(samplePath).reply(204)
+      api.onPatch(`/model-entries/${model.id}`).reply(200, {
+        ...model,
+        ttsParams: model.ttsParams,
+      })
+      const wrapper = mount(ChatLoadModel, {
+        props: { ...defaultProps, models: [model] },
+        global: { stubs: { Teleport: true } },
+      })
+      try {
+        const button = (label: string) =>
+          wrapper.findAll('button').find((item) => item.text() === label)!
+        await button('Registered models').trigger('click')
+        await wrapper
+          .getComponent(VAutocomplete)
+          .vm.$emit('update:modelValue', model.id)
+        expect(wrapper.getComponent(VSelect).props('items')).toContainEqual({
+          title,
+          value: purpose,
+        })
+        expect(wrapper.getComponent(VSelect).props('items')).toContainEqual({
+          title: title + ' mmproj',
+          value: purpose + '_PROJECTOR',
+        })
+        expect(wrapper.text()).toContain('Feature Slots under Text-to-Speech')
+        await button('Model parameters').trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain('Maximum audio frames')
+        expect(wrapper.text()).toContain('Context count')
+        expect(wrapper.text()).toContain('My sample.mp3')
+        expect(
+          wrapper
+            .getComponent({ name: 'TtsModelParams' })
+            .find('input[maxlength="4096"]')
+            .exists(),
+        ).toBe(false)
+        await button('Play audio').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('audio').attributes('src')).toBe(
+          'data:audio/mpeg;base64,AQID',
+        )
+        await button('Remove sample').trigger('click')
+        await flushPromises()
+        expect(api.history.delete).toHaveLength(0)
+        await button('Delete').trigger('click')
+        await flushPromises()
+        expect(api.history.delete[0].url).toBe(samplePath)
+        expect(wrapper.text()).toContain('Upload sample')
+        api
+          .onPut(samplePath)
+          .reply(200, { id: 8, name: 'New.wav', mediaType: 'audio/wav' })
+        const input = wrapper.get('input[type="file"]')
+        Object.defineProperty(input.element, 'files', {
+          value: [
+            new File([new Uint8Array([1, 2, 3])], 'New.wav', {
+              type: 'audio/wav',
+            }),
+          ],
+        })
+        await input.trigger('change')
+        await vi.waitFor(() => expect(wrapper.text()).toContain('New.wav'))
+        expect(JSON.parse(api.history.put[0].data)).toEqual({
+          name: 'New.wav',
+          audio: 'AQID',
+        })
+        expect(wrapper.text()).not.toContain('Speech description rules')
+        expect(wrapper.text()).toContain('GPU memory target')
+        api
+          .onPatch(`/model-entries/${model.id}/chat-params`)
+          .reply(200, { ...chatSettings, rngSeed: -1 })
+        const seed = wrapper
+          .findAllComponents(VNumberInput)
+          .find((input) => input.props('label') === 'RNG Seed')!
+        expect(seed.props('clearable')).toBe(true)
+        await seed.vm.$emit('update:modelValue', null)
+        await flushPromises()
+        expect(JSON.parse(api.history.patch.at(-1)!.data)).toEqual([
+          { op: 'replace', path: '/rngSeed', value: -1 },
+        ])
+        await wrapper.get('input[value="memory"]').setValue(true)
+        await flushPromises()
+        expect(JSON.parse(api.history.patch.at(-1)!.data)).toEqual([
+          { op: 'replace', path: '/ttsParams/gpuMemoryBudgetMiB', value: 4096 },
+        ])
+        expect(wrapper.text()).not.toContain('Temperature')
+      } finally {
+        api.restore()
+        wrapper.unmount()
+      }
+    },
+  )
 
   it('saves Parler parameters on change in Registered Models', async () => {
     const serverLimit = vi

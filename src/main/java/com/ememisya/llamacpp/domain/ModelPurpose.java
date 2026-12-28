@@ -10,6 +10,14 @@ public enum ModelPurpose {
     T5_ENCODER,
     /** Parler speech decoder. */
     TTS,
+    /** Pocket TTS continuous speech model with an audio projector. */
+    POCKET_TTS,
+    /** Qwen3-TTS backbone with residual audio codebooks. */
+    QWEN3_TTS,
+    /** Pocket TTS audio encoder and decoder. */
+    POCKET_TTS_PROJECTOR,
+    /** Qwen3-TTS speaker encoder and waveform decoder. */
+    QWEN3_TTS_PROJECTOR,
     /** Conversation compaction. */
     SUMMARY,
     /** Describes the current conversation as an image prompt. */
@@ -65,8 +73,21 @@ public enum ModelPurpose {
         };
     }
 
-    /** @return shared transformer slot or the registration's dedicated role */
+    /** @return whether the speech backend uses a companion GGUF and a reference recording */
+    public boolean usesAudioProjector() {
+        return this == POCKET_TTS || this == QWEN3_TTS;
+    }
+
+    /** @return whether the weights are consumed by the speech graphs */
+    public boolean isAudioProjector() {
+        return this == POCKET_TTS_PROJECTOR || this == QWEN3_TTS_PROJECTOR;
+    }
+
+    /** @return shared speech or transformer slot or the registration's dedicated role */
     public ModelPurpose slotPurpose() {
+        if (usesAudioProjector()) {
+            return TTS;
+        }
         return fluxVersion() == 0 ? this : FLUX;
     }
 

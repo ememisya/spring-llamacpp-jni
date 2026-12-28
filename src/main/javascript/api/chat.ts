@@ -4,6 +4,7 @@ import { sendRequest, type RequestOptions } from '@/utils/api-transport'
 import type { ChatRequest } from '@/model/chat-request'
 import type { ChatTurnPreview } from '@/model/chat-turn-preview'
 import type { ClassifierRequest } from '@/model/classifier-request'
+import type { GeneratedImage } from '@/model/generated-image'
 import type { ImageProgress } from '@/model/image-progress'
 import type { ImageRequest } from '@/model/image-request'
 import type { ScenePromptRequest } from '@/model/scene-prompt-request'
@@ -149,14 +150,13 @@ export function postImage(
   requestBody: ImageRequest,
   serverId: string,
   options?: RequestOptions,
-): Promise<string> {
-  return sendRequest<string>(
+): Promise<GeneratedImage> {
+  return sendRequest<GeneratedImage>(
     {
       method: 'POST',
       url: `/v1/chat/turns/${encodeURIComponent(turnId)}/image`,
       data: requestBody,
       headers: { 'X-Chat-Server': serverId },
-      responseType: 'text',
     },
     options,
   )

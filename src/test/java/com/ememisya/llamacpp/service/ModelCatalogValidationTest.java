@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp.service;
 
+import com.ememisya.llamacpp.session.WorkspaceTest;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.model.ModelEntryRequest;
@@ -28,7 +29,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Verifies model registration input and independent profile updates. */
-class ModelCatalogValidationTest {
+class ModelCatalogValidationTest extends WorkspaceTest {
 
     /** Catalog persistence. */
     private final ModelEntryRepository models = mock(ModelEntryRepository.class);
@@ -59,7 +60,7 @@ class ModelCatalogValidationTest {
         verifyNoInteractions(models, slots);
     }
 
-    /** New registrations default to CPU chat and a role change clears feature slots. */
+    /** New registrations default to GPU offload and a role change clears feature slots. */
     @Test
     void handlesDefaultAndChangedRoles() {
         when(models.save(any(ModelEntry.class))).thenAnswer(call -> call.getArgument(0));
@@ -67,11 +68,11 @@ class ModelCatalogValidationTest {
         assertEquals("Chat", entry.getLabel());
         assertEquals("chat.gguf", entry.getPath());
         assertEquals(ModelPurpose.CHAT, entry.getPurpose());
-        assertEquals(0, entry.getGpuLayers());
+        assertEquals(-1, entry.getGpuLayers());
         ReflectionTestUtils.setField(entry, "id", 5L);
-        when(models.findForUpdateById(5L)).thenReturn(Optional.of(entry));
+        when(models.findForUpdateById(5L, "tester")).thenReturn(Optional.of(entry));
         catalog.save(5L, new ModelEntryRequest("Encoder", "encoder.gguf", 0, ModelPurpose.BERT_ENCODER));
-        verify(slots).findWorking();
+        verify(slots).findByWorkspace("tester");
         assertEquals(ModelPurpose.BERT_ENCODER, entry.getPurpose());
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class, () -> catalog.delete(8L))
                 .getStatusCode());
@@ -83,8 +84,8 @@ class ModelCatalogValidationTest {
         when(models.save(any(ModelEntry.class))).thenAnswer(call -> call.getArgument(0));
         final var scene = catalog.save(null, new ModelEntryRequest("Scene", "scene.gguf", null, ModelPurpose.SCENE_PROMPT));
         ReflectionTestUtils.setField(scene, "id", 5L);
-        when(models.listWorkingModels()).thenReturn(List.of(scene));
-        assertEquals(0, scene.getGpuLayers());
+        when(models.listWorkingModels("tester")).thenReturn(List.of(scene));
+        assertEquals(-1, scene.getGpuLayers());
         assertNull(catalog.defaultModelId());
         assertNull(catalog.getFeatureSlots().getScenePromptModel());
     }
@@ -94,7 +95,7 @@ class ModelCatalogValidationTest {
     void picksTheFirstSpeechModelInAnEncoderOnlyCatalog() {
         assertNull(catalog.defaultModelId());
         final ModelEntry entry = locked(5L, ModelPurpose.BERT_ENCODER);
-        when(models.listWorkingModels()).thenReturn(List.of(entry));
+        when(models.listWorkingModels("tester")).thenReturn(List.of(entry));
         assertEquals(5L, catalog.defaultModelId());
     }
 
@@ -131,7 +132,7 @@ class ModelCatalogValidationTest {
     private ModelEntry locked(final long id, final ModelPurpose purpose) {
         final ModelEntry entry = new ModelEntry(purpose.name(), "model.gguf", 0, purpose);
         ReflectionTestUtils.setField(entry, "id", id);
-        when(models.findForUpdateById(id)).thenReturn(Optional.of(entry));
+        when(models.findForUpdateById(id, "tester")).thenReturn(Optional.of(entry));
         return entry;
     }
 
@@ -140,7 +141,7 @@ class ModelCatalogValidationTest {
     void prefersChatOverEarlierEncoder() {
         final var encoder = locked(5L, ModelPurpose.T5_ENCODER);
         final var chat = locked(6L, ModelPurpose.CHAT);
-        when(models.listWorkingModels()).thenReturn(List.of(encoder, chat));
+        when(models.listWorkingModels("tester")).thenReturn(List.of(encoder, chat));
         assertEquals(6L, catalog.defaultModelId());
     }
 

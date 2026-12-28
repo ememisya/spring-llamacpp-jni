@@ -1,5 +1,6 @@
 package com.ememisya.llamacpp.service;
 
+import com.ememisya.llamacpp.session.WorkspaceTest;
 import com.ememisya.llamacpp.domain.ChatFlow;
 import com.ememisya.llamacpp.domain.ChatFlowRule;
 import com.ememisya.llamacpp.model.ChatFlowRuleSettings;
@@ -23,7 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** Checks rule input validation across both GoEmotion consumers. */
-class RuleValidationTest {
+class RuleValidationTest extends WorkspaceTest {
 
     /** @return invalid or incomplete emotion comparisons */
     private static Stream<List<ChatFlowEmotionConditionSettings>> malformedConditions() {
@@ -71,7 +72,7 @@ class RuleValidationTest {
         ReflectionTestUtils.setField(rule, "id", 42L);
         rule.setTargetModelId(7L);
         flow.setRules(List.of(rule));
-        when(repository.findById(1)).thenReturn(Optional.of(flow));
+        when(repository.findByWorkspace("tester")).thenReturn(Optional.of(flow));
 
         final var scores = List.of(new ChatFlowEmotionConditionSettings("joy", ChatFlowComparison.GT, 50.0,
                 ChatFlowJoin.AND));

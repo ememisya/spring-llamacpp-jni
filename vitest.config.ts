@@ -12,6 +12,12 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     css: true,
+    coverage: {
+      provider: 'v8',
+      include: ['src/main/javascript/**/*.{ts,vue}'],
+      reportsDirectory: 'target/site/vitest',
+      reporter: ['text-summary', 'html', 'json-summary'],
+    },
     pool: 'threads',
     setupFiles: ['./vitest.setup.ts'],
     server: {

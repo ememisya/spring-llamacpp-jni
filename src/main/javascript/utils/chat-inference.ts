@@ -3,6 +3,7 @@ import * as api from '@/api/chat'
 import type {
   ChatRequest,
   ClassifierRequest,
+  GeneratedImage,
   ImageProgress,
   ImageRequest,
   ScenePromptRequest,
@@ -97,7 +98,7 @@ export async function synthesizeSpeechClip(
   const response = admitted
     ? await api.getTts(id, index, serverId, { signal })
     : await api.postTts(id, index, data, serverId, { signal })
-  return getTextResponse(response, 'Parler TTS')
+  return getTextResponse(response, 'TTS')
 }
 
 export async function synthesizeSpeechStream(
@@ -105,7 +106,7 @@ export async function synthesizeSpeechStream(
   { id, serverId, signal }: ChatTurnStep,
 ): Promise<string> {
   const response = await api.postTtsStream(id, data, serverId, { signal })
-  return getTextResponse(response, 'Parler TTS stream')
+  return getTextResponse(response, 'TTS stream')
 }
 
 export async function generateScenePrompt(
@@ -127,7 +128,7 @@ export async function generateImage(
   data: ImageRequest,
   { id, serverId, signal: parent }: ChatTurnStep,
   onProgress?: (progress: ImageProgress, stalled: boolean) => void,
-): Promise<string> {
+): Promise<GeneratedImage> {
   // Stop this pair of requests on disconnect without cancelling the resumable turn.
   const controller = new AbortController()
   const { signal } = controller
@@ -165,10 +166,12 @@ export async function generateImage(
   })
   try {
     const image = api.postImage(id, data, serverId, { signal })
-    const png = getTextResponse(await Promise.race([image, monitor]), 'FLUX')
-    if (!png.startsWith('iVBORw0KGgo'))
+    const result = await Promise.race([image, monitor])
+    if (!result?.imagePng?.startsWith('iVBORw0KGgo'))
       throw new Error('FLUX returned an invalid PNG.')
-    return png
+    if (!result.prompt?.trim())
+      throw new Error('FLUX returned an empty prompt.')
+    return result
   } finally {
     clearTimeout(timer)
     parent.removeEventListener('abort', abort)

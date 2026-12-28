@@ -2,7 +2,7 @@ import type { useChatStore } from '@/store/chatStore'
 import type { ChatMessage } from '@/types'
 import { isRecord, isStringList } from '@/utils/json'
 
-// Keep the existing IndexedDB keys so saved speech survives the upgrade.
+import { workspaceKey } from '@/utils/workspace'
 const databaseName = 'spring-llamacpp-jni-audio'
 const storeName = 'message-audio'
 
@@ -13,11 +13,15 @@ interface ImageMedia {
   imageReferences?: string[]
 }
 
-let connection: Promise<IDBDatabase> | undefined
+let connection: { name: string; database: Promise<IDBDatabase> } | undefined
 
 function openDatabase() {
-  connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1)
+  const name = workspaceKey(databaseName)
+  if (connection?.name === name) return connection.database
+  // An in-place session change must never reuse another user's media store.
+  void connection?.database.then((previous) => previous.close(), reportError)
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(name, 1)
     request.onupgradeneeded = () => {
       request.result.createObjectStore(storeName)
     }
@@ -25,16 +29,17 @@ function openDatabase() {
       const database = request.result
       database.onversionchange = () => {
         database.close()
-        connection = undefined
+        if (connection?.database === opening) connection = undefined
       }
       resolve(database)
     }
     request.onerror = () => reject(request.error)
   }).catch((error: unknown) => {
-    connection = undefined
+    if (connection?.database === opening) connection = undefined
     throw error
   })
-  return connection
+  connection = { name, database: opening }
+  return opening
 }
 
 async function transact<T>(
@@ -74,7 +79,7 @@ export function restoreCachedMessageMedia(
   async function restoreMedia() {
     const messages = new Map<MessageId, ChatMessage>()
     for (const message of chat.messages) {
-      if (message.role === 'assistant' && message.id != null)
+      if (message.role !== 'system' && message.id != null)
         messages.set(message.id, message)
     }
 
@@ -102,7 +107,7 @@ export function restoreCachedMessageMedia(
       const cached: unknown = request.result
       // Earlier versions cached only the PNG.
       const media = typeof cached === 'string' ? { imagePng: cached } : cached
-      if (isStringList(media) && media.length) {
+      if (isStringList(media) && media.length && !message.audio?.length) {
         tracks.set(id, media)
       } else if (
         isRecord(media) &&

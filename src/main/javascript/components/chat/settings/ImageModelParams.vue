@@ -5,6 +5,8 @@
         v-if="adapterWeight != null"
         :model-value="adapterWeight"
         :label="$t('adapterWeight')"
+        :hint="$t('adapterWeightHint')"
+        persistent-hint
         :step="0.05"
         :precision="null"
         :disabled="disabled"

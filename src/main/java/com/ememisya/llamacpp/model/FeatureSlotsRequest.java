@@ -10,9 +10,11 @@ import org.jspecify.annotations.Nullable;
  *
  * @param bertModelId GoEmotions encoder ID, or null to skip classification
  * @param t5ModelId T5 encoder ID, or null to skip external conditioning
- * @param ttsModelId Parler model ID, or null for text-only chat
+ * @param ttsModelId speech model ID, or null for text-only chat
+ * @param pocketTtsProjectorId Pocket TTS audio projector ID
+ * @param qwen3TtsProjectorId Qwen3-TTS audio projector ID
  * @param encoderScope scope of GoEmotion classification
- * @param ttsScope scope of T5 voice conditioning and Parler synthesis
+ * @param ttsScope scope of speech synthesis and optional T5 conditioning
  * @param loadOrder model residency policy
  * @param summaryModelId optional summary model ID
  * @param scenePromptModelId optional chat model for Draw Scene
@@ -28,7 +30,10 @@ import org.jspecify.annotations.Nullable;
  * @param fluxLoraId FLUX LoRA adapter ID
  */
 public record FeatureSlotsRequest(@Patchable @Nullable Long bertModelId, @Patchable @Nullable Long t5ModelId,
-        @Patchable @Nullable Long ttsModelId, @Patchable SpeechScope encoderScope, @Patchable SpeechScope ttsScope,
+        @Patchable @Nullable Long ttsModelId,
+        @Patchable @Nullable Long pocketTtsProjectorId,
+        @Patchable @Nullable Long qwen3TtsProjectorId,
+        @Patchable SpeechScope encoderScope, @Patchable SpeechScope ttsScope,
         @Patchable FeatureLoadOrder loadOrder,
         @Patchable @Nullable Long summaryModelId, @Patchable @Nullable Long scenePromptModelId,
         @Patchable @Nullable Long fluxEncoderId,

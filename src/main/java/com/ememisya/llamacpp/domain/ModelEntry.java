@@ -5,7 +5,6 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
-import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -14,6 +13,8 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OneToOne;
@@ -22,6 +23,10 @@ import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import org.jspecify.annotations.Nullable;
@@ -30,6 +35,20 @@ import org.jspecify.annotations.Nullable;
 @Entity
 @Table(name = "model_entry")
 public class ModelEntry {
+    /** Only working rows have an owner. Saved copies are shared across workspaces. */
+    @Column(length = 160, updatable = false)
+    private String workspace;
+
+    /**
+     * Assigns this new working row to the current catalog.
+     * @param owner normalized working catalog identifier
+     * @return the new working row
+     */
+    public ModelEntry forWorkspace(final String owner) {
+        workspace = owner;
+        return this;
+    }
+
 
     /** Stable model identifier. */
     @Id
@@ -65,40 +84,65 @@ public class ModelEntry {
     private ChatParams defaultChatParams;
 
     /** Settings available to summary registrations. */
-    @Embedded
-    private SummaryParams summaryParams;
+    @ManyToMany(fetch = FetchType.EAGER, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "model_entry_summary_params", joinColumns = @JoinColumn(name = "model_entry_id"),
+            inverseJoinColumns = @JoinColumn(name = "summary_params_id"))
+    @OrderColumn(name = "profile_order")
+    @Fetch(FetchMode.SELECT)
+    @BatchSize(size = 32)
+    private List<SummaryParams> summaryProfiles = new ArrayList<>();
 
     /** Instructions available to scene prompt registrations. */
-    @Embedded
-    private ScenePromptParams scenePromptParams;
+    @ManyToMany(fetch = FetchType.EAGER, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "model_entry_scene_prompt_params", joinColumns = @JoinColumn(name = "model_entry_id"),
+            inverseJoinColumns = @JoinColumn(name = "scene_prompt_params_id"))
+    @OrderColumn(name = "profile_order")
+    @Fetch(FetchMode.SELECT)
+    @BatchSize(size = 32)
+    private List<ScenePromptParams> scenePromptProfiles = new ArrayList<>();
 
     /** Settings available to speech registrations. */
-    @Embedded
-    private TtsParams ttsParams;
+    @ManyToMany(fetch = FetchType.EAGER, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "model_entry_tts_params", joinColumns = @JoinColumn(name = "model_entry_id"),
+            inverseJoinColumns = @JoinColumn(name = "tts_params_id"))
+    @OrderColumn(name = "profile_order")
+    @Fetch(FetchMode.SELECT)
+    @BatchSize(size = 32)
+    private List<TtsParams> ttsProfiles = new ArrayList<>();
 
-    /** Output settings owned by the image transformer. */
-    @Embedded
-    private FluxParams fluxParams;
+    /** The working registration and each saved state own distinct audio rows. */
+    @OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "voice_sample_id", unique = true)
+    private VoiceSample voiceSample;
+
+    /** Output settings available to the image transformer. */
+    @ManyToMany(fetch = FetchType.EAGER, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "model_entry_flux_params", joinColumns = @JoinColumn(name = "model_entry_id"),
+            inverseJoinColumns = @JoinColumn(name = "flux_params_id"))
+    @OrderColumn(name = "profile_order")
+    @Fetch(FetchMode.SELECT)
+    @BatchSize(size = 32)
+    private List<FluxParams> fluxProfiles = new ArrayList<>();
 
     /** Multiplier on the adapter's low-rank updates. */
     @Patchable
     private Float adapterWeight;
 
-    /** Speech descriptions in priority order, including on snapshot copies. */
+    /** Speech descriptions in priority order, including on saved copies. */
     @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
     @JoinColumn(name = "model_entry_id")
     @OrderColumn(name = "rule_order")
     private List<TtsDescriptionRule> ttsDescriptionRules = new ArrayList<>();
 
-    /** Snapshot that owns this copy, or null for a working catalog entry. */
+    /** Saved state that owns this copy, or null for a working catalog entry. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "snapshot_state_id")
-    private ChatState snapshotState;
+    private ChatState savedState;
 
     /** Original catalog identifier for a copy or a recreated registration. */
     private Long sourceModelId;
 
-    /** Catalog position captured in a snapshot or restored to the working catalog. */
+    /** Catalog position captured in a saved state or restored to the working catalog. */
     private Integer catalogOrder;
 
     /** Constructor for JPA. */
@@ -131,7 +175,22 @@ public class ModelEntry {
         this.label = label;
         this.path = path;
         this.gpuLayers = gpuLayers;
+        if (this.purpose != purpose) {
+            voiceSample = null;
+        }
         this.purpose = purpose;
+        if (purpose == ModelPurpose.SUMMARY && summaryProfiles.isEmpty()) {
+            summaryProfiles.add(SummaryParams.defaults());
+        }
+        if (purpose == ModelPurpose.SCENE_PROMPT && scenePromptProfiles.isEmpty()) {
+            scenePromptProfiles.add(ScenePromptParams.defaults());
+        }
+        if (purpose.slotPurpose() == ModelPurpose.TTS && ttsProfiles.isEmpty()) {
+            ttsProfiles.add(purpose.usesAudioProjector() ? TtsParams.projectedDefaults() : TtsParams.defaults());
+        }
+        if (purpose.fluxVersion() != 0 && fluxProfiles.isEmpty()) {
+            fluxProfiles.add(FluxParams.defaults(purpose));
+        }
     }
 
     /**
@@ -198,36 +257,96 @@ public class ModelEntry {
         this.defaultChatParams = defaults;
     }
 
-    /**
-     * Resolves the summary profile, supplying defaults for a new summary model.
-     *
-     * @return summary settings when the model is registered for summaries
-     */
+    /** @return the active summary profile, when applicable */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable SummaryParams getSummaryParams() {
-        return purpose != ModelPurpose.SUMMARY ? null : summaryParams == null ? SummaryParams.DEFAULTS : summaryParams;
+        if (purpose != ModelPurpose.SUMMARY) {
+            return null;
+        }
+        if (summaryProfiles.isEmpty()) {
+            return SummaryParams.defaults();
+        }
+        return summaryProfiles.get(0);
     }
 
-    /** @return Draw Scene instructions only for a scene prompt registration */
+    /** @param profile replacement for the active profile, leaving other registrations unchanged */
+    public void setSummaryParams(final SummaryParams profile) {
+        setActive(summaryProfiles, profile);
+    }
+
+    /** @return linked summary profiles in priority order */
+    @JsonIgnore
+    public List<SummaryParams> getSummaryProfiles() {
+        return summaryProfiles;
+    }
+
+    /** @return the active scene prompt profile, when applicable */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable ScenePromptParams getScenePromptParams() {
-        return purpose != ModelPurpose.SCENE_PROMPT ? null : scenePromptParams == null ? ScenePromptParams.DEFAULTS : scenePromptParams;
+        if (purpose != ModelPurpose.SCENE_PROMPT) {
+            return null;
+        }
+        if (scenePromptProfiles.isEmpty()) {
+            return ScenePromptParams.defaults();
+        }
+        return scenePromptProfiles.get(0);
     }
 
-    /**
-     * Resolves the speech profile, supplying defaults for a new Parler model.
-     *
-     * @return speech settings when the model is registered for TTS
-     */
+    /** @param profile replacement for the active profile, leaving other registrations unchanged */
+    public void setScenePromptParams(final ScenePromptParams profile) {
+        setActive(scenePromptProfiles, profile);
+    }
+
+    /** @return linked scene prompt profiles in priority order */
+    @JsonIgnore
+    public List<ScenePromptParams> getScenePromptProfiles() {
+        return scenePromptProfiles;
+    }
+
+    /** @return the active TTS profile, when applicable */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable TtsParams getTtsParams() {
-        return purpose != ModelPurpose.TTS ? null : ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
+        if (purpose.slotPurpose() != ModelPurpose.TTS) {
+            return null;
+        }
+        if (ttsProfiles.isEmpty()) {
+            return purpose.usesAudioProjector() ? TtsParams.projectedDefaults() : TtsParams.defaults();
+        }
+        return purpose.usesAudioProjector() ? ttsProfiles.get(0).withoutCodebookSettings() : ttsProfiles.get(0);
     }
 
-    /** @return image settings for a FLUX transformer, or null for other registrations */
+    /** @param profile replacement for the active profile, leaving other registrations unchanged */
+    public void setTtsParams(final TtsParams profile) {
+        setActive(ttsProfiles, profile);
+    }
+
+    /** @return linked TTS profiles in priority order */
+    @JsonIgnore
+    public List<TtsParams> getTtsProfiles() {
+        return ttsProfiles;
+    }
+
+    /** @return the active FLUX profile, when applicable */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public @Nullable FluxParams getFluxParams() {
-        return purpose.fluxVersion() == 0 ? null : fluxParams == null ? FluxParams.defaults(purpose) : fluxParams;
+        if (purpose.fluxVersion() == 0) {
+            return null;
+        }
+        if (fluxProfiles.isEmpty()) {
+            return FluxParams.defaults(purpose);
+        }
+        return fluxProfiles.get(0);
+    }
+
+    /** @param profile replacement for the active profile, leaving other registrations unchanged */
+    public void setFluxParams(final FluxParams profile) {
+        setActive(fluxProfiles, profile);
+    }
+
+    /** @return linked FLUX profiles in priority order */
+    @JsonIgnore
+    public List<FluxParams> getFluxProfiles() {
+        return fluxProfiles;
     }
 
     /** @return LoRA multiplier when this registration is an adapter */
@@ -237,19 +356,97 @@ public class ModelEntry {
     }
 
     /**
-     * Copies the settings specific to the source model's role.
+     * Copies all ordered profile links when saving or restoring a catalog.
      *
      * @param source registration whose purpose-specific settings should be copied
      */
     public void copyModelParams(final ModelEntry source) {
-        summaryParams = source.getSummaryParams();
-        scenePromptParams = source.getScenePromptParams();
-        ttsParams = source.getTtsParams();
-        fluxParams = source.getFluxParams();
-        adapterWeight = source.getAdapterWeight();
-        if (adapterWeight != null && !Float.isFinite(adapterWeight)) {
+        replaceProfiles(summaryProfiles, source.getSummaryProfiles());
+        replaceProfiles(scenePromptProfiles, source.getScenePromptProfiles());
+        replaceProfiles(ttsProfiles, source.getTtsProfiles());
+        replaceProfiles(fluxProfiles, source.getFluxProfiles());
+        setAdapterWeight(source.getAdapterWeight());
+    }
+
+    /**
+     * Apply only submitted settings. A patch to the label or file path must not
+     * detach the active profile or discard the other links in the ordered list.
+     *
+     * @param edited validated registration
+     * @param profileChanged whether the request edited the active profile
+     */
+    public void applyModelEdits(final ModelEntry edited, final boolean profileChanged) {
+        setAdapterWeight(edited.getAdapterWeight());
+        if (profileChanged) {
+            switch (purpose.slotPurpose()) {
+                case SUMMARY -> setSummaryParams(edited.getSummaryParams());
+                case SCENE_PROMPT -> setScenePromptParams(edited.getScenePromptParams());
+                case TTS -> setTtsParams(edited.getTtsParams());
+                case FLUX -> setFluxParams(edited.getFluxParams());
+                default -> throw new IllegalArgumentException("The model does not support these settings");
+            }
+        }
+    }
+
+    /** @param weight optional LoRA multiplier */
+    private void setAdapterWeight(final Float weight) {
+        if (weight != null && !Float.isFinite(weight)) {
             throw new IllegalArgumentException("LoRA weight must be finite");
         }
+        adapterWeight = weight;
+    }
+
+    /**
+     * Updates the highest priority link while retaining any alternative profiles.
+     *
+     * @param <T> profile type
+     * @param profiles ordered links owned by this registration
+     * @param profile active profile
+     */
+    private static <T> void setActive(final List<T> profiles, final T profile) {
+        Objects.requireNonNull(profile, "An active profile is required");
+        if (profiles.isEmpty()) {
+            profiles.add(profile);
+        } else {
+            profiles.set(0, profile);
+        }
+    }
+
+    /**
+     * Copies links into a distinct managed list. The linked profiles are immutable.
+     *
+     * @param <T> profile type
+     * @param target destination links
+     * @param source original links
+     */
+    private static <T> void replaceProfiles(final List<T> target, final List<T> source) {
+        if (target != source) {
+            target.clear();
+            target.addAll(source);
+        }
+    }
+
+    /** @return this registration's recording, excluded from normal catalog responses */
+    @JsonIgnore
+    public @Nullable VoiceSample getVoiceSample() {
+        return voiceSample;
+    }
+
+    /** @param sample replacement recording, or null to remove the current one */
+    public void setVoiceSample(final @Nullable VoiceSample sample) {
+        voiceSample = sample;
+    }
+
+    /**
+     * Copies owned speech data when moving between working and saved registrations.
+     * Ordinary parameter patches leave the recording and rules alone.
+     *
+     * @param source registration to copy
+     */
+    public void copySpeechData(final ModelEntry source) {
+        final VoiceSample sample = source.getVoiceSample();
+        voiceSample = sample == null ? null : sample.copy();
+        setTtsDescriptionRules(source.getTtsDescriptionRules().stream().map(TtsDescriptionRule::new).toList());
     }
 
     /**
@@ -276,20 +473,20 @@ public class ModelEntry {
     /**
      * Distinguishes saved model copies from working registrations.
      *
-     * @return owning snapshot or null for a working registration
+     * @return owning saved state or null for a working registration
      */
     @JsonIgnore
-    public ChatState getSnapshotState() {
-        return snapshotState;
+    public ChatState getSavedState() {
+        return savedState;
     }
 
     /**
      * Records the state that owns this model copy.
      *
-     * @param snapshotState owning snapshot
+     * @param savedState owning saved state
      */
-    public void setSnapshotState(final ChatState snapshotState) {
-        this.snapshotState = snapshotState;
+    public void setSavedState(final ChatState savedState) {
+        this.savedState = savedState;
     }
 
     /**

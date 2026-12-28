@@ -9,7 +9,6 @@ import com.ememisya.llamacpp.domain.ChatMessageRole;
 import com.ememisya.llamacpp.domain.FeatureSlots;
 import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
-import com.ememisya.llamacpp.domain.TtsDescriptionRule;
 import com.ememisya.llamacpp.model.ChatFlowRuleSettings;
 import com.ememisya.llamacpp.model.ChatStateConfiguration;
 import com.ememisya.llamacpp.model.ChatStateIdentifier;
@@ -41,7 +40,7 @@ public class ChatStateService {
     /** Saved conversations and their entity graphs. */
     private final ChatStateRepository states;
 
-    /** Storage for model copies that belong to a snapshot. */
+    /** Storage for model copies that belong to a saved state. */
     private final ModelEntryRepository modelEntries;
 
     /** Working model catalog. */
@@ -67,24 +66,34 @@ public class ChatStateService {
     }
 
     /**
-     * Lists the saved states available for a selected year.
+     * Lists saved states without their transcripts or weights.
      *
-     * @param year selected year
-     * @return identifiers of states saved that year
+     * @param year optional calendar year
+     * @return saved state metadata
      */
-    public List<ChatStateIdentifier> identifiers(final int year) {
+    public List<ChatStateIdentifier> identifiers(final Integer year) {
         return states.findByYear(year);
     }
 
     /**
-     * Detaches snapshot relationships before removing the owned model copies.
+     * @param id state to rename
+     * @param name optional display name
+     */
+    @Transactional
+    public void rename(final Long id, final String name) {
+        if (states.rename(id, ChatState.normalizeName(name)) == 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "State not found");
+        }
+    }
+
+    /**
+     * Detaches saved state relationships before removing the owned model copies.
      *
      * @param id state to delete
      */
     @Transactional
     public void delete(final Long id) {
         final ChatState state = requireState(id);
-        state.setActiveModel(null);
         state.setFeatureSlots(null);
         state.setChatFlow(null);
         states.flush();
@@ -95,7 +104,7 @@ public class ChatStateService {
      * Saves a complete and independent copy of the current application state.
      *
      * @param request active profile and transcript
-     * @return new snapshot
+     * @return new saved state
      */
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ChatStateView save(final SaveChatStateRequest request) {
@@ -112,7 +121,7 @@ public class ChatStateService {
         final var copies = copyModels(state, registrations, request);
         state.setFeatureSlots(copySlots(copies));
         state.setChatFlow(copyFlow(copies));
-        state.setActiveModel(findModel(copies, activeId));
+        state.setSelectedModelId(activeId);
         states.flush();
         return describe(state, copies, registrations, activeId, savedConfiguration(state), Map.of());
     }
@@ -121,11 +130,12 @@ public class ChatStateService {
      * Persists the transcript first so copied registrations can reference its state ID.
      *
      * @param request conversation to save
-     * @return owning snapshot
+     * @return owning saved state
      */
     private ChatState saveTranscript(final SaveChatStateRequest request) {
         final ChatParams unassigned = request.modelEntryId() == null ? new ChatParams(request.chatParams()) : null;
         final ChatState state = new ChatState(LocalDateTime.now(), unassigned);
+        state.configure(request.name(), request.preferences(), request.draftReferences());
         copyTranscript(request.messages(), state);
         copySummaries(request.summaries(), state);
         states.saveAndFlush(state);
@@ -135,7 +145,7 @@ public class ChatStateService {
     /**
      * Copies catalog entries in order, using the live settings for the selected model.
      *
-     * @param state owning snapshot
+     * @param state owning saved state
      * @param registrations working models in catalog order
      * @param request active profile and selection
      * @return saved registrations keyed by their original IDs
@@ -152,7 +162,7 @@ public class ChatStateService {
             copy.setCatalogOrder(copies.size());
             copy.setDefaultChatParams(new ChatParams(profile == null ? catalog.builtInChatParams(model) : profile));
             copy.copyModelParams(model);
-            copy.setTtsDescriptionRules(model.getTtsDescriptionRules().stream().map(TtsDescriptionRule::new).toList());
+            copy.copySpeechData(model);
             state.addModelEntry(copy);
             copies.put(id, modelEntries.save(copy));
         }
@@ -160,9 +170,9 @@ public class ChatStateService {
     }
 
     /**
-     * Points every assigned feature at a snapshot-owned model.
+     * Points every assigned feature at a saved model.
      *
-     * @param copies snapshot models indexed by working ID
+     * @param copies saved models indexed by working ID
      * @return independent feature assignments
      */
     private FeatureSlots copySlots(final Map<Long, ModelEntry> copies) {
@@ -172,7 +182,7 @@ public class ChatStateService {
         for (final FeatureSlot slot : FeatureSlot.values()) {
             final ModelEntry entry = slot.read.apply(slots);
             if (entry != null) {
-                slot.assign.accept(savedSlots, findModel(copies, entry.getId()));
+                slot.assign.accept(savedSlots, resolveReference(copies, entry.getId()));
             }
         }
         return savedSlots;
@@ -181,7 +191,7 @@ public class ChatStateService {
     /**
      * Copies routing rules with references into the saved catalog.
      *
-     * @param copies snapshot models indexed by working ID
+     * @param copies saved models indexed by working ID
      * @return independent chat flow
      */
     private ChatFlow copyFlow(final Map<Long, ModelEntry> copies) {
@@ -191,7 +201,7 @@ public class ChatStateService {
     }
 
     /**
-     * Replaces the working configuration with copies from the selected snapshot.
+     * Replaces the working configuration with copies from the selected saved state.
      *
      * @param id saved state ID
      * @return transcript and restored working configuration
@@ -204,14 +214,14 @@ public class ChatStateService {
         final var working = restoreModels(savedModels(state), before, restoredIds);
         final var restoredSlots = restoreConfiguration(savedConfiguration(state), restoredIds, working);
 
-        // Flush replacement references before deleting registrations absent from the snapshot.
+        // Flush replacement references before deleting registrations absent from the saved state.
         states.flush();
         for (final ModelEntry old : before) {
             if (!working.containsKey(old.getId())) {
                 catalog.delete(old.getId());
             }
         }
-        final Long activeId = findId(restoredIds, activeSourceId(state));
+        final Long activeId = resolveReference(restoredIds, state.getSelectedModelId());
         final Long selectedId = activeId != null ? activeId : working.values().stream()
                 .filter(model -> model.getPurpose() == ModelPurpose.CHAT).findFirst().map(ModelEntry::getId).orElse(null);
         return describe(state, working, working, selectedId, new ChatStateConfiguration(restoredSlots, chatFlow.list()),
@@ -221,10 +231,10 @@ public class ChatStateService {
     /**
      * Rebuilds the working catalog and records the ID of each restored registration.
      *
-     * @param saved snapshot registrations in catalog order
+     * @param saved state registrations in catalog order
      * @param before registrations present when restoration started
      * @param restoredIds destination for the original-to-working ID mapping
-     * @return working registrations in snapshot order
+     * @return working registrations in saved order
      */
     private Map<Long, ModelEntry> restoreModels(final Map<Long, ModelEntry> saved, final List<ModelEntry> before,
             final Map<Long, Long> restoredIds) {
@@ -244,7 +254,7 @@ public class ChatStateService {
      *
      * @param originalId working ID at save time
      * @param before catalog at the start of restoration
-     * @param saved IDs reserved by the snapshot
+     * @param saved IDs reserved by the saved state
      * @param used IDs already assigned in this restore
      * @return reusable ID, or null to create a registration
      */
@@ -261,7 +271,7 @@ public class ChatStateService {
     /**
      * Recreates one working registration from the saved settings and speech rules.
      *
-     * @param copy snapshot registration
+     * @param copy saved registration
      * @param retainedId registration to reuse, if present
      * @param order position in the restored catalog
      * @return working registration
@@ -273,7 +283,7 @@ public class ChatStateService {
             restored.setSourceModelId(copy.getSourceModelId());
         }
         restored.setCatalogOrder(order);
-        restored.setTtsDescriptionRules(copy.getTtsDescriptionRules().stream().map(TtsDescriptionRule::new).toList());
+        restored.copySpeechData(copy);
         catalog.saveDefaults(restored.getId(), new ChatParams(copy.getDefaultChatParams()));
         restored.copyModelParams(copy);
         return restored;
@@ -290,7 +300,7 @@ public class ChatStateService {
     private FeatureSlotsRequest restoreConfiguration(final ChatStateConfiguration settings,
             final Map<Long, Long> restoredIds, final Map<Long, ModelEntry> working) {
         final FeatureSlotsRequest slots = settings.featureSlots();
-        final FeatureSlotsRequest restored = FeatureSlot.remap(slots, id -> findId(restoredIds, id));
+        final FeatureSlotsRequest restored = FeatureSlot.remap(slots, id -> resolveReference(restoredIds, id));
         catalog.saveFeatureSlots(restored);
         chatFlow.restore(settings.chatFlow().stream().map(rule -> remapRule(rule, restoredIds)).toList(), working);
         return restored;
@@ -309,7 +319,7 @@ public class ChatStateService {
     }
 
     /**
-     * Copies the ordered transcript into the snapshot.
+     * Copies the ordered transcript into the saved state.
      *
      * @param messages incoming transcript
      * @param state destination state
@@ -330,7 +340,7 @@ public class ChatStateService {
      * Rebuilds summary groups from positions in the copied transcript.
      *
      * @param summaries incoming groups
-     * @param state snapshot with its copied transcript
+     * @param state saved state with its copied transcript
      */
     private static void copySummaries(final List<ChatSummaryGroup> summaries, final ChatState state) {
         if (summaries == null) {
@@ -367,31 +377,25 @@ public class ChatStateService {
     }
 
     /**
-     * Indexes a snapshot in catalog order, including legacy entries without an explicit position.
+     * Indexes a saved state in catalog order, including legacy entries without an explicit position.
      *
-     * @param state saved snapshot
+     * @param state saved state
      * @return registrations indexed by the IDs in use when the state was saved
      */
     private static Map<Long, ModelEntry> savedModels(final ChatState state) {
         final Map<Long, ModelEntry> models = new LinkedHashMap<>();
-        state.getModelEntries().stream().sorted(Comparator.comparing(ModelEntry::getCatalogOrder,
-                Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(ModelEntry::getSourceModelId))
-                .forEach(model -> models.put(model.getSourceModelId(), model));
+        final var ordered = state.getModelEntries().stream().sorted(Comparator.comparing(ModelEntry::getCatalogOrder,
+                Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(ChatStateService::sourceId)).toList();
+        for (final var model : ordered) {
+            if (models.put(sourceId(model), model) != null || model.getDefaultChatParams() == null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "The saved model catalog is incomplete");
+            }
+        }
         return models;
     }
 
     /**
-     * Finds the original selection before applying restored model IDs.
-     *
-     * @param state saved snapshot
-     * @return active registration's original ID
-     */
-    private static Long activeSourceId(final ChatState state) {
-        return state.getActiveModel() == null ? null : state.getActiveModel().getSourceModelId();
-    }
-
-    /**
-     * Projects snapshot-owned relationships onto the IDs used when the state was saved.
+     * Projects saved relationships onto the IDs used when the state was saved.
      *
      * @param state saved state
      * @return configuration projected from its relationships
@@ -403,7 +407,7 @@ public class ChatStateService {
     }
 
     /**
-     * Creates the HTTP representation of a saved snapshot or restored catalog.
+     * Creates the HTTP representation of a saved state or restored catalog.
      *
      * @param state source transcript
      * @param models models supplying profile and rule values, keyed by their working catalog ID
@@ -423,7 +427,9 @@ public class ChatStateService {
         return new ChatStateView(state.getId(), state.getTimestamp(), activeId, active, profiles,
                 describeRegistrations(models), configuration,
                 state.getMessages().stream().map(message -> message.restoreImageModel(restoredIds)).toList(),
-                describeSummaries(state, restoredIds));
+                describeSummaries(state, restoredIds), state.getName(),
+                state.getPreferences() == null ? null : state.getPreferences().restore(restoredIds),
+                List.copyOf(state.getDraftReferences()));
     }
 
     /**
@@ -492,34 +498,35 @@ public class ChatStateService {
     }
 
     /**
-     * Reads the catalog identity preserved on a snapshot registration.
+     * Reads the catalog identity preserved on a saved registration.
      *
-     * @param model snapshot model
+     * @param model saved model
      * @return original catalog ID
      */
     private static Long sourceId(final ModelEntry model) {
+        if (model != null && model.getSourceModelId() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A saved model is missing its original ID");
+        }
         return model == null ? null : model.getSourceModelId();
     }
 
     /**
-     * Resolves an optional feature assignment against the copied registrations.
+     * Preserves explicitly disabled slots but never silently drops an assigned model.
+     * A broken reference rolls back the entire save or restore transaction.
      *
-     * @param models registrations by ID
-     * @param id lookup ID
-     * @return referenced model or null
+     * @param <T> registration or its restored ID
+     * @param references complete mapping for this state
+     * @param id original ID, or null for an unassigned slot
+     * @return corresponding registration or ID
      */
-    private static ModelEntry findModel(final Map<Long, ModelEntry> models, final Long id) {
-        return id == null ? null : models.get(id);
-    }
-
-    /**
-     * Translates an optional selection into the restored catalog.
-     *
-     * @param ids remapped IDs
-     * @param id original ID
-     * @return corresponding working ID or null
-     */
-    private static Long findId(final Map<Long, Long> ids, final Long id) {
-        return id == null ? null : ids.get(id);
+    private static <T> T resolveReference(final Map<Long, T> references, final Long id) {
+        if (id == null) {
+            return null;
+        }
+        final T reference = references.get(id);
+        if (reference == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A selected model is missing from the catalog");
+        }
+        return reference;
     }
 }

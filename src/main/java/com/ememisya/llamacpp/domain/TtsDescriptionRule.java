@@ -1,14 +1,15 @@
 package com.ememisya.llamacpp.domain;
 
-import jakarta.persistence.CollectionTable;
+import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
-import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
 import jakarta.persistence.Lob;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import java.util.ArrayList;
@@ -19,7 +20,7 @@ import java.util.List;
 @Table(name = "tts_description_rule")
 public class TtsDescriptionRule {
 
-    /** Identity of this rule in the working catalog or a snapshot. */
+    /** Identity of this rule in the working catalog or a saved state. */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -30,8 +31,9 @@ public class TtsDescriptionRule {
     private String description;
 
     /** Emotion conditions in expression order. */
-    @ElementCollection
-    @CollectionTable(name = "tts_description_rule_emotion", joinColumns = @JoinColumn(name = "rule_id"))
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "tts_description_rule_emotions", joinColumns = @JoinColumn(name = "rule_id"),
+            inverseJoinColumns = @JoinColumn(name = "condition_id"))
     @OrderColumn(name = "condition_order")
     private List<ChatFlowEmotionCondition> emotions = new ArrayList<>();
 
@@ -53,12 +55,10 @@ public class TtsDescriptionRule {
     /**
      * Copies the expression into a rule with an independent database identity.
      *
-     * @param source rule to copy into a different catalog or snapshot
+     * @param source rule to copy into a different catalog or saved state
      */
     public TtsDescriptionRule(final TtsDescriptionRule source) {
-        this(source.getDescription(), source.getEmotions().stream().map(condition ->
-                new ChatFlowEmotionCondition(condition.getCategory(), condition.getOperator(),
-                        condition.getThreshold(), condition.getJoin())).toList());
+        this(source.getDescription(), source.getEmotions());
     }
 
     /**

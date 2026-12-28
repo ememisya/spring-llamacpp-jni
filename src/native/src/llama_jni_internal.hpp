@@ -32,6 +32,26 @@
 
 namespace llama_jni {
 
+/** A point-in-time reading for one GPU. A zero total means usage is unavailable. */
+struct DeviceBudget {
+    size_t available;
+    size_t total;
+
+    void check_weights(size_t required) const {
+        if (total && required > available) throw std::bad_alloc();
+    }
+
+    /** Limit parallel clips, allowing one attempt when the estimate exceeds the budget. */
+    int speech_capacity(int64_t reserved, int budget_mib, int requested) const {
+        if (!total) return requested;
+        constexpr int64_t mib = 1024 * 1024;
+        constexpr int64_t graph_workspace = 64 * mib;
+        const auto used = static_cast<int64_t>(total - std::min(available, total));
+        const auto remaining = std::min<int64_t>(available, budget_mib * mib - used);
+        return static_cast<int>(std::clamp<int64_t>(remaining / (reserved + graph_workspace), 1, requested));
+    }
+};
+
 // Allocation failures logged by llama.cpp belong to the thread performing the operation.
 inline thread_local bool* memory_failure = nullptr;
 
@@ -146,17 +166,18 @@ std::string classify_embedding_matrix(
     int32_t n_embd
 );
 
-/**
- * Checks whether the loaded model uses the Parler-TTS architecture.
- * @param model model whose GGUF architecture is inspected
- * @return true when the model is Parler-TTS
- */
-inline bool is_parler_tts(const struct llama_model* model) {
-    char buf[64] = {0};
-    if (model && llama_model_meta_val_str(model, "general.architecture", buf, sizeof(buf)) >= 0) {
-        return std::strcmp(buf, "parler-tts") == 0;
+// Stable identifiers shared with the Java speech bridge. Unknown architectures cannot synthesize.
+enum class SpeechType { None = 0, Codebooks = 1, Continuous = 2, Residual = 3 };
+
+inline SpeechType speech_type(const llama_model* model) {
+    char name[64] = {};
+    if (!model || llama_model_meta_val_str(model, "general.architecture", name, sizeof(name)) < 0) {
+        return SpeechType::None;
     }
-    return false;
+    if (std::strcmp(name, "parler-tts") == 0) return SpeechType::Codebooks;
+    if (std::strcmp(name, "pockettts") == 0) return SpeechType::Continuous;
+    if (std::strcmp(name, "qwen3tts") == 0) return SpeechType::Residual;
+    return SpeechType::None;
 }
 
 int get_int_field(JNIEnv* env, jobject obj, const char* getter);
@@ -250,11 +271,6 @@ std::string run_encoder_inference(
     const std::vector<llama_token>& prompt_tokens
 );
 
-std::string pcm_f32_to_base64_s16le(const float* pcm, size_t n_samples);
-
-/** Trims sustained near-silence and shortens quiet sentence boundaries in place. */
-void trim_parler_clip_silence(std::vector<float>& pcm);
-
 /**
  * Formats encoder vectors as the /encoder result field.
  *
@@ -282,36 +298,5 @@ bool sampler_token_is_printable(const std::string& text);
  */
 llama_sampler* create_banned_phrase_sampler(
     const llama_vocab* vocab, const std::vector<std::string>& phrases);
-
-/**
- * Runs Parler codebook generation and encodes the resulting PCM.
- *
- * @param env JNI environment for request settings
- * @param params Java generation settings
- * @param ctx active Parler model context
- * @param model loaded Parler model
- * @param text_tokens tokenized spoken text
- * @param repeat_penalty repetition penalty for audio codebook tokens
- * @return base64 signed 16-bit PCM
- */
-std::string run_parler_tts_generation(
-    JNIEnv* env,
-    jobject chatParamsObj,
-    llama_context* ctx,
-    const struct llama_model* model,
-    const std::vector<llama_token>& text_tokens,
-    const InferenceCheckpoint& checkpoint,
-    float repeat_penalty
-);
-
-/** Builds one DAC upsampling layer. A null backend selects direct convolution. */
-ggml_tensor* build_parler_dac_upsample(
-    ggml_context* ctx,
-    ggml_tensor* input,
-    ggml_tensor* weight,
-    int32_t stride,
-    int32_t padding,
-    ggml_backend_t matrix_backend
-);
 
 #endif // LLAMA_JNI_INTERNAL_HPP

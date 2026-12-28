@@ -13,7 +13,8 @@
     "lint:prettier": "prettier --write \"src/*/javascript/**/*.{ts,js,vue}\"",
     "format": "npm run lint:style && npm run lint:prettier && npm run lint:script",
     "pretest:unit": "npm run typecheck",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@mdi/font": "^7.4.47",
@@ -29,12 +30,14 @@
     "@typescript-eslint/eslint-plugin": "^8.57.1",
     "@typescript-eslint/parser": "^8.57.1",
     "@vitejs/plugin-vue": "^5.0.4",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vitest/ui": "^5.0.3",
     "@vue/test-utils": "^2.4.4",
     "axios-mock-adapter": "^2.1.0",
     "eslint": "^8.57.1",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-vue": "^9.33.0",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
     "postcss-html": "^1.8.1",
     "prettier": "^3.8.1",

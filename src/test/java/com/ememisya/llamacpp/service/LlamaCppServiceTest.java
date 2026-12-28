@@ -10,6 +10,7 @@ import com.ememisya.llamacpp.domain.ModelEntry;
 import com.ememisya.llamacpp.domain.ModelPurpose;
 import com.ememisya.llamacpp.domain.ScenePromptParams;
 import com.ememisya.llamacpp.jni.LlamaCpp;
+import com.ememisya.llamacpp.jni.SpeechOptions;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ChatRequest;
 import com.ememisya.llamacpp.model.ImageProgress;
@@ -20,6 +21,7 @@ import com.ememisya.llamacpp.model.SummaryRequest;
 import com.ememisya.llamacpp.model.TtsStreamRequest;
 import com.ememisya.llamacpp.model.TtsClipRequest;
 import com.ememisya.llamacpp.domain.TtsParams;
+import com.ememisya.llamacpp.domain.VoiceSample;
 import com.ememisya.llamacpp.model.TtsStreamClip;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -83,6 +85,9 @@ import static org.mockito.ArgumentMatchers.isNull;
 /** Checks chat model routing across speech and completion calls. */
 class LlamaCppServiceTest {
 
+    /** Default full-clip decoding, with automatic overlap and no token penalty. */
+    private static final SpeechOptions FULL_CLIP = new SpeechOptions.Codebooks(0, -1, 1.0f);
+
     /** Model catalog returned to the service. */
     private final ModelCatalogService catalog = mock(ModelCatalogService.class);
 
@@ -107,8 +112,7 @@ class LlamaCppServiceTest {
         final var scene = model(21L, ModelPurpose.SCENE_PROMPT);
         scene.configure("Scene", fixture.toString(), 3, ModelPurpose.SCENE_PROMPT);
         final var profile = new ChatParams();
-        ReflectionTestUtils.setField(scene, "scenePromptParams",
-                new ScenePromptParams("Caption only: ${chatModelSystemMessage}", "Describe the scene"));
+        scene.setScenePromptParams(new ScenePromptParams("Caption only: ${chatModelSystemMessage}", "Describe the scene"));
         profile.setSystemMessage("Unrelated chat setting");
         profile.setMaxTokens(333);
         when(catalog.requireScenePromptModel()).thenReturn(new ModelCatalogService.PromptModel(scene, profile));
@@ -148,7 +152,7 @@ class LlamaCppServiceTest {
         ImageIO.write(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB), "png", png);
         final var request = new ImageRequest("A tall ship", null, List.of(Base64.getEncoder().encodeToString(png.toByteArray())), true);
         final var transformer = new ModelEntry("Image", path, -1, ModelPurpose.FLUX_1);
-        ReflectionTestUtils.setField(transformer, "fluxParams", new FluxParams(64, 64, 4, 12.5f, 3.5f, null));
+        transformer.setFluxParams(new FluxParams(64, 64, 4, 12.5f, 3.5f, null));
         final var pup = new ModelEntry("PUP", path, 2, ModelPurpose.FLUX_PUP);
         final var lora = new ModelEntry("Adapter", path, 0, ModelPurpose.FLUX_LORA);
         ReflectionTestUtils.setField(lora, "adapterWeight", 0.5f);
@@ -170,8 +174,56 @@ class LlamaCppServiceTest {
                 argThat(images -> images.length == 1 && images[0].length == 64 * 64 + 2),
                 argThat(tokenizer -> tokenizer.length > 0), eq(32768), eq(true), eq(0.75f),
                 any(), any())).thenReturn(new int[64 * 64]);
-        assertTrue(service.generateImage(request, ignored -> { }).startsWith("iVBOR"));
+        final var generated = service.generateImage(request, ignored -> { });
+        assertEquals(caption, generated.prompt());
+        assertTrue(generated.imagePng().startsWith("iVBOR"));
         verify(bridge).freeModel(9L);
+        service.shutdown();
+    }
+
+    /**
+     * Expansion must keep references attached to the same inputs in both prompts.
+     * @throws IOException if the PNG fixtures cannot be written
+     */
+    @Test
+    void preservesReferenceMentionsDuringExpansion() throws IOException {
+        final String path = fixture.toString();
+        final var transformer = new ModelEntry("Klein", path, -1, ModelPurpose.FLUX_2_KLEIN_BASE);
+        transformer.setFluxParams(new FluxParams(64, 64, 5, 6.5f, 4, 7));
+        final var profile = new ChatParams();
+        final var pup = new ModelEntry("PUP", path, 2, ModelPurpose.FLUX_PUP);
+        when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
+                new ModelEntry("Qwen", path, -1, ModelPurpose.FLUX_QWEN), transformer,
+                new ModelEntry("VAE", path, 0, ModelPurpose.FLUX_VAE), 512, null,
+                new ModelCatalogService.PromptModel(pup, profile), null));
+        final var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", png);
+        final String first = Base64.getEncoder().encodeToString(png.toByteArray());
+        png.reset();
+        ImageIO.write(new BufferedImage(64, 32, BufferedImage.TYPE_INT_RGB), "png", png);
+        final String second = Base64.getEncoder().encodeToString(png.toByteArray());
+        final var request = new ImageRequest("Boat from @image2 on @image1", "fog from @image1", List.of(first, second), false);
+        when(bridge.loadPromptUpsampler(path, 2)).thenReturn(9L);
+        when(bridge.generateChat(eq(9L), eq(profile), any(), isNull())).thenAnswer(call -> {
+            final List<ChatMessage> messages = call.getArgument(2);
+            assertTrue(messages.get(0).getContent().contains("@imageN"));
+            assertEquals(request.prompt(), messages.get(1).getContent());
+            return "Red boat from @image2 on @image1";
+        }).thenReturn("Red boat from @image1 on @image2", "A boat");
+        final var captions = new java.util.ArrayList<String>();
+        when(bridge.generateImage(any(), any(), any(), any(),
+                eq(64), eq(64), eq(5), eq(6.5f), eq(512), eq(-1), eq(-1), eq(7), eq(2), eq(4f),
+                any(), eq(1f), any(), any(), argThat(images -> images[0][0] == 32 && images[1][0] == 64),
+                any(), eq(32768), eq(false), eq(0.75f), eq("fog from image 1".getBytes(StandardCharsets.UTF_8)),
+                any())).thenAnswer(call -> {
+                    captions.add(new String(call.getArgument(3, byte[].class), StandardCharsets.UTF_8));
+                    return new int[64 * 64];
+                });
+        for (int i = 0; i < 3; i++) {
+            assertTrue(service.generateImage(request, ignored -> { }).imagePng().startsWith("iVBOR"));
+        }
+        assertEquals(List.of("Red boat from image 2 on image 1", "Boat from image 2 on image 1",
+                "Boat from image 2 on image 1"), captions);
         service.shutdown();
     }
 
@@ -179,7 +231,7 @@ class LlamaCppServiceTest {
     @Test
     void forwardsKleinBaseConditioning() {
         final var model = new ModelEntry("Base", fixture.toString(), -1, ModelPurpose.FLUX_3_KLEIN_BASE);
-        ReflectionTestUtils.setField(model, "fluxParams", new FluxParams(64, 64, 5, 16, 4, 7, 65536, 0.6f));
+        model.setFluxParams(new FluxParams(64, 64, 5, 16, 4, 7, 65536, 0.6f));
         when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
                 new ModelEntry("Qwen", fixture.toString(), -1, ModelPurpose.FLUX_ENCODER), model,
                 new ModelEntry("VAE", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 512, null, null, null));
@@ -194,7 +246,7 @@ class LlamaCppServiceTest {
                     return new int[64 * 64];
                 });
         final var updates = new java.util.ArrayList<ImageProgress>();
-        assertTrue(service.generateImage(new ImageRequest("Sky", "clouds", null, false), updates::add).startsWith("iVBOR"));
+        assertTrue(service.generateImage(new ImageRequest("Sky", "clouds", null, false), updates::add).imagePng().startsWith("iVBOR"));
         assertEquals(List.of(new ImageProgress(ImageProgress.Stage.PREPARING),
                 new ImageProgress(ImageProgress.Stage.ENCODING), new ImageProgress(ImageProgress.Stage.DENOISING, 0, 5),
                 new ImageProgress(ImageProgress.Stage.DENOISING, 1, 5), new ImageProgress(ImageProgress.Stage.DECODING, 5, 5)),
@@ -215,7 +267,7 @@ class LlamaCppServiceTest {
         when(bridge.loadModel(chat.getPath(), 0)).thenReturn(10L);
         service.selectModel(10L);
         final var transformer = new ModelEntry("Image", fixture.toString(), -1, ModelPurpose.FLUX);
-        ReflectionTestUtils.setField(transformer, "fluxParams", new FluxParams(64, 64, 4, 12.5f, 1.25f, 42));
+        transformer.setFluxParams(new FluxParams(64, 64, 4, 12.5f, 1.25f, 42));
         when(catalog.requireImageModels()).thenReturn(new ModelCatalogService.ImageModels(
                 new ModelEntry("Encoder", fixture.toString(), 12, ModelPurpose.FLUX_ENCODER), transformer,
                 new ModelEntry("Decoder", fixture.toString(), 0, ModelPurpose.FLUX_VAE), 320,
@@ -225,7 +277,7 @@ class LlamaCppServiceTest {
         when(bridge.generateImage(any(), any(), any(), eq("🌲".getBytes(StandardCharsets.UTF_8)),
                 eq(64), eq(64), eq(4), eq(12.5f), eq(320), eq(12), eq(-1), eq(42),
                 eq(3), eq(1.25f), any(), eq(1f), any(), any(), any(), any(), eq(32768), eq(false), eq(0.75f), any(), any())).thenReturn(pixels);
-        final var png = Base64.getDecoder().decode(service.generateImage(new ImageRequest("🌲", null, List.of(), false), ignored -> { }));
+        final var png = Base64.getDecoder().decode(service.generateImage(new ImageRequest("🌲", null, List.of(), false), ignored -> { }).imagePng());
         final var image = ImageIO.read(new ByteArrayInputStream(png));
         assertEquals(64, image.getWidth());
         assertEquals(0xff987654, image.getRGB(0, 0));
@@ -269,7 +321,7 @@ class LlamaCppServiceTest {
         speech.getChatParams().setContextSize(2048);
         speech.getChatParams().setMaxTokens(0);
         service.generateTts(speech);
-        verify(bridge).generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f);
+        verify(bridge).generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, FULL_CLIP);
 
         final ChatRequest request = prompt(parler.getId());
         final ChatParams settings = request.getChatParams();
@@ -359,7 +411,7 @@ class LlamaCppServiceTest {
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         when(bridge.loadTokenizer(chat.getPath())).thenReturn(21L);
         when(bridge.countChatTokens(21L, request.getMessages())).thenReturn(6);
-        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(invocation -> {
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, FULL_CLIP)).thenAnswer(invocation -> {
             started.countDown();
             finish.await();
             return "speech";
@@ -390,7 +442,7 @@ class LlamaCppServiceTest {
         when(catalog.requireModel(chat.getId())).thenReturn(chat);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         when(bridge.loadModel(chat.getPath(), 0)).thenReturn(20L);
-        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f)).thenAnswer(invocation -> {
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, FULL_CLIP)).thenAnswer(invocation -> {
             started.countDown();
             finish.await();
             return "clip";
@@ -429,7 +481,7 @@ class LlamaCppServiceTest {
         final CountDownLatch finish = new CountDownLatch(1);
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f))
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, FULL_CLIP))
                 .thenAnswer(invocation -> {
                     started.countDown();
                     finish.await();
@@ -469,7 +521,7 @@ class LlamaCppServiceTest {
         final CountDownLatch finish = new CountDownLatch(1);
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, 1.0f))
+        when(bridge.generateSpeech(90L, speech.getChatParams(), speech.getMessages(), null, FULL_CLIP))
                 .thenAnswer(invocation -> {
                     started.countDown();
                     finish.await();
@@ -547,7 +599,7 @@ class LlamaCppServiceTest {
                 verify(bridge, never()).freeModel(t5.getId());
             }
             order.verify(bridge).generateSpeech(parler.getId(), speechRequest.getChatParams(),
-                    speechRequest.getMessages(), null, 1.0f);
+                    speechRequest.getMessages(), null, FULL_CLIP);
             for (final ModelEntry model : List.of(bert, t5, parler)) {
                 verify(bridge).loadModel(model.getPath(), 0);
             }
@@ -617,7 +669,7 @@ class LlamaCppServiceTest {
         final TtsClipRequest request = speechPrompt(parler.getId());
         when(catalog.requireModel(parler.getId())).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(parler.getId());
-        when(bridge.generateSpeech(parler.getId(), request.getChatParams(), request.getMessages(), null, 1.0f))
+        when(bridge.generateSpeech(parler.getId(), request.getChatParams(), request.getMessages(), null, FULL_CLIP))
                 .thenThrow(new NativeMemoryException("Out of memory"));
 
         final ModelMemoryException error = assertThrows(ModelMemoryException.class, () -> service.generateTts(request));
@@ -643,6 +695,139 @@ class LlamaCppServiceTest {
         verifyNoInteractions(bridge);
     }
 
+    /** @param purpose non-selectable companion or image registration */
+    @ParameterizedTest
+    @EnumSource(value = ModelPurpose.class, names = {"POCKET_TTS_PROJECTOR", "QWEN3_TTS_PROJECTOR", "FLUX_2_KLEIN", "FLUX_VAE"})
+    void rejectsStandaloneImageAndProjectorSelection(final ModelPurpose purpose) {
+        registeredModel(8L, purpose);
+        assertThrows(IllegalArgumentException.class, () -> service.selectModel(8L));
+        verifyNoInteractions(bridge);
+    }
+
+    /** @param concurrent whether GoEmotion stays resident with the speech pair */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void loadsSpeechPairTogetherAndKeepsClassifierOnlyForConcurrent(final boolean concurrent) {
+        final var bert = registeredModel(20L, ModelPurpose.BERT_ENCODER);
+        final var speech = registeredModel(95L, ModelPurpose.QWEN3_TTS);
+        final var projector = model(96L, ModelPurpose.QWEN3_TTS_PROJECTOR, -1);
+        when(catalog.requireSpeechProjector(FeatureSlot.QWEN3_TTS_PROJECTOR)).thenReturn(projector);
+        final var loading = new CountDownLatch(concurrent ? 3 : 2);
+        when(bridge.loadModel(bert.getPath(), 0)).thenAnswer(call -> {
+            if (concurrent) {
+                loading.countDown();
+                assertTrue(loading.await(5, TimeUnit.SECONDS));
+            }
+            return 20L;
+        });
+        when(bridge.loadModel(speech.getPath(), 0)).thenAnswer(call -> {
+            loading.countDown();
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            return 95L;
+        });
+        when(bridge.loadProjector(projector.getPath(), SpeechOptions.Representation.RESIDUAL, true)).thenAnswer(call -> {
+            loading.countDown();
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            return 96L;
+        });
+        final var companions = concurrent ? new SpeechModels(20L, null, 95L) : null;
+        final var classification = prompt(20L);
+        classification.setSpeechModels(companions);
+        final var clip = speechPrompt(95L);
+        clip.setSpeechModels(companions);
+        try {
+            service.encode(classification);
+            assertEquals(concurrent ? 0 : 2, loading.getCount());
+            service.generateTts(clip);
+            if (concurrent) {
+                verify(bridge, never()).freeModel(20L);
+            } else {
+                final var order = inOrder(bridge);
+                order.verify(bridge).freeModel(20L);
+                order.verify(bridge).loadModel(speech.getPath(), 0);
+                final var moduleOrder = inOrder(bridge);
+                moduleOrder.verify(bridge).freeModel(20L);
+                moduleOrder.verify(bridge).loadProjector(projector.getPath(), SpeechOptions.Representation.RESIDUAL, true);
+            }
+            verify(bridge).loadModel(speech.getPath(), 0);
+            verify(bridge).loadProjector(projector.getPath(), SpeechOptions.Representation.RESIDUAL, true);
+        } finally {
+            service.shutdown();
+        }
+        verify(bridge).freeProjector(96L);
+        verify(bridge).freeModel(95L);
+        verify(bridge).freeModel(20L);
+    }
+
+    /** A missing module fails before the decoder is allocated. */
+    @Test
+    void requiresProjectorBeforeLoadingSpeechWeights() {
+        registeredModel(95L, ModelPurpose.POCKET_TTS);
+        when(catalog.requireSpeechProjector(FeatureSlot.POCKET_TTS_PROJECTOR))
+                .thenThrow(new ResponseStatusException(HttpStatus.CONFLICT));
+        assertThrows(ResponseStatusException.class, () -> service.generateTts(speechPrompt(95L)));
+        verifyNoInteractions(bridge);
+    }
+
+    /** @param purpose projected speech role under test */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = ModelPurpose.class, names = {"POCKET_TTS", "QWEN3_TTS"})
+    void routesProjectedClipsAndStreamsAtTheNativeSampleRate(final ModelPurpose purpose) {
+        final var model = registeredModel(95L, purpose);
+        final var type = purpose == ModelPurpose.POCKET_TTS ? SpeechOptions.Representation.CONTINUOUS
+                : SpeechOptions.Representation.RESIDUAL;
+        final byte[] sample = {1, 0, 3};
+        final FeatureSlot slot = SpeechEngine.forModel(model).projector;
+        final var projector = model(96L, slot.purpose, -1);
+        when(catalog.requireSpeechProjector(slot)).thenReturn(projector);
+        when(bridge.loadProjector(projector.getPath(), type, true)).thenReturn(96L);
+        final var recording = mock(VoiceSample.class);
+        when(recording.audio()).thenReturn(sample);
+        when(catalog.voiceSample(95L)).thenReturn(recording);
+        final var request = speechPrompt(95L);
+        request.setSpeechModels(new SpeechModels(null, 40L, 95L));
+        when(bridge.loadModel(model.getPath(), 0)).thenReturn(95L);
+        when(bridge.generateSpeech(eq(95L), eq(request.getChatParams()), any(), isNull(),
+                eq(new SpeechOptions.Projected(type, 96L, sample))))
+                .thenReturn("AQI=", "AwQ=");
+        final var workers = new ChatTurnWorkers(
+                new ChatTurnProperties(2, Duration.ofHours(1), Duration.ofMinutes(1), 1));
+        try {
+            assertEquals("AQI=", service.generateTts(request));
+            final var stream = new TtsStreamRequest(95L, request.getChatParams(), request.getSpeechModels(),
+                    List.of(new TtsStreamClip("Next!", null)), null, null);
+            final String encoded = service.generateTtsStream(stream, UUID.randomUUID(), workers.chatTurnService());
+            final byte[] wav = Base64.getDecoder().decode(encoded);
+            final ByteBuffer header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
+            assertEquals(24_000, header.getInt(24));
+            assertEquals(48_000, header.getInt(28));
+            assertArrayEquals(new byte[] {3, 4}, Arrays.copyOfRange(wav, 44, wav.length));
+            verify(catalog, never()).requireModel(40L);
+            verify(bridge).loadProjector(projector.getPath(), type, true);
+            verify(bridge, never()).loadModel(projector.getPath(), -1);
+            request.setEmbeddings(new float[][] {{1}});
+            assertThrows(IllegalArgumentException.class, () -> service.generateTts(request));
+        } finally {
+            workers.shutdown();
+            service.shutdown();
+        }
+        verify(bridge).freeProjector(96L);
+        verify(bridge, never()).freeModel(96L);
+    }
+
+    /** @param purpose projected speech engine */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = ModelPurpose.class, names = {"POCKET_TTS", "QWEN3_TTS"})
+    void sizesProjectedSpeechAfterSharedWeightsAreResident(final ModelPurpose purpose) {
+        final var model = model(96L, purpose, -1);
+        final var tts = new TtsParams(8, false, null, null, 1, 6144);
+        model.setTtsParams(tts);
+        final var params = new ChatParams();
+        final var plan = SpeechEngine.forModel(model).memoryPlan(model.getTtsParams(), params, false);
+        when(bridge.estimateSpeechConcurrency(96L, params, 6144, 8, 0, -1)).thenReturn(3);
+        assertEquals(3, plan.capacity(bridge, 96L, params, 8));
+    }
+
     /** Streaming reuses conditioning and assembles a playable WAV in sentence order. */
     @Test
     void assemblesStreamClipsInOrderAndReusesVoiceEmbeddings() {
@@ -654,14 +839,14 @@ class LlamaCppServiceTest {
                 Collections.singletonList(voice), new TtsParams(2, true, null, null, 1.0f, 4000));
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), -1)).thenReturn(90L);
-        when(bridge.estimateParlerConcurrency(90L, settings, 4000, 2, 10, -1)).thenReturn(1);
-        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1), eq(1.0f)))
+        when(bridge.estimateSpeechConcurrency(90L, settings, 4000, 2, 10, -1)).thenReturn(1);
+        when(bridge.generateSpeech(eq(90L), eq(settings), any(), eq(voice), eq(new SpeechOptions.Codebooks(10, -1, 1.0f))))
                 .thenAnswer(call -> {
                     final List<ChatMessage> messages = call.getArgument(2);
                     assertEquals("First.", messages.get(0).getContent());
                     return "AQI=";
                 });
-        when(bridge.generateParlerClip(eq(90L), eq(settings), any(), isNull(), eq(10), eq(-1), eq(1.0f)))
+        when(bridge.generateSpeech(eq(90L), eq(settings), any(), isNull(), eq(new SpeechOptions.Codebooks(10, -1, 1.0f))))
                 .thenAnswer(call -> {
                     final List<ChatMessage> messages = call.getArgument(2);
                     assertEquals("Second.", messages.get(0).getContent());
@@ -681,7 +866,7 @@ class LlamaCppServiceTest {
             assertEquals(4, header.getInt(40));
             assertArrayEquals(new byte[] {1, 2, 3, 4}, Arrays.copyOfRange(wav, 44, wav.length));
             verify(bridge).loadModel(parler.getPath(), -1);
-            verify(bridge).generateParlerClip(eq(90L), eq(settings), any(), eq(voice), eq(10), eq(-1), eq(1.0f));
+            verify(bridge).generateSpeech(eq(90L), eq(settings), any(), eq(voice), eq(new SpeechOptions.Codebooks(10, -1, 1.0f)));
         } finally {
             workers.shutdown();
             service.shutdown();
@@ -709,8 +894,8 @@ class LlamaCppServiceTest {
         final var callers = Executors.newFixedThreadPool(admitted);
         when(catalog.requireModel(90L)).thenReturn(model);
         when(bridge.loadModel(model.getPath(), -1)).thenReturn(90L);
-        when(bridge.estimateParlerConcurrency(90L, params, 7885, estimateLimit, 0, -1)).thenReturn(admitted);
-        when(bridge.generateSpeech(90L, params, request.getMessages(), null, 1.0f)).thenAnswer(call -> {
+        when(bridge.estimateSpeechConcurrency(90L, params, 7885, estimateLimit, 0, -1)).thenReturn(admitted);
+        when(bridge.generateSpeech(90L, params, request.getMessages(), null, FULL_CLIP)).thenAnswer(call -> {
             started.countDown();
             assertTrue(finish.await(10, TimeUnit.SECONDS));
             return "AQI=";
@@ -775,7 +960,7 @@ class LlamaCppServiceTest {
         final var turns = workers.chatTurnService();
         when(catalog.requireModel(90L)).thenReturn(parler);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateParlerClip(eq(90L), eq(params), any(), isNull(), eq(32), eq(0), eq(1.25f))).thenReturn("AQI=");
+        when(bridge.generateSpeech(eq(90L), eq(params), any(), isNull(), eq(new SpeechOptions.Codebooks(32, 0, 1.25f)))).thenReturn("AQI=");
         try {
             final var request = new TtsStreamRequest(90L, params, null,
                     List.of(new TtsStreamClip("Hello.", null)), null, new TtsParams(2, true, 32, 0, 1.25f, null));
@@ -784,6 +969,24 @@ class LlamaCppServiceTest {
             workers.shutdown();
             service.shutdown();
         }
+    }
+
+    /** A failed weight allocation must never leave a null handle in the cache. */
+    @Test
+    void canRetryAfterWeightAdmissionFails() {
+        final var entry = model(10L, ModelPurpose.CHAT);
+        when(catalog.requireModel(10L)).thenReturn(entry);
+        when(bridge.loadModel(entry.getPath(), 0)).thenReturn(0L, 123L);
+        try {
+            final var error = assertThrows(ModelMemoryException.class, () -> service.selectModel(10L));
+            assertEquals(ModelMemoryException.Stage.WEIGHTS, error.getStage());
+            service.selectModel(10L);
+            assertEquals(10L, service.getSelectedModelId());
+        } finally {
+            service.shutdown();
+        }
+        verify(bridge).freeModel(123L);
+        verify(bridge, never()).freeModel(0L);
     }
 
     /** Validates lifecycle transitions and the user-facing failure after shutdown. */
@@ -929,10 +1132,10 @@ class LlamaCppServiceTest {
         request.setTtsParams(new TtsParams(contexts, false, null, null, 1.0f, 512));
         when(catalog.requireModel(90L)).thenReturn(model);
         when(bridge.loadModel(model.getPath(), gpuLayers)).thenReturn(90L);
-        when(bridge.generateSpeech(90L, settings, request.getMessages(), null, 1.0f)).thenReturn("audio");
+        when(bridge.generateSpeech(90L, settings, request.getMessages(), null, FULL_CLIP)).thenReturn("audio");
         try {
             assertEquals("audio", service.generateTts(request));
-            verify(bridge, never()).estimateParlerConcurrency(90L, settings, 512, contexts, 0, -1);
+            verify(bridge, never()).estimateSpeechConcurrency(90L, settings, 512, contexts, 0, -1);
         } finally {
             service.shutdown();
         }
@@ -1004,7 +1207,7 @@ class LlamaCppServiceTest {
         final var parler = registeredModel(90L, ModelPurpose.TTS);
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
         final var request = speechPrompt(90L);
-        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, FULL_CLIP)).thenAnswer(call -> {
             started.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return "audio";
@@ -1028,12 +1231,12 @@ class LlamaCppServiceTest {
             return parler;
         });
         when(bridge.loadModel(parler.getPath(), 0)).thenReturn(90L);
-        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenAnswer(call -> {
+        when(bridge.generateSpeech(90L, request.getChatParams(), request.getMessages(), null, FULL_CLIP)).thenAnswer(call -> {
             active.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return "AQI=";
         });
-        when(bridge.generateParlerClip(eq(90L), eq(stream.chatParams()), any(), isNull(), eq(10), eq(-1), eq(1.0f)))
+        when(bridge.generateSpeech(eq(90L), eq(stream.chatParams()), any(), isNull(), eq(new SpeechOptions.Codebooks(10, -1, 1.0f))))
                 .thenReturn("AwQ=");
 
         final var workers = new ChatTurnWorkers(
@@ -1181,7 +1384,7 @@ class LlamaCppServiceTest {
         final var request = speechPrompt(10L);
         request.setSpeechModels(new SpeechModels(null, 40L, 90L));
         when(bridge.loadModel(chat.getPath(), 0)).thenReturn(10L);
-        when(bridge.generateSpeech(10L, request.getChatParams(), request.getMessages(), null, 1.0f)).thenReturn("reply");
+        when(bridge.generateChat(10L, request.getChatParams(), request.getMessages(), null)).thenReturn("reply");
         try {
             assertEquals("reply", service.generateTts(request));
             verify(catalog, never()).requireModel(40L);

@@ -12,9 +12,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
-import org.springframework.context.event.ContextClosedEvent;
-import org.springframework.context.event.EventListener;
+import org.springframework.context.annotation.Scope;
+import org.springframework.context.annotation.ScopedProxyMode;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -23,6 +24,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /** Publishes resident-memory readings without blocking generation on browser I/O. */
 @Service
+@Scope(value = "workspace", proxyMode = ScopedProxyMode.TARGET_CLASS)
 public class MemoryUsageService {
 
     /** Open browser subscriptions and their servlet completion signals. */
@@ -34,9 +36,24 @@ public class MemoryUsageService {
     /** Reads the current process's resident memory. */
     private final LongSupplier residentMemory;
 
-    /** Uses the native memory reader and a dedicated publisher by default. */
+    /** Last resident size of this session's worker. */
+    private volatile long workerBytes = -1;
+
+    /**
+     * Deliver native updates without using the servlet proxy on the worker reader thread.
+     * @return a callback bound to this session
+     */
+    public LongConsumer listener() {
+        return bytes -> {
+            workerBytes = bytes;
+            publish();
+        };
+    }
+
+    /** Creates a session publisher to receive readings from its worker. */
     public MemoryUsageService() {
-        this(LlamaCpp::getResidentMemoryBytes, Executors.newSingleThreadExecutor());
+        residentMemory = null;
+        publisher = Executors.newSingleThreadExecutor();
     }
 
     /**
@@ -53,7 +70,9 @@ public class MemoryUsageService {
     /** Installs the observer for the life of the application. */
     @PostConstruct
     public void start() {
-        LlamaCpp.setMemoryListener(this::publish);
+        if (residentMemory != null) {
+            LlamaCpp.setMemoryListener(this::publish);
+        }
     }
 
     /**
@@ -94,7 +113,7 @@ public class MemoryUsageService {
      * @return resident process memory, if supported
      */
     private MemoryUsage current() {
-        final long bytes = residentMemory.getAsLong();
+        final long bytes = residentMemory == null ? workerBytes : residentMemory.getAsLong();
         return new MemoryUsage(bytes < 0 ? null : bytes);
     }
 
@@ -115,8 +134,7 @@ public class MemoryUsageService {
         }
     }
 
-    /** Closes subscriptions before Tomcat stops and times out its remaining async requests. */
-    @EventListener(ContextClosedEvent.class)
+    /** Closes subscriptions and waits briefly for the servlet to finish pending sends. */
     @PreDestroy
     public void shutdown() {
         final Map<SseEmitter, CompletableFuture<Void>> closing;
@@ -124,7 +142,9 @@ public class MemoryUsageService {
             if (publisher.isShutdown()) {
                 return;
             }
-            LlamaCpp.setMemoryListener(null);
+            if (residentMemory != null) {
+                LlamaCpp.setMemoryListener(null);
+            }
             closing = Map.copyOf(subscribers);
             subscribers.clear();
             publisher.shutdownNow();

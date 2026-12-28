@@ -24,13 +24,33 @@
         :disabled="!!disabled"
       />
       <ChatSettingsNumberInput
+        v-else-if="field.key === 'rngSeed'"
+        :model-value="settings.rngSeed === -1 ? null : settings.rngSeed"
+        :label="$t(field.title)"
+        :hint="$t('rngSeedHint')"
+        :precision="0"
+        :min="-1"
+        :max="2147483647"
+        persistent-hint
+        clearable
+        density="compact"
+        :disabled="!!disabled"
+        @update:model-value="updateSetting('rngSeed', $event ?? -1)"
+      />
+      <ChatSettingsNumberInput
         v-else
         :model-value="settings[field.key]"
-        :label="$t(field.title)"
+        :label="
+          field.key === 'maxTokens' && usesProjector
+            ? $t('ttsMaxFrames')
+            : $t(field.title)
+        "
         :hint="
-          field.key === 'maxTokens' && purpose === 'TTS'
-            ? $t('ttsMaxTokensHint')
-            : undefined
+          field.key === 'maxTokens' && usesProjector
+            ? $t('ttsMaxFramesHint')
+            : field.key === 'maxTokens' && purpose === 'TTS'
+              ? $t('ttsMaxTokensHint')
+              : undefined
         "
         :precision="field.precision"
         :step="field.step"
@@ -46,6 +66,7 @@
 
 <script setup lang="ts">
   import { computed } from 'vue'
+  import { speechEngine } from '@/utils/speech'
   import type { ChatSettings } from '@/types'
   import type { ChatParams, ModelPurpose } from '@/domain'
   import ChatSettingsNumberInput from './ChatSettingsNumberInput.vue'
@@ -129,12 +150,17 @@
     },
   ]
 
+  const usesProjector = computed(() => speechEngine(props.purpose)?.projector)
   const visibleFields = computed(() => {
     const contextFields = ['contextSize', 'batchSize', 'uBatchSize']
     if (['CHAT', 'SUMMARY', 'SCENE_PROMPT'].includes(props.purpose))
       return generationFields
     if (props.purpose === 'FLUX_PUP')
       return generationFields.filter(({ key }) => key !== 'bannedPhrases')
+    if (usesProjector.value)
+      return generationFields.filter(({ key }) =>
+        [...contextFields, 'maxTokens', 'rngSeed'].includes(key),
+      )
     const supported =
       props.purpose === 'TTS'
         ? [

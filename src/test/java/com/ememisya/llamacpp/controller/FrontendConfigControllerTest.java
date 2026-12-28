@@ -21,7 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
     "frontend.api-timeout=0",
     "llama.max-speech-contexts=12"
 })
-@Import(ChatTurnWorkers.class)
+@Import({ChatTurnWorkers.class, com.ememisya.llamacpp.session.MockWorkspaceScope.class})
 class FrontendConfigControllerTest {
 
     /** HTTP test client. */

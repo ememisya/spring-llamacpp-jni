@@ -9,7 +9,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * One reply's ordered speech inputs, with each distinct voice description sent once.
  *
- * @param modelEntryId registered Parler model
+ * @param modelEntryId registered speech model
  * @param chatParams model generation parameters shared by all clips
  * @param speechModels optional companions kept loaded during synthesis
  * @param clips spoken text and conditioning in playback order
@@ -23,6 +23,6 @@ public record TtsStreamRequest(Long modelEntryId, ChatParams chatParams,
 
     /** Supplies defaults for omitted speech settings. */
     public TtsStreamRequest {
-        ttsParams = ttsParams == null ? TtsParams.DEFAULTS : ttsParams;
+        ttsParams = ttsParams == null ? TtsParams.defaults() : ttsParams;
     }
 }

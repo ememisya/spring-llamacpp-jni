@@ -1,6 +1,9 @@
 package com.ememisya.llamacpp.service;
 
+import com.ememisya.llamacpp.model.GeneratedImage;
 import com.ememisya.llamacpp.config.ChatTurnProperties;
+import com.ememisya.llamacpp.session.Workspace;
+import com.ememisya.llamacpp.session.WorkspaceTest;
 import com.ememisya.llamacpp.jni.EncoderContextLimitException;
 import com.ememisya.llamacpp.jni.NativeMemoryException;
 import com.ememisya.llamacpp.model.ImageProgress;
@@ -35,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Checks concurrent turn admission, reconnection and expiry across browser sessions. */
-class ChatTurnServiceTest {
+class ChatTurnServiceTest extends WorkspaceTest {
 
     /** Controls retention independently of time spent waiting for workers. */
     private final TestClock clock = new TestClock();
@@ -55,6 +58,38 @@ class ChatTurnServiceTest {
         return workers.chatTurnService();
     }
 
+    /** Nested TTS workers must resolve models from the initiating user's catalog. */
+    @Test
+    void propagatesTheOwnerIntoEveryParallelSpeechClip() {
+        final var session = openSession(1);
+        final UUID id = UUID.randomUUID();
+        final String speakers = session.runSpeechStream(id, 2, turns -> String.join(",",
+                turns.runSpeechStreamClips(id, 3, 2, clip -> Workspace.key())));
+        assertEquals("tester,tester,tester", speakers);
+    }
+
+    /** @throws Exception if a session has to wait for the other user's blocked inference */
+    @Test
+    void overlappingSessionsHaveIndependentInferenceQueues() throws Exception {
+        final var first = openSession(2);
+        final var second = workers.chatTurnService();
+        final var entered = new CountDownLatch(1);
+        final var release = new CompletableFuture<String>();
+        final var pending = CompletableFuture.supplyAsync(() -> first.complete(UUID.randomUUID(), preview -> {
+            entered.countDown();
+            return release.join();
+        }));
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            final var image = CompletableFuture.supplyAsync(() -> second.image(UUID.randomUUID(), progress -> new GeneratedImage("image", "sky")));
+            assertEquals("image", image.get(3, TimeUnit.SECONDS).imagePng());
+            assertFalse(pending.isDone());
+        } finally {
+            release.complete("reply");
+        }
+        assertEquals("reply", pending.get(5, TimeUnit.SECONDS));
+    }
+
     /** Progress must remain available to browser polls while native inference is busy. */
     @Test
     void readsLiveImageProgressWithoutWaitingForGeneration() {
@@ -68,7 +103,7 @@ class ChatTurnServiceTest {
             publish.accept(progress);
             ready.countDown();
             await(release);
-            return "png";
+            return new GeneratedImage("png", "sunset");
         }));
         try {
             await(ready);
@@ -78,9 +113,9 @@ class ChatTurnServiceTest {
         } finally {
             release.countDown();
         }
-        assertEquals("png", pending.join());
+        assertEquals(new GeneratedImage("png", "sunset"), pending.join());
         assertEquals(ImageProgress.Stage.COMPLETE, session.imageProgress(id).stage());
-        assertEquals("png", session.image(id, publish -> "duplicate"));
+        assertEquals(pending.join(), session.image(id, publish -> new GeneratedImage("duplicate", "new prompt")));
     }
 
     /** Stops workers even when an assertion interrupts a concurrent scenario. */
@@ -288,6 +323,16 @@ class ChatTurnServiceTest {
             Thread.currentThread().interrupt();
         }
         return "canceled work";
+    }
+
+    /** Regenerating audio on an existing message has no completion step to poll. */
+    @Test
+    void previewsStreamClipsForAudioOnlyTurns() {
+        final var session = openSession(2);
+        final var id = UUID.randomUUID();
+        session.runSpeechStreamClips(id, 2, 1, index -> "audio");
+        assertEquals(List.of(0, 1), session.preview(id).completedSpeechClips());
+        assertEquals("", session.preview(id).text());
     }
 
     /** Only reruns failed clips after the browser has accepted a lower concurrency. */

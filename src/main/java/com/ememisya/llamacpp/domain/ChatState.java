@@ -2,6 +2,7 @@ package com.ememisya.llamacpp.domain;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
@@ -9,6 +10,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.OrderColumn;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Set;
 import org.hibernate.annotations.Fetch;
 import org.hibernate.annotations.FetchMode;
+import org.jspecify.annotations.Nullable;
 
 /** Saved transcript with independent model settings and feature configuration. */
 @Entity
@@ -38,19 +41,36 @@ public class ChatState {
      */
     private LocalDateTime timestamp;
 
+    /** Optional user-supplied title. */
+    @Column(length = 160)
+    private String name;
+
+    /** Browser settings and drafts captured with the conversation. */
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "chat_state_preferences", joinColumns = @JoinColumn(name = "state_id"),
+            inverseJoinColumns = @JoinColumn(name = "preferences_id"))
+    @OrderColumn(name = "preference_order")
+    private List<StatePreferences> preferences = new ArrayList<>();
+
+    /** Images attached to an unsent image prompt. */
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(name = "chat_state_draft_references", joinColumns = @JoinColumn(name = "state_id"),
+            inverseJoinColumns = @JoinColumn(name = "reference_id"))
+    @OrderColumn(name = "reference_index")
+    private List<DraftReference> draftReferences = new ArrayList<>();
+
     /** Settings from a state saved without a registered model. */
     @OneToOne(cascade = CascadeType.ALL, orphanRemoval = true)
     @JoinColumn(name = "chat_params_id")
     private ChatParams unassignedChatParams;
 
     /** Registration copies owned exclusively by this saved state. */
-    @OneToMany(mappedBy = "snapshotState", fetch = FetchType.EAGER, cascade = CascadeType.ALL, orphanRemoval = true)
+    @OneToMany(mappedBy = "savedState", fetch = FetchType.EAGER, cascade = CascadeType.ALL, orphanRemoval = true)
     @Fetch(FetchMode.SELECT)
     private Set<ModelEntry> modelEntries = new LinkedHashSet<>();
 
-    /** Model active when the snapshot was taken. */
-    @OneToOne(fetch = FetchType.LAZY)
-    private ModelEntry activeModel;
+    /** Browser selection in the source catalog, remapped when restoring. */
+    private Long selectedModelId;
 
     /** Feature assignments owned by this state. */
     @OneToOne(cascade = CascadeType.ALL, orphanRemoval = true)
@@ -109,6 +129,59 @@ public class ChatState {
         return timestamp;
     }
 
+    /** @return display name or null for an unnamed save */
+    public @Nullable String getName() {
+        return name;
+    }
+
+    /**
+     * @param name user-supplied name
+     * @return trimmed name, or null for the default title
+     */
+    public static String normalizeName(final String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        final String trimmed = name.strip();
+        if (trimmed.length() > 160) {
+            throw new IllegalArgumentException("Enter a saved state name of up to 160 characters");
+        }
+        return trimmed;
+    }
+
+    /**
+     * @param title display name
+     * @param settings browser settings and drafts
+     * @param references unsent image attachments
+     */
+    public void configure(final String title, final StatePreferences settings, final List<DraftReference> references) {
+        name = normalizeName(title);
+        preferences.clear();
+        if (settings != null) {
+            preferences.add(settings);
+        }
+        final List<DraftReference> attachments = references == null ? List.of() : List.copyOf(references);
+        draftReferences.clear();
+        draftReferences.addAll(attachments);
+    }
+
+    /** @return browser state saved with this conversation */
+    public @Nullable StatePreferences getPreferences() {
+        return preferences.isEmpty() ? null : preferences.get(0);
+    }
+
+    /** @return linked preferences in priority order, with the first used on restore */
+    @JsonIgnore
+    public List<StatePreferences> getPreferenceProfiles() {
+        return preferences;
+    }
+
+    /** @return ordered attachments in the image prompt draft */
+    @JsonIgnore
+    public List<DraftReference> getDraftReferences() {
+        return draftReferences;
+    }
+
     /**
      * Reads the stand-alone profile saved before a model was selected.
      *
@@ -120,7 +193,7 @@ public class ChatState {
     }
 
     /**
-     * Lists the independent model copies used to restore this snapshot.
+     * Lists the independent model copies used to restore this saved state.
      *
      * @return the model registrations owned by this state
      */
@@ -130,32 +203,32 @@ public class ChatState {
     }
 
     /**
-     * Links both sides of the snapshot ownership relationship.
+     * Links both sides of the saved state ownership relationship.
      *
      * @param model a model registration owned by this state
      */
     public void addModelEntry(final ModelEntry model) {
-        model.setSnapshotState(this);
+        model.setSavedState(this);
         modelEntries.add(model);
     }
 
     /**
-     * Resolves the selected model within the snapshot's catalog.
+     * Resolves the selected model within the saved state's catalog.
      *
      * @return the registration active when this state was saved
      */
     @JsonIgnore
-    public ModelEntry getActiveModel() {
-        return activeModel;
+    public Long getSelectedModelId() {
+        return selectedModelId;
     }
 
     /**
      * Records which saved registration to select on restore.
      *
-     * @param activeModel the registration active when this state was saved
+     * @param selectedModelId the registration active when this state was saved
      */
-    public void setActiveModel(final ModelEntry activeModel) {
-        this.activeModel = activeModel;
+    public void setSelectedModelId(final Long selectedModelId) {
+        this.selectedModelId = selectedModelId;
     }
 
     /**
@@ -171,7 +244,7 @@ public class ChatState {
     /**
      * Attaches the independently stored feature configuration.
      *
-     * @param featureSlots snapshot feature assignments
+     * @param featureSlots saved feature assignments
      */
     public void setFeatureSlots(final FeatureSlots featureSlots) {
         this.featureSlots = featureSlots;
@@ -188,9 +261,9 @@ public class ChatState {
     }
 
     /**
-     * Associates the snapshot with its own copy of the routing rules.
+     * Associates the saved state with its own copy of the routing rules.
      *
-     * @param chatFlow snapshot routing configuration
+     * @param chatFlow saved routing configuration
      */
     public void setChatFlow(final ChatFlow chatFlow) {
         this.chatFlow = chatFlow;

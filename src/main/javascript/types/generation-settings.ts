@@ -17,7 +17,7 @@ export type ChatTextSettings = Pick<
   'systemMessage' | 'scratchPad'
 >
 
-export const DEFAULT_PARLER_PLAY_STEPS = 10
+export const DEFAULT_CODEC_PLAY_STEPS = 10
 export const DEFAULT_SUMMARY_PARAMS: SummaryParams = {
   lastUserMessage: null,
   role: 'user',

@@ -2,10 +2,10 @@ package com.ememisya.llamacpp.domain;
 
 /** How the feature models share inference memory. */
 public enum FeatureLoadOrder {
-    /** Load the encoders and Parler together. */
+    /** Load the encoders and the speech model together. */
     CONCURRENT,
-    /** Load both encoders together, then replace them with Parler. */
+    /** Load GoEmotions and T5 together before the speech model. */
     ENCODERS_FIRST,
-    /** Load GoEmotions, T5, and Parler individually. */
+    /** Release each stage before the next. A projector and its decoder form one stage. */
     SEQUENTIAL
 }

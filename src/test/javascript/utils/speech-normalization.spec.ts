@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  decodeParlerAudio,
-  normalizeParlerText,
-  prepareParlerClips,
-  sanitizeParlerText,
-} from '@/utils/parler'
+  normalizeSpeechText,
+  prepareNormalizedClips,
+  sanitizeSpeechText,
+} from '@/utils/speech-normalization'
+import { decodeSpeechAudio } from '@/utils/speech-audio'
 import { blobToDataUrl } from '@/utils/blob'
 
-const sanitizeParlerSentences = (text: string) =>
-  prepareParlerClips(text).map((clip) => clip.text)
+const sanitizeSentences = (text: string) =>
+  prepareNormalizedClips(text).map((clip) => clip.text)
 
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -21,42 +21,35 @@ function encodeBase64(bytes: Uint8Array): string {
 
 describe('Parler utilities', () => {
   it('keeps periods, commas, and possessive apostrophe-s while removing other punctuation', () => {
-    expect(sanitizeParlerText('James’s “excellent”—day! It’s sunny.')).toBe(
+    expect(sanitizeSpeechText('James’s “excellent”—day! It’s sunny.')).toBe(
       "James's excellent day It's sunny.",
     )
   })
 
   it('splits and sanitizes each sentence while adding a closing period', () => {
     expect(
-      sanitizeParlerSentences(
-        'First sentence! “Second sentence?” Third, sentence',
-      ),
+      sanitizeSentences('First sentence! “Second sentence?” Third, sentence'),
     ).toEqual(['first sentence.', 'second sentence.', 'third, sentence.'])
   })
 
   it('normalizes ellipses, numbers, years, acronyms, and pronunciation exceptions', () => {
-    expect(normalizeParlerText('NASA found 42 TVs in 1986...')).toBe(
+    expect(normalizeSpeechText('NASA found 42 TVs in 1986...')).toBe(
       'en-ay-es-ay found forty-two tee-vees in nineteen-eighty-six.',
     )
-    expect(sanitizeParlerSentences('HELLO... WORLD?')).toEqual([
-      'hello.',
-      'world.',
-    ])
+    expect(sanitizeSentences('HELLO... WORLD?')).toEqual(['hello.', 'world.'])
   })
 
   it('splits on dashes and lowers shouted sentences', () => {
     expect(
-      sanitizeParlerSentences(
-        'First thought - second thought. THIS IS A SHOUT!',
-      ),
+      sanitizeSentences('First thought - second thought. THIS IS A SHOUT!'),
     ).toEqual(['first thought.', 'second thought.', 'this is a shout.'])
 
-    const longSentence = sanitizeParlerSentences('word '.repeat(30))
+    const longSentence = sanitizeSentences('word '.repeat(30))
     expect(longSentence).toHaveLength(1)
     expect(longSentence[0].length).toBeLessThanOrEqual(256)
 
     expect(
-      sanitizeParlerSentences(
+      sanitizeSentences(
         'She said softly... until finally - SHE COMES CRASHING DOWN HIS NAME TERRIFIEDLY SHOUTED AGAINst HER LIPS!',
       ),
     ).toEqual([
@@ -66,7 +59,7 @@ describe('Parler utilities', () => {
   })
 
   it('wraps Parler PCM bytes in a mono 16-bit WAV', () => {
-    const wav = decodeParlerAudio('AQI=')
+    const wav = decodeSpeechAudio('AQI=', 44_100)
     return wav.arrayBuffer().then((buffer) => {
       const bytes = new Uint8Array(buffer)
       const header = new TextDecoder().decode(bytes.slice(0, 4))
@@ -84,7 +77,7 @@ describe('Parler utilities', () => {
   it('maps speech progress to the original reply through pronunciation changes', () => {
     const first = '“NASA found 42 TVs!”'
     const reply = `${first} — Then everyone cheered. 🎉`
-    const clips = prepareParlerClips(reply)
+    const clips = prepareNormalizedClips(reply)
     expect(clips.map(({ text }) => text)).toEqual([
       'en ay es ay found forty two tee vees.',
       'then everyone cheered.',
@@ -96,7 +89,7 @@ describe('Parler utilities', () => {
   it('highlights a number only once all clips that speak it have finished', () => {
     const completedWords = 'word '.repeat(48).trim()
     const reply = `${completedWords} 999999999 people.`
-    const clips = prepareParlerClips(reply)
+    const clips = prepareNormalizedClips(reply)
     expect(clips).toHaveLength(2)
     expect(clips[0].text).toMatch(/nine hundred\.$/)
     expect(reply.slice(0, clips[0].sourceEnd)).toBe(completedWords)
@@ -111,14 +104,16 @@ describe('Parler utilities', () => {
       samples[Math.round(sampleRate * time)] = 20_000
     }
     const pcmBytes = new Uint8Array(samples.buffer)
-    const wav = decodeParlerAudio(encodeBase64(pcmBytes))
+    const wav = decodeSpeechAudio(encodeBase64(pcmBytes), 44_100)
     const view = new DataView(await wav.arrayBuffer())
 
     expect(view.getUint32(40, true)).toBe(sampleRate * 0.8 * 2)
   })
 
   it('rejects odd-length PCM data', () => {
-    expect(() => decodeParlerAudio('AQ==')).toThrow('invalid 16-bit PCM')
+    expect(() => decodeSpeechAudio('AQ==', 44_100)).toThrow(
+      'invalid 16-bit PCM',
+    )
   })
 
   it('converts a Blob to a data URL', async () => {

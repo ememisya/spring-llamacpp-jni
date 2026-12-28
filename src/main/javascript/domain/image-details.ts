@@ -5,6 +5,7 @@ import type { ModelPurpose } from './model-purpose'
 
 export interface ImageDetails {
   prompt: string
+  originalPrompt?: string | null
   negativePrompt?: string | null
   modelId?: number | null
   model?: string | null

@@ -6,7 +6,9 @@
     density="compact"
     variant="text"
     :aria-label="
-      isPlaying ? t('pauseAssistantAudioLabel') : t('playAssistantAudioLabel')
+      userMessage
+        ? t(isPlaying ? 'pauseAudioTitle' : 'playAudioTitle')
+        : t(isPlaying ? 'pauseAssistantAudioLabel' : 'playAssistantAudioLabel')
     "
     :title="isPlaying ? t('pauseAudioTitle') : t('playAudioTitle')"
     @click.stop="toggleMessageAudio(messageId, audioClips)"
@@ -23,6 +25,7 @@
   const props = defineProps<{
     messageId: string | number
     audioClips: string[]
+    userMessage?: boolean
   }>()
 
   const { playingAudioId, toggleMessageAudio, stopMessageAudio } = useAudio()

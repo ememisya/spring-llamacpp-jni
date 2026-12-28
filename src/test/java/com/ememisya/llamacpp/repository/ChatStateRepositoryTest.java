@@ -44,19 +44,19 @@ class ChatStateRepositoryTest {
      * Tests JPQL query selecting projection by year.
      */
     @Test
-    @DisplayName("Should find log identifier models by year")
+    @DisplayName("Should list saved states by year")
     void testFindByYear() {
         final LocalDateTime timestamp = LocalDateTime.of(2026, 5, 20, 12, 0);
-        final ChatState snapshot = new ChatState(timestamp, new ChatParams());
-        snapshot.setFeatureSlots(new FeatureSlots(null, null, null));
-        snapshot.setChatFlow(new ChatFlow());
-        entityManager.persist(snapshot);
+        final ChatState savedState = new ChatState(timestamp, new ChatParams());
+        savedState.setFeatureSlots(new FeatureSlots(null, null, null));
+        savedState.setChatFlow(new ChatFlow());
+        entityManager.persist(savedState);
         entityManager.persist(new ChatState(timestamp, new ChatParams()));
 
         final List<ChatStateIdentifier> results = repository.findByYear(2026);
 
         assertEquals(1, results.size());
-        assertEquals(snapshot.getId(), results.get(0).getId());
+        assertEquals(savedState.getId(), results.get(0).getId());
         assertEquals(timestamp, results.get(0).getTimestamp());
     }
 }

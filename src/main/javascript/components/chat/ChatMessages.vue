@@ -7,12 +7,22 @@
         :row-key="messageKey(message, index)"
         :message="message"
         :can-recreate="!!canRecreate"
+        :audio-disabled="!!audioDisabled || typing"
+        :generating-audio="
+          message.id != null && message.id === generatingAudioId
+        "
+        :audio-preview="
+          message.id != null && message.id === generatingAudioId
+            ? (audioPreview ?? null)
+            : null
+        "
         :image-model-id="imageModelId(message.imageDetails, props.models)"
         :summary="message.id == null ? undefined : groups.get(message.id)"
         :summaries="props.summaries"
         :summary-actions-disabled="!!summaryActionsDisabled"
         :editing="message.id != null && editing.includes(message.id)"
         @recreate="emit('recreate-image', message)"
+        @generate-audio="emit('generate-audio', message)"
         @parameters="emit('model-parameters', $event)"
         @image-loaded="revealImage(index, $event)"
         @edit="emit('edit-message', $event)"
@@ -53,12 +63,17 @@
       messages: ChatMessage[]
       models?: ModelEntry[]
       canRecreate?: boolean
+      audioPreview?: { turnId: string; progress: ChatTurnProgress } | null
+      generatingAudioId?: ChatMessageId | null
+      audioDisabled?: boolean
       editing: ChatMessageId[]
       summaries?: ChatSummary[]
       summaryActionsDisabled?: boolean
     }>(),
     {
       typingTurnId: null,
+      generatingAudioId: null,
+      audioPreview: null,
       typingProgress: null,
       typingPreviewReady: true,
       models: () => [],
@@ -70,6 +85,7 @@
   const emit = defineEmits<{
     'cancel-generation': []
     'recreate-image': [message: ChatMessage]
+    'generate-audio': [message: ChatMessage]
     'model-parameters': [id: number]
     'edit-message': [id: ChatMessageId]
     'delete-message': [id: ChatMessageId]
