@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="194" height="20" role="img" aria-label="Frontend statements: 89.39%">
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="20" role="img" aria-label="Frontend statements: 89.38%">
   <rect width="194" height="20" rx="3" fill="#34495e"/>
   <path d="M130 0h61q3 0 3 3v14q0 3-3 3h-61z" fill="#08785b"/>
   <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
     <text x="65" y="14">Frontend statements</text>
-    <text x="162" y="14">89.39%</text>
+    <text x="162" y="14">89.38%</text>
   </g>
 </svg>
