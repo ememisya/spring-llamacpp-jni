@@ -42,6 +42,7 @@ static const std::map<std::string, llm_chat_template> LLM_CHAT_TEMPLATES = {
     { "zephyr",            LLM_CHAT_TEMPLATE_ZEPHYR            },
     { "monarch",           LLM_CHAT_TEMPLATE_MONARCH           },
     { "gemma",             LLM_CHAT_TEMPLATE_GEMMA             },
+    { "gemma4",            LLM_CHAT_TEMPLATE_GEMMA4            },
     { "orion",             LLM_CHAT_TEMPLATE_ORION             },
     { "openchat",          LLM_CHAT_TEMPLATE_OPENCHAT          },
     { "vicuna",            LLM_CHAT_TEMPLATE_VICUNA            },
@@ -152,6 +153,8 @@ llm_chat_template llm_chat_detect_template(const std::string & tmpl) {
         return LLM_CHAT_TEMPLATE_ZEPHYR;
     } else if (tmpl_contains("bos_token + message['role']")) {
         return LLM_CHAT_TEMPLATE_MONARCH;
+    } else if (tmpl_contains("<|turn>") && tmpl_contains("<turn|>") && tmpl_contains("<|channel>thought")) {
+        return LLM_CHAT_TEMPLATE_GEMMA4;
     } else if (tmpl_contains("<start_of_turn>")) {
         return LLM_CHAT_TEMPLATE_GEMMA;
     } else if (tmpl_contains("'\\n\\nAssistant: ' + eos_token")) {
@@ -375,6 +378,32 @@ int32_t llm_chat_apply_template(
         }
         if (add_ass) {
             ss << "<s>assistant\n";
+        }
+    } else if (tmpl == LLM_CHAT_TEMPLATE_GEMMA4) {
+        for (size_t i = 0; i < chat.size(); ++i) {
+            const auto * message = chat[i];
+            std::string role = message->role ? message->role : "";
+            std::string content = message->content ? message->content : "";
+            if (role == "assistant") {
+                role = "model";
+                // Drop reasoning channels from historical assistant messages.
+                std::string visible;
+                size_t start = 0;
+                while (start <= content.size()) {
+                    const auto end = content.find("<channel|>", start);
+                    const auto part = content.substr(start, end == std::string::npos ? end : end - start);
+                    visible += part.substr(0, part.find("<|channel>"));
+                    if (end == std::string::npos) break;
+                    start = end + std::string("<channel|>").size();
+                }
+                content = std::move(visible);
+            } else if (i == 0 && role == "developer") {
+                role = "system";
+            }
+            ss << "<|turn>" << role << "\n" << trim(content) << "<turn|>\n";
+        }
+        if (add_ass) {
+            ss << "<|turn>model\n<|channel>thought\n<channel|>";
         }
     } else if (tmpl == LLM_CHAT_TEMPLATE_GEMMA) {
         // google/gemma-7b-it

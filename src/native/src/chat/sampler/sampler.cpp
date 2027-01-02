@@ -16,11 +16,25 @@
  * @return true when the text is printable or whitespace
  */
 bool sampler_token_is_printable(const std::string& text) {
-    for (unsigned char c : text) {
-        const bool whitespace = c == 9 || c == 10 || c == 13;
-        const bool printable_ascii = c >= 32 && c <= 126;
-        const bool accepted_utf8_byte = c == 160 || c == 173 || c >= 0xC2;
-        if (!whitespace && !printable_ascii && !accepted_utf8_byte) return false;
+    // Vocabulary entries use UTF-8, including the SentencePiece space marker ▁.
+    // Validate complete sequences so continuation bytes are accepted in context.
+    for (size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i++]);
+        if (lead < 0x80) {
+            if (lead != 9 && lead != 10 && lead != 13 && (lead < 32 || lead == 127)) return false;
+            continue;
+        }
+        if (lead < 0xC2 || lead > 0xF4) return false;
+        const size_t remaining = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (text.size() - i < remaining) return false;
+        const auto second = static_cast<unsigned char>(text[i]);
+        // Exclude overlong encodings, surrogate code points and values above U+10FFFF.
+        if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second >= 0xA0) ||
+                (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second >= 0x90)) return false;
+        for (size_t j = 0; j < remaining; ++j) {
+            const auto byte = static_cast<unsigned char>(text[i++]);
+            if (byte < 0x80 || byte > 0xBF) return false;
+        }
     }
     return true;
 }

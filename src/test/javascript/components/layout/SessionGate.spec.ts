@@ -56,7 +56,10 @@ describe('named browser sessions', () => {
       expect(row.get('.chat-bubble').text()).toBe('Reply')
       row.unmount()
     }
-    const menu = mount(SettingsMenu, { global: { stubs: { Teleport: true } } })
+    const menu = mount(SettingsMenu, {
+      props: { exportDisabled: false, importDisabled: false },
+      global: { stubs: { Teleport: true } },
+    })
     try {
       await menu.get('button').trigger('click')
       await flushPromises()

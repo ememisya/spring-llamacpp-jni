@@ -693,8 +693,14 @@ void test_codebook_sampling() {
 void test_vocab_and_banned_phrases(const llama_vocab* vocab) {
     require(vocab != nullptr, "fixture vocabulary should load");
     require(sampler_token_is_printable("Hello, world!\n"), "ordinary text and whitespace should be printable");
+    require(sampler_token_is_printable("▁the") && sampler_token_is_printable("▁Hello"),
+        "SentencePiece word boundaries must remain available to the sampler");
+    require(sampler_token_is_printable("你好 café 🙂"), "valid multilingual UTF-8 should be printable");
     require(!sampler_token_is_printable(std::string("x\x01", 2)), "control bytes should not be printable");
     require(!sampler_token_is_printable(std::string("x\xC0", 2)), "invalid UTF-8 leading bytes should be rejected");
+    require(!sampler_token_is_printable(std::string("\xE2\x96", 2)), "truncated UTF-8 should be rejected");
+    require(!sampler_token_is_printable(std::string("\xED\xA0\x80", 3)), "UTF-8 surrogates should be rejected");
+    require(!sampler_token_is_printable(std::string("\xF4\x90\x80\x80", 4)), "out-of-range UTF-8 should be rejected");
 
     const auto phrase_tokens = tokenize(vocab, "overused phrase");
     llama_sampler* banned = create_banned_phrase_sampler(vocab, {"overused phrase"});
@@ -733,6 +739,33 @@ void test_message_fallback() {
     require(concatenate_message_content(messages) == "system instructions\nhello\n\nagain",
         "fallback prompt should retain message order and line breaks for empty content");
     require(concatenate_message_content({}).empty(), "empty message list should produce empty text");
+}
+
+/** Exercises Gemma 4's text-only template without loading model weights. */
+void test_gemma4_template() {
+    const char* tmpl = "<|turn> <turn|> <|channel>thought enable_thinking is defined";
+    const std::vector<llama_chat_message> messages = {
+        {"system", " Be concise. "}, {"user", " Hello "},
+        {"assistant", "<|channel>thought\nprivate<channel|>Visible"}, {"user", "Again"}
+    };
+    require(apply_chat_template_source(tmpl, messages) ==
+        "<|turn>system\nBe concise.<turn|>\n"
+        "<|turn>user\nHello<turn|>\n"
+        "<|turn>model\nVisible<turn|>\n"
+        "<|turn>user\nAgain<turn|>\n"
+        "<|turn>model\n<|channel>thought\n<channel|>",
+        "Gemma 4 must preserve text turns and close the disabled thinking channel");
+    require(apply_chat_template_source("gemma", {{"user", "Hello"}}) ==
+        "<start_of_turn>user\nHello<end_of_turn>\n<start_of_turn>model\n",
+        "older Gemma templates must retain their format");
+    char buffer[256] = {};
+    const llama_chat_message user = {"user", "Hello"};
+    const int32_t length = llama_chat_apply_template("gemma4", &user, 1, false, buffer, sizeof(buffer));
+    require(length > 0 && std::string(buffer, static_cast<size_t>(length)) == "<|turn>user\nHello<turn|>\n",
+        "llama.cpp should support named Gemma 4 templates without a generation prompt");
+    require_throws<std::invalid_argument>([] {
+        apply_chat_template_source("unrecognized template", {{"user", "Hello"}});
+    }, "unsupported templates must report the cause");
 }
 
 /** Ensures the standalone DAC entry point rejects invalid pointers and sizes. */
@@ -923,6 +956,7 @@ int main() {
     run_test("codebook sampling", test_codebook_sampling);
     run_test("vocabulary and banned phrases", [&] { test_vocab_and_banned_phrases(vocab); });
     run_test("message fallback", test_message_fallback);
+    run_test("Gemma 4 text template", test_gemma4_template);
     run_test("DAC argument validation", test_codec_validation);
     run_test("DAC matrix upsampling", test_dac_matrix_upsampling);
 

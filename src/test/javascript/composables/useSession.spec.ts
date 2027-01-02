@@ -156,7 +156,7 @@ describe('live browser takeover', () => {
       { id: 1, role: 'assistant', content: 'Text' },
     ])
     expect(chat.messages[0].audio?.[0].length).toBe(audio.length)
-    expect(snackbarState.message).toContain('Save State')
+    expect(snackbarState.message).toContain('Use Save then Load State')
   })
 
   it('recovers after a timeout and keeps only the latest edits', async () => {

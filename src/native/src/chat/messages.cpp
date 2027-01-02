@@ -288,13 +288,17 @@ void free_messages(std::vector<llama_chat_message>& messages) {
 std::string apply_chat_template(
         const llama_model* model,
         const std::vector<llama_chat_message>& messages) {
-    const char* tmpl = llama_model_chat_template(model, nullptr);
+    return apply_chat_template_source(llama_model_chat_template(model, nullptr), messages);
+}
+
+std::string apply_chat_template_source(
+        const char* tmpl, const std::vector<llama_chat_message>& messages) {
     if (!tmpl) return concatenate_message_content(messages);
     std::vector<char> buffer(1024);
     const int32_t length = resize_and_apply_template(tmpl, messages, buffer);
-    if (length < 0) return {};
+    if (length < 0) throw std::invalid_argument("Unsupported model chat template");
     std::string result(buffer.data(), static_cast<size_t>(length));
-    if (std::strstr(tmpl, "enable_thinking is defined")) {
+    if (std::strstr(tmpl, "enable_thinking is defined") && !result.empty() && result.back() == '\n') {
         result += "<think>\n\n</think>\n\n";
     }
     return result;

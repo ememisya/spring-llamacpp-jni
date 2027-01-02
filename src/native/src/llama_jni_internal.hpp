@@ -222,6 +222,11 @@ std::string apply_chat_template(
     const std::vector<llama_chat_message>& msgs
 );
 
+/** Formats text messages using a model's chat template source. */
+std::string apply_chat_template_source(
+    const char* tmpl, const std::vector<llama_chat_message>& msgs
+);
+
 /**
  * Joins message contents for models without a chat template.
  *
